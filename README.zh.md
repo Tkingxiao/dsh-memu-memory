@@ -27,7 +27,7 @@
 
 默认**本地优先**。`agent` 后端把完整正文放在 JSON 索引里、用词法检索——不需要 Python、embedding 服务或 API key。`api` 后端才把检索交给可选的、锁定版本的 MemU 引擎（向量）。MemU 是「想要就用」的后端，不是插件能否启动的前提。
 
-> **版本：** 1.4.3。使用说明见 [`docs/`](docs/)，开发索引见 [`AGENTS.md`](AGENTS.md)。升级前请备份 `~/.dsh/dsh-memu-memory`；存储与集成边界见[兼容性与边界](#兼容性与边界)。
+> **版本：** 1.4.4。使用说明见 [`docs/`](docs/)，开发索引见 [`AGENTS.md`](AGENTS.md)。升级前请备份 `~/.dsh/dsh-memu-memory`；存储与集成边界见[兼容性与边界](#兼容性与边界)。
 
 ## 界面
 

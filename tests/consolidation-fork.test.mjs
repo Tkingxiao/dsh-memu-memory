@@ -104,9 +104,10 @@ function host({ live = false, whenIdle = null, parentOptions = { provider: 'test
             if (childAgents.has(spec.sessionId)) throw new Error('session already exists: ' + spec.sessionId)
             rec.created.push(spec)
             const childSession = { id: spec.sessionId, append: (type, data) => rec.forkLogLines.push({ type, data }) }
-            // 宿主在 create 里跑 setup（预设就是在这里被 mount 上去的）。
-            if (presets && typeof spec.setup === 'function') {
-              await spec.setup({ get: (name) => (name === 'agentPresets' ? presets : undefined) }, { session: childSession })
+            // 宿主等待 setup 完成，并在发布前提交可选的 setup transaction。
+            if (typeof spec.setup === 'function') {
+              const setupCommit = await spec.setup({ get: (name) => (name === 'agentPresets' ? presets : undefined) }, { session: childSession })
+              setupCommit?.commit()
             }
             const dispose = async () => {
               rec.disposed.push(spec.sessionId)

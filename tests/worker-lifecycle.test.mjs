@@ -217,7 +217,8 @@ function host({
             headers.set(spec.sessionId, { cwd: spec.meta?.cwd || cwd })
             const record = makeRecord(spec.sessionId, spec.agentOptions)
             registry.set(spec.sessionId, record)
-            await spec.setup?.(record.agent.ctx, record.agent)
+            const setupCommit = await spec.setup?.(record.agent.ctx, record.agent)
+            setupCommit?.commit()
             return record
           },
         }

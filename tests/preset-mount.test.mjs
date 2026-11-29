@@ -26,8 +26,11 @@ test('the setup hook mounts the preset the parent actually runs, and logs the se
   }
   const ctx = fakeCtx({ presets, agents: { get: (id) => (id === 'sess-1' ? { ctx: 'parent-ctx' } : null) } })
   const child = { session: { append: (type, data) => appended.push({ type, data }) } }
-  const setup = presetSetupFor(ctx, { sessionId: 'sess-1', presetId: 'standard' })
-  await setup('child-ctx', child)
+  let report = null
+  const setup = presetSetupFor(ctx, { sessionId: 'sess-1', presetId: 'standard', onResolved: value => { report = value } })
+  const result = await setup('child-ctx', child)
+  assert.equal(result, undefined, 'AgentSetup must not return a diagnostic object to the host')
+  assert.deepEqual(report, { found: true, presetId: 'custom-preset', source: 'live', confirmed: true, status: 'mounted' })
 
   assert.deepEqual(mounts, [{ childCtx: 'child-ctx', id: 'custom-preset' }],
     'the parent’s live composition wins over the header/log preset')
@@ -49,7 +52,10 @@ test('no preset at all means no mount and no invented log line', async () => {
   let appended = 0
   const presets = { mount: async () => { mounted += 1 }, composedPreset: () => undefined }
   const ctx = fakeCtx({ presets, agents: { get: () => undefined } })
-  await presetSetupFor(ctx, { sessionId: 'sess-none', presetId: null })('child-ctx', { session: { append: () => { appended += 1 } } })
+  let report = null
+  const result = await presetSetupFor(ctx, { sessionId: 'sess-none', presetId: null, onResolved: value => { report = value } })('child-ctx', { session: { append: () => { appended += 1 } } })
+  assert.equal(result, undefined, 'no preset setup still returns no publication commit')
+  assert.deepEqual(report, { found: true, presetId: null, source: 'snapshot', confirmed: true, status: 'none' })
   assert.equal(mounted, 0, 'nothing to mount')
   assert.equal(appended, 0, 'and nothing to claim in the log')
 })
@@ -101,7 +107,9 @@ test('an explicit live null is found and never falls back to an older selection'
     agents: { get: () => ({ ctx: {} }) } })
   const selection = resolveConsolidationPreset(ctx, { sessionId: 'live-null', presetId: 'custom-preset' })
   assert.deepEqual(selection, { found: true, presetId: null, source: 'live' })
-  const result = await presetSetupFor(ctx, { selection })({}, { session: { append: (...args) => appended.push(args) } })
+  let result = null
+  const setupResult = await presetSetupFor(ctx, { selection, onResolved: value => { result = value } })({}, { session: { append: (...args) => appended.push(args) } })
+  assert.equal(setupResult, undefined)
   assert.equal(result.confirmed, true)
   assert.deepEqual(mounts, [])
   assert.deepEqual(appended, [])
