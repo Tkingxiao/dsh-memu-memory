@@ -239,7 +239,7 @@ test('a version or hash change inside an artifact is an identity change', () => 
 })
 
 test('rows on disk survive a restart, so the page is not empty after a reload', () => {
-  // 这条守的是一个真实事故：读盘时无条件丢掉第一行，导致"落盘了但重启后永远看不见"。
+  // 读盘不得无条件丢掉第一行，否则会出现"落盘了但重启后永远看不见"。
   diag.recordDiagnostic({ level: 'error', scope: 'vector', code: 'PERSISTED_ROW', message: 'survive me' })
   const entry = pathToFileURL(path.resolve('lib/diagnostics.js')).href
   const script = [

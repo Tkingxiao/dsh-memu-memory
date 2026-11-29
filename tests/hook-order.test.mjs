@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 
-// 2026-10-30 现场：日志页的 7 个 useState + useEffect 被写在
+// React.use* 若出现在
 // `if (!state) return ...` 之后。首屏少调 10 个 hook、数据到达后多调 10 个，
 // React 抛 #310，整个设置弹窗和 WebUI 白屏，控制台只有一行 minified 报错。
 //

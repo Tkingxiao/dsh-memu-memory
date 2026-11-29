@@ -2,9 +2,9 @@
 
 给**改这个仓库的人和 agent** 的**索引**：只答「去哪份文件找」。细节全在 `docs/`，本文件刻意短。
 
-仓库事实：纯 JS、ESM、**只有一个构建步骤**——图谱引擎 bundle（改 `lib/webui/graph-view.js` 必须 `npm run build:graph`，浏览器加载的是产物不是源码）；源码与测试**全 CRLF**；全量测试 + 验收 50 条（均由脚本核对）；版本见 `package.json`；MIT。
+仓库事实：纯 JS、ESM、**只有一个构建步骤**——图谱引擎 bundle（改 `lib/webui/graph-view.js` 必须 `npm run build:graph`，浏览器加载的是产物不是源码）；文本统一使用 UTF-8 / CRLF，遵循 `.editorconfig` 与 `.gitattributes`；全量测试 + 验收 50 条（均由脚本核对）；版本见 `package.json`；MIT。
 
-2026-10-28：包名 `dsh-memu-memory`（目录仍由用户手动改名）。旧 `/dsh-memu` 路由兼容正式前缀；旧数据目录在没有新 `state.json` 时原地使用，不自动搬迁。WebUI 的 MemU 记忆墙与九页设置是同一个 SettingsPage，仅一个入口。旧「整理失败也标记已睡」的口径作废，失败必须退避重试。能力与限制 → `README.md`。
+包名为 `dsh-memu-memory`。旧 `/dsh-memu` 路由兼容正式前缀；缺少新 `state.json` 时沿用旧数据目录，不自动搬迁。记忆墙与设置使用同一 WebUI 入口。整理失败须退避重试，不记为完成。能力与限制见 `README.md`。
 
 > **本文件吃宿主预算。** `@deepseek-ai/dsh-agent-instructions` 的 `maxBytes` 是 65536 字节，只算 `AGENTS.md`/`CLAUDE.md`（项目各级目录 + `~/.dsh/AGENTS.md` + `.local` overlay）**渲染后的整条基线消息**；超了会**静默截断尾部**——只发一条通知、不报错，被切掉的部分模型永远看不到。`docs/` 不在预算里。所以：**本文件只做索引，细节写进 `docs/`**，`npm run check` 有 60000 字节闸门。
 
@@ -75,7 +75,7 @@ npm run check                        # node --check + i18n + package.json + 文�
 
 **图谱引擎是唯一的产物**：改 `lib/webui/graph-view.js` 后先 `npm run build:graph` 再验证——单测 import 源码、浏览器加载 bundle，不重打包就是「测试全绿、页面照旧」（→ `docs/troubleshooting.md` §3.27）。
 
-**结果口径**：以 `node --test` 输出的 `ℹ tests / pass / fail / skipped` 为准。用例数变了先问「是不是我加的」，失败先问「是不是并发写了同一个库」——这仓库真会多个会话同时改它。测试数字只作**带日期快照**引用（2026-11-06 实测 1473 tests / 1471 pass / 0 fail / 2 skipped；两条真实引擎用例按设计跳过，历史 1293/1291/1287/1280/1277/1273/1210/505/493/463/409/392 等不再代表当前），不当成当前保证。提交前逐条对 `docs/contributing.md` §10。
+**结果口径**：以当次 `node --test` 的 tests / pass / fail / skipped 和进程退出码为准，区分明确跳过与断言失败。计时与日期断言须兼容整包并行和任意执行时刻；测试使用独立临时数据。提交前核对 `docs/contributing.md` §10。
 
 ---
 
@@ -86,14 +86,12 @@ npm run check                        # node --check + i18n + package.json + 文�
 | `docs/troubleshooting.md` | §3 全部症状/落点/守卫 + 症状速查表 + 守卫索引表 + 附录（模块地图 §2.1、调用链 §2.2、数据铁律 §2.3、三种 exec 形状 §6.3、硬规则全文 §1） |
 | `docs/contributing.md` | §4 改动流程（四步 / 验证三件套 / 连带清单 / 文档同步）+ §5 六个扩展点 + §10 提交前清单 |
 | `docs/host-api.md` | §6.1 / 6.2 / 6.4–6.8：embedding、workspaceRegistry、历史会话与标题、fork/followup、定时器、RPC+slot+折叠、预设工具面真机证据边界 |
-| `docs/host-adaptation.md` | 宿主版本适配手册：事实来源、memu 的宿主面清单、新版本检查流程、隔离真机搭法、0.2.2-rc.1 实测记录与陷阱 |
+| `docs/host-adaptation.md` | 宿主版本适配手册：事实来源、memu 的宿主面清单、新版本检查流程、隔离宿主验证方法与兼容注意事项 |
 | `docs/host-versions.md` | §13 跨版本事实台账：逐构建核对表（commit/证据等级/判定/结构指纹）、宿主面 × 版本矩阵、破坏性变更账本、装载与门禁、运行时指纹口径 |
-| `docs/pending-work.md` | §14 推迟项台账：哪些「本版未做」已经完成、哪些仍成立（附建议方案与前置条件）、哪些明确不做 |
+| `docs/pending-work.md` | §14 推迟项台账：有效限制、未验证边界及其前置条件 |
 | `docs/client-conventions.md` | §7：两个壳一份实现、颜色 token、控件纪律、数据与刷新、文案与结构、图谱工作台（§7.6）、合成负载（§7.7） |
 | `docs/memory-semantics.md` | §8：三层、写入规则、全局记忆、注入（含预设会话首步 `<memory-guide>` 一次性投放）、提示词管理 |
-| `docs/env-and-commands.md` | §9：Windows 跑命令的 env、CRLF 补丁法、本地 link、引擎安装与回滚、本地向量受管运行时的安装/状态命令（§9.5）、MemU CLI 事实 |
-
-**W8（助手重复提示）已决定不做，不再重做。** 理由：120 次合成 A/B 未证明改善重复回答率，事实词面完整性反而下降。证据文档已删除，不得据此宣称“已证明任何防复读技术无效”。
+| `docs/env-and-commands.md` | §9：Windows 命令环境、CRLF 规范、本地 link、引擎安装与回滚、本地向量受管运行时的安装/状态命令（§9.5）、MemU CLI 事实 |
 
 **整理执行器（实验功能）**：设置 → 记忆维护 →「整理执行器」，`fork`（默认，每窗新 fork）/ `worker`（持久 worker，按 200k 字符 / 16 窗换新）。作用、差异与回滚 → `docs/memory-semantics.md` §8.18。
 

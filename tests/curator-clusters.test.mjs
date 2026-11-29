@@ -109,9 +109,9 @@ test('N=301 switches to inverted blocking: the same pair shares only 1 token and
 })
 
 test('N=800 blocking with corpus-wide shared text stays well under 3s (dfCap prunes postings first)', () => {
-  // 复现 A-1 的病态形态：每条都带一段完全相同的中文闲聊，再各带一个独有的
+  // 病态高频输入：每条都带一段完全相同的中文闲聊，再各带一个独有的
   // 后缀。旧实现把每个高频 bigram 的 posting 展开成 800²/2 个对，再对 32 万个
-  // 对跑 similarityDetail + 双向 BM25（实测 N=500 需 5.8s）。dfCap 在倒排层
+  // 对跑 similarityDetail + 双向 BM25。dfCap 在倒排层
   // 跳过这些 posting，共享 token 预筛再挡掉 0 共享的对。
   const chatter = '今晚的雾夜灯桥边茶铺霜露未散他忽然提起那些旧梗台词接得毫无痕迹我们笑作一团后来月影移过柳岸鹤鸣惊起溪桥下打盹的猫谁也没接话只是把茶续上'
   const entries = []

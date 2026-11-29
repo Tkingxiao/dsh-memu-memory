@@ -2,15 +2,13 @@
 /**
  * 主动记忆真实模型 A/B：工具调用协议，两臂只差「什么时候检查」。
  *
- * 为什么另起一支而不是改 old 的 JSON runner：生产 worker 是通过工具调用写记忆的
- * （`CONSOLIDATION_CONTRACTS.local`），JSON 契约只服务无工具环境的降级路径。用 JSON
- * 测出来的东西回答不了「生产路径上模型会不会正确记」，上一轮 75 次请求全部
- * candidates-invalid 就是这么来的。
+ * 使用生产 worker 的工具调用契约（`CONSOLIDATION_CONTRACTS.local`）评估记忆写入。
+ * JSON 契约用于无工具环境的降级路径，不覆盖工具调用行为。
  *
  * 两臂设计只留一个变量：
  *   baseline  每个 case 都送模型（旧调度：有空闲就检查）
  *   weighted  只送生产调度器判定要检查的 case（`assessWake` + 抑制），其余记为 scheduled-out
- * 提示词、工具表、转录在三臂间完全相同；差异只在「送不送」。
+ * 提示词、工具表与转录在两臂间相同；差异只在是否发送检查请求。
  *
  * 不可放宽的约束：
  *   1. key 只从环境变量读（ACTIVE_MEMORY_AB_API_KEY 或 DEEPSEEK_API_KEY），绝不落盘、绝不打印；

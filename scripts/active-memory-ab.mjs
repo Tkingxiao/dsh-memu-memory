@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 主动记忆金标 A/B 评测管线（F 包）与独立 worker/快照凭证契约（C 包接口侧）。
+ * 主动记忆合成 A/B 评测管线与独立 worker/快照凭证契约。
  *
  * 这个 harness 只做三件**确定性**的事：
  *   1. 把固定快照（fixture 内 events + throughSeq + sha256）展开并校验摘要；
@@ -50,8 +50,8 @@ export const ROWS = Object.freeze([
   Object.freeze({ id: 'guide', condition: 'guide', adapter: 'oracle', path: 'full-prefix-fork' }),
   Object.freeze({ id: 'guide-weighted:oracle', condition: 'guide-weighted', adapter: 'oracle', path: 'snapshot-worker' }),
   Object.freeze({ id: 'guide-weighted:no-value', condition: 'guide-weighted', adapter: 'no-value', path: 'snapshot-worker' }),
-  // 第五行只走 C 包的回执格式：同样的调度，但凭证来自 parseReceipt，
-  // 用来证明"真 worker 的产出形状"能被 §13.6 的凭证规则接受。默认不跑（见 DEFAULT_ROW_IDS）。
+  // 结构适配器通过 parseReceipt 生成凭证，校验生产回执格式与凭证规则的兼容性。
+  // 默认不运行该行，见 DEFAULT_ROW_IDS。
   Object.freeze({ id: 'guide-weighted:structural', condition: 'guide-weighted', adapter: 'worker-structural', path: 'snapshot-worker' }),
 ])
 export const DEFAULT_ROW_IDS = Object.freeze(['legacy', 'guide', 'guide-weighted:oracle', 'guide-weighted:no-value'])
@@ -205,7 +205,7 @@ export function expandCaseSnapshot(caseDef) {
 /**
  * 工具调用 id 兼容两种形状：fixture 里是顶层 toolCallId；宿主转录里是
  * event.data.callId（tool/call）与 event.data.message.callId（tool/result）。
- * C 包的 lib/consolidation-snapshot.js 用的是宿主形状，这里同时认，方便以后接真转录。
+ * 同时支持 fixture 与 lib/consolidation-snapshot.js 使用的宿主事件形状。
  */
 export function toolCallIdOf(event) {
   if (!event) return null
@@ -512,7 +512,7 @@ export function buildInterferenceInput(snapshot, caseDef) {
 }
 
 /* ------------------------------------------------------------------ */
-/* worker 适配器契约（C 包接口依赖，可注入）                             */
+/* 可注入的 worker 适配器契约                                        */
 /* ------------------------------------------------------------------ */
 
 /**
@@ -553,11 +553,11 @@ export function noValueWorker() {
 /* ------------------------------------------------------------------ */
 
 /**
- * C 包的 receipt 走 ````memu-consolidation-receipt` 围栏，harness 的凭证是扁平对象。
- * 两者有三处语义差，这里一次性抹平，并把差异写成断言而不是悄悄吞掉：
- *   1. 非 terminal 的 outcome 在 C 包可以是 null，harness 要求枚举内 → 兜底 no_value；
+ * 生产 receipt 使用 memu-consolidation-receipt 围栏，harness 的凭证是扁平对象。
+ * 此适配器转换两者的语义差异，相关差异由断言检查：
+ *   1. 非 terminal 的 receipt.outcome 可以是 null，harness 回退为 no_value；
  *   2. harness 规定非 completed 不得声称任何 id → 非 completed 一律清空三个桶；
- *   3. C 包的完成语义只为 created+updated 记 mixed（`consolidation-receipt.js:125-128`），
+ *   3. 生产回执仅在 created 与 updated 均非空时记 mixed，
  *      而 oracle 适配器把 held 也算进 mixed。所以 held-only 的冲突会落成 created/updated，
  *      两条行的 outcomeCounts 会不同，但 coverage 必须一致（测试里断言这一点）。
  */
@@ -578,7 +578,7 @@ export function receiptToCredential(receipt) {
  * 脚本化的"worker 最终消息"。真实环境里这段文本来自
  * `lib/private.js` 的 followup + whenIdle 之后的 assistant 文本；harness 里换成
  * 确定性生成，好让回执解析与凭证校验这一段能被无网络地回归。
- * 决策与 oracleWorker 完全同源，唯一区别是它必须走 C 包的围栏格式。
+ * 决策与 oracleWorker 同源，输出使用生产回执的围栏格式。
  */
 export function buildWorkerReceiptMessage(ctx, overrides = {}) {
   const created = []
@@ -590,7 +590,7 @@ export function buildWorkerReceiptMessage(ctx, overrides = {}) {
     else if (label.action === 'update') updated.push(label.id)
     else created.push(label.id)
   }
-  // C 包的 mixed 只认 created + updated 同时非空，held 不参与。
+  // 生产回执仅在 created 与 updated 同时非空时使用 mixed，held 不参与。
   let outcome = 'no_value'
   if (created.length > 0 && updated.length > 0) outcome = 'mixed'
   else if (created.length > 0) outcome = 'created'
@@ -1184,10 +1184,10 @@ export async function runAb(options) {
       networkCalls: 0,
       realModelCalls: 0,
       requiresUserOptIn: true,
-      note: '本轮不做真实模型调用；真实模型 A/B 必须由用户明确选择后另行实现。',
+      note: '本脚本不调用真实模型；真实模型 A/B 使用独立的显式联网评测脚本。',
     },
     pipeline: {
-      note: '这里只证明调度/管线与凭证规则；不证明真实模型的主功率或记忆质量。',
+      note: '此报告覆盖调度、管线与凭证规则，不代表真实模型的记忆质量。',
       productionFunctions: ['lib/active-memory.js collectEvidence/scoreEvidence/assessWake/suppressionReason', 'lib/budget.js estTokens'],
     },
     run: {

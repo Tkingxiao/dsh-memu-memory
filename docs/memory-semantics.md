@@ -130,7 +130,7 @@
 
 **提示词怎么办**：所有会话现在都走同一条消息路径，预设的 `complete: true` 不再造成投放差异；`ensureUnifiedGuide` 在回合首步追加 `<memory-guide rules="…">`，文末提示「工具列表里没有 `memu_*` 就忽略本段」。切域、改稿、默认稿升级和压缩丢失由 `rulesKey`/`guideLost` 处理；旧会话只有 `guideMessageAt` 时补投一次。
 
-**边界要分三件事讲**：① **注入监听**——补挂到 agent 自己的 ctx 后，锚点与召回上下文能送达；② **guide 投放**——首步一条 `<memory-guide>` 消息，规则变化或压缩丢失时替换，不是每回合重复；正文自己声明「没有工具就忽略」；③ **最终工具面**——由该预设自己的 `cordis.yml` 清单与宿主 scope 决定，本插件**不能**从「有没有列上它」推断出一定有或一定没有。历史记录里曾出现过某些 RP 会话工具链含 `memu_private_*`，但 2026-10-29 复核无法把它归到本机 `yuike` bundle（该 bundle 未列本插件，且本机无 `agentPreset=yuike` 的真机会话），只能保留为未复核历史观察；**逐预设的真实工具名单仍须真机核实（W3）**，核实前不要写成「只有注入、没有工具」，也不要反过来写成「列上插件就一定可用」。真要在没有工具的会话里写记忆，进一次标准会话仍是最直接的办法——但如果该预设确实列了本插件且工具注册成功，记忆可以直接在那个会话里写。**不要为了这个去改别人的人格插件**：预设文件属于它的维护者，插件只能在自己的 scope 里做适配。
+**预设集成边界**：注入监听、guide 投放与最终工具面分别验证。监听挂到当前 agent context 后可投放记忆；guide 仅在首步、规则变化或压缩丢失时按条件投放。最终 `memu_*` 工具由预设声明与宿主 scope 共同决定，不能从注入成功推断工具可用。工具不可用时，可在具备工具面的会话中写入；插件只在自己的公开扩展点适配。
 
 ### 8.11 全局整理的间接输入边界
 
@@ -140,7 +140,7 @@
 - 丢弃：所有插件消息（`source.kind` 不是 `user`），包括自动锚点与自动召回注入。原因是来源类型，**不是因为条目带 `secret`**；即便构造一条带 secret 的自动注入消息，它也止步于转录之前（`secret` 本身并不会自动注入，这不是一条生产通路）。
 - 唯一的字符串过滤是 `redactSecrets`（`lib/paths.js`）：只遮 `sk-…`、`Bearer …`、`api_key=…`、URL 内嵌凭据这类**凭据形状**，不识别普通私密叙述，也不看 `visibility`；提交层同样只过这一道，不校验内容来源。
 
-因此 **`secret` 不是保险箱**：能进入 curator prompt 的内容，理论上也能被模型抄进输出并落到全局 index。合成探针已证明到「输入通道存在」，未证明真实模型会照抄，也未证明真机发生过泄漏。本次**不新增**防泄漏、来源追踪或输入白名单，止于「探针 + 文档」；哪些层必须剥离什么、助手/用户转述如何处理、失败与重试是否同样拦截，属于强契约，留待用户决定后单独实施。
+**整理输入边界**：`secret` 控制自动浮现资格，不等同于模型输入隔离。进入 curator prompt 的内容可被模型处理，因此整理输入的来源范围与输出审核须分别检查；不得仅凭披露标签推断全局输出已隔离。
 
 探针：`tests/curator-probe.test.mjs` 用六通道各自唯一的合成标记，逐层断言压缩转录 → 真实 curator prompt → 模拟输出 → 提交后的全局 index；只写 `os.tmpdir()` + `DSH_MEMU_HOME`，不读取真实私有库。
 
@@ -154,11 +154,11 @@
 
 受管召回只在候选阶段把词法结果与 MemU semantic retrieve 结果按 RRF（k=60）融合：先按 `isMemoryEligible`、`visibleToSession`、自动召回的 `secret` 排除及 context/scope 过滤，再按 canonical id 去重与候选上限处理。显式与自动召回共用候选融合；`touchAccessMany` 仍只对显式召回执行。精确记忆 id 走直达路径，切库期间中止以避免混合两个库。
 
-服务不可用时仅回退词法并保留可见错误信号；不暗切远端、不调用 LLM。真实 embedding 质量、延迟和跨模型收益仍需单独评测；W8（助手重复提示）已决定不做，结论与理由见 `AGENTS.md`。
+服务不可用时仅回退词法并保留可见错误信号；不暗切远端、不调用 LLM。真实 embedding 质量、延迟和跨模型收益仍需单独评测。
 
 **语义召回缓存（1.2.7）**：`managedRecall` 的成功语义召回段被 `lib/recall-cache.js` 的进程内 LRU 缓存（max=256、TTL 120s）包住，命中直接复用融合结果，词面 localRecall 仍每轮计算。只缓存成功路径：`byId` 直达、local-fallback、带 `errors` 的降级结果一律不缓存（fail-open 信号不能被缓存吞掉）。缓存键含 `memoryRevision()`（state.js 的每次索引/状态落盘自增，自动覆盖 remember/update/整理提交/graph/迁移全部写路径）+ 向量代数 token + query/topK/libraryId/domain/sessionId/context/automatic，写记忆后下一轮键即变化、无 stale；跨进程写入靠 TTL 兜底（revision 是进程内的）。缓存自身故障按未命中处理并 `warn` 留痕（`stats()` 暴露 hits/misses/errors）。显式召回（`memu_private_recall`）命中率为 ~0 是正确行为：其 `touchAccess` 写会推进 revision 使键失效，accessCount 参与 decay 加成不能被缓存短路。
 
-模型下载、进度与 profile 切换/迁移已有实现，但真实模型/runtime 下载、原生推理及切换全链路在本轮仍未验证。candidate / `pending` artifact 不是可用制品，必须通过制品、校验与迁移门槛后才可进入可用/激活状态。
+模型下载、运行时加载及切换应在目标宿主环境完成端到端验证。candidate / `pending` artifact 不能作为可用制品，须通过制品校验与迁移门槛后才能激活。
 
 回归与管线测试：`tests/hybrid-recall.test.mjs` 仅保留 RRF、去重、稳定排序、资格过滤与候选上限等通用融合 helper 覆盖；managed vector 行为由 `tests/managed-memory.test.mjs` 覆盖。
 
@@ -168,17 +168,17 @@
 
 **词典生命周期。** 公开状态只有 `active` / `archived`：用户新建、模型 `memu_lexicon_propose`、curator 带证据抽取都直接 active；`archiveLexiconTerm` / `restoreLexiconTerm` 负责可逆退场，删除只属于管理面。`rejected` 只作为 legacy 墓碑/指纹留在数据里，UI、注入、检索与计数都看不到；`pending` 只作为旧版本迁移输入：新提案 → active（敏感 → archived），revision 草稿 → archived。敏感 trigger 的新建/修改只能由用户完成，模型/curator 得到 typed 拒绝；非用户修改普通 active 词条的敏感字段也直接拒绝，不再生成 pending revision。RPC 的 `lexiconReview` 已删除（方法数见 `docs/contributing.md` 的 rpc-method-count 标记）。**哪些词条进得来**是另一层：全局词典 + 同域跨库，见 §8.16。**编辑交互**（2026-11-15）：点卡片「编辑词条」在右侧栏展开抽屉（与记忆详情卡同款 `.dshm-drawer`，不透明背景），释义/例句给足纵向空间，取代旧的卡片内向下展开；聚合视图（§8.16「全部词典」）里编辑仍按词条所属库路由。
 
-**私有自动关联（v3 确定性版）。** 写边只有一条路径：`lib/auto-link/` 的纯函数判定。`settings.autoLinkMode` 三档：`suggest`（默认）只生成候选、**自动整理不写边**，但你显式确认实体仍会补挂（§14 S4 的迁移流程）；`deterministic` 自动整理也写由证据推出的确定性边；`off` 全关——连确认/新建/改名/合并触发的提及维护也不写。判定表只有两类：① `entity-mention`——记忆标题/正文按 NFKC+大小写/标点归一化后命中一个 **confirmed** 实体的名字/别名（CJK 子串 ≥2 字，Latin 词边界，`yuike` 不命中 `yuikeee`），产出 `memory→entity` 边；② 字段证据——`conflicts_with` / `supersedes` / 同 `fact_key`+同上下文签名的相邻版本，产出 memory↔memory 的 `conflict` / `supersede` / `fact-key` 边。两类边固定 `confidence: 1.0`、`schemaVersion: 2`，带 `evidence.rule`（枚举 `entity-mention` / `conflict` / `supersede` / `fact-key` / `worker-quote`）。词面相似度、共享 token、向量与所有统计量**永不建边**；它们只参与 `anchor-candidates.json` 的候选排序。
+**私有自动关联（v3 确定性版）。** 写边只有一条路径：`lib/auto-link/` 的纯函数判定。`settings.autoLinkMode` 三档：`suggest`（默认）只生成候选、**自动整理不写边**，但你显式确认实体仍会补挂（§14 S4 的迁移流程）；`deterministic` 自动整理也写由证据推出的确定性边；`off` 全关——连确认/新建/改名/合并触发的提及维护也不写。判定表只有两类：① `entity-mention`——记忆标题/正文按 NFKC+大小写/标点归一化后命中一个 **confirmed** 实体的名字/别名（CJK 子串 ≥2 字，Latin 词边界，`atlas` 不命中 `atlasextra`），产出 `memory→entity` 边；② 字段证据——`conflicts_with` / `supersedes` / 同 `fact_key`+同上下文签名的相邻版本，产出 memory↔memory 的 `conflict` / `supersede` / `fact-key` 边。两类边固定 `confidence: 1.0`、`schemaVersion: 2`，带 `evidence.rule`（枚举 `entity-mention` / `conflict` / `supersede` / `fact-key` / `worker-quote`）。词面相似度、共享 token、向量与所有统计量**永不建边**；它们只参与 `anchor-candidates.json` 的候选排序。
 
 **实体生命周期。** `provisional`（默认）不产生任何边，`confirmed` 才允许 R1，`archived` 视同不可用。手工创建（UI/RPC）直接 confirmed；worker 经 `memu_private_link` 点名只创建 provisional 实体与一条非 auto 边；新实体名必须在来源记忆的标题或正文中以完整引号、名字引导加右边界、或两侧分隔的表面出现，不能由词语子串、代词或 link note 推出。已有实体/别名按 NFKC 与大小写复用；名称、来源可见性、边类型、理由、置信度与数量限制先校验，再创建新实体（`allowWorkerAssertion` 是 v3 预留开关，本版不读取）。确认/改名/合并/删除都会级联：确认立即跑一次增量提及（不等下次整理）；rename 重算该实体的提及边；merge 把来源实体的 `evidence.entityId` 改指主节点并继承 confirmed；delete（force）回收 auto 边并把 `(from,to,kind,rule)` 写进 `index/<lib>.link-suppression.json`。带 `conflicts_with` / `supersedes` / 同 `fact_key` 配对的写入，以及复核接受（replace 会把旧条目改成 superseded）也会立即重算受影响条目的字段证据边，不等下一次整理。用户在关系图删除 auto 边同样写抑制键，后续重算不会复活。
 
-**候选队列与迁移。** `anchor-candidates.json` 是派生物：CJK 2–4gram / Latin token 的 df/titleDf/边界/凝聚/PMI/LLR 只用于排序；Tier 1 是有完整表面证据（引号/名字引导/标识符/用户维护词典）的候选，完整引号或名字引导不再给内部的短 n-gram 背书；Tier 2 仅统计特征；已知完整引号/名字表面的子片段，若无独立完整证据则不提名。候选提取器版本与完整策略参与内存、磁盘派生缓存校验，更新后重算旧快照。候选仍不创建实体，历史实体也不因本次过滤被自动删除或合并。没有 status 的旧实体按 DESIGN §9.3 分级：只有 `origin ∈ {user,agent,worker}` 或被非 auto 边引用才保留 confirmed，其余落 provisional。`scripts/rebuild-auto-links.mjs`（默认 dry-run，`--apply` 先整库备份）删除全部 `source:'auto'` 旧边、落实体状态，并为已确认实体重建确定性边；确认与 dry-run 幂等后再把 `autoLinkMode` 切到 `deterministic`。
+**候选队列与迁移。** `anchor-candidates.json` 是派生物：CJK 2–4gram / Latin token 的 df/titleDf/边界/凝聚/PMI/LLR 只用于排序；Tier 1 是有完整表面证据（引号/名字引导/标识符/用户维护词典）的候选，完整引号或名字引导不再给内部的短 n-gram 背书；Tier 2 仅统计特征；已知完整引号/名字表面的子片段，若无独立完整证据则不提名。候选提取器版本与完整策略参与内存、磁盘派生缓存校验，更新后重算旧快照。候选仍不创建实体，历史实体也不因当前过滤被自动删除或合并。没有 status 的旧实体按实体状态迁移规则分级：只有 `origin ∈ {user,agent,worker}` 或被非 auto 边引用才保留 confirmed，其余落 provisional。`scripts/rebuild-auto-links.mjs`（默认 dry-run，`--apply` 先整库备份）删除全部 `source:'auto'` 旧边、落实体状态，并为已确认实体重建确定性边；确认与 dry-run 幂等后再把 `autoLinkMode` 切到 `deterministic`。
 
 **召回治理与失败隔离。** `recallRelations` 的 top-2 扩展显式排除 `evidence.rule === 'entity-mention'`——提及是事实索引不是关系，`confidence=1.0` 不能挤掉手动边与字段证据；字段证据边照常参与。判定层纯函数、无 IO/时钟/随机；写库失败只 warn，绝不让已经成功的整理失败；`links[]` 仍只是元数据，不改正文、不写向量、不删记忆。worker 写工具为 remember/remember_batch/update/link/link_suggest（2026-11-15 起 link 两件挂回：auto-link 的不确定候选留给整理回合逐条裁决），读工具为空（记忆目录与本地召回由插件在任务包开头注入），但「有没有写能力」仍只由 remember/update 判定。
 
 ### 8.14 日期联动、到点唤醒与实体合并（1.2.3）
 
-**未了之事与纪念日联动（工单 C）。** `[open loop]` 的常规腿不变：无日期的 `openLoop` 条目要静置满 `OPEN_LOOP_DAYS`（3 天）才提，且**提过一次就永久静默**（走 `injectedIds`）。新增的是过期日期腿：`salientDate` 是已过去的 `YYYY-MM-DD`、条目仍 `openLoop` 且 active 时，**不看 3 天门槛**直接进入候选，文案带上 `date=… 已经过了`，让模型能说清晚了多久而不是编时间。这条腿不受「提过即静默」约束，只受自己的提醒节奏约束：binding 记 `openLoopRemindedAt`（`entryId → ISO 时间戳`，判定时才换算成本地日历日比较），同一条每隔 `openLoopRemindDays`（默认 7，`[1,365]`）复提一次，同日不二提；90 天没再命中的记录会被清掉。每回合仍最多 1 条，优先级是「过期日期 → 常规」。同回合里纪念日块（`<memory-anniversary>` / `<memory-due>`）已经点过名的条目，作为 `excludeIds` 从两条腿都剔掉——且**只有 anniversary 文本真的进入消息才剔**，预算装不下时不该把未了之事一起沉默。到期当天的措辞升级（「今天就是日子」）在 `<memory-due>` 里完成，不新开块。闭环仍然只有用户能做：不自动检测承诺、不自动关闭，关闭走 `memu_private_update`。
+**未完事项与纪念日联动。** `[open loop]` 的常规腿不变：无日期的 `openLoop` 条目要静置满 `OPEN_LOOP_DAYS`（3 天）才提，且**提过一次就永久静默**（走 `injectedIds`）。新增的是过期日期腿：`salientDate` 是已过去的 `YYYY-MM-DD`、条目仍 `openLoop` 且 active 时，**不看 3 天门槛**直接进入候选，文案带上 `date=… 已经过了`，让模型能说清晚了多久而不是编时间。这条腿不受「提过即静默」约束，只受自己的提醒节奏约束：binding 记 `openLoopRemindedAt`（`entryId → ISO 时间戳`，判定时才换算成本地日历日比较），同一条每隔 `openLoopRemindDays`（默认 7，`[1,365]`）复提一次，同日不二提；90 天没再命中的记录会被清掉。每回合仍最多 1 条，优先级是「过期日期 → 常规」。同回合里纪念日块（`<memory-anniversary>` / `<memory-due>`）已经点过名的条目，作为 `excludeIds` 从两条腿都剔掉——且**只有 anniversary 文本真的进入消息才剔**，预算装不下时不该把未了之事一起沉默。到期当天的措辞升级（「今天就是日子」）在 `<memory-due>` 里完成，不新开块。结案须有明确用户源证据；独立维护流程按证据和版本校验应用结果，不能仅凭日期或助手转述关闭。
 
 **纪念日到点唤醒（工单 E，默认关闭）。** `settings.salientWake === 'schedule'` 时，整理周期里的 `runSalientWakePass` 会按**投递时区**（`salientWakeTimeZone`，留空跟随系统）扫描今天/明天命中的 salient date，给每个绑定会话通过宿主公开的 `ctx.schedule` 建一条一次性任务：标题 `memu:due:<sessionId>:<YYYY-MM-DD>`，`timing: { kind:'at', at:{date,time,time_zone} }`（时刻取 `salientWakeHour`，默认 `09:00`；时区留空跟随系统，非空必须是有效 IANA 区），`target: { kind:'session', sessionId }`。**日历日与「这一刻过去了吗」都按投递时区算**（`dayInZone` / `instantInZone`，用 `Intl` 取该时区墙上钟再换算绝对瞬间）：按机器墙钟算会在配置时区与系统时区不一致时排错一天，或把那个时区里还没到的时刻当成已过而静默不排。幂等靠 `schedule.list` 对账而不是往 binding 写任务 id：同名 active 任务跳过、paused 不动、ended 删除、已过时刻的当天槽位不补建。投递是 `agent.followup`，**会新开一整回合**，而本插件的注入管线只认 `source.kind==='user'` 的真实用户消息——所以那条回合拿不到锚点、召回和纪念日块，**唤醒 prompt 必须自带正文**（日期、升级措辞、`memu_private_recall` 指引、「已说过不要重复」）。宿主没有 schedule 服务、subagent 会话（`subagent_session`）、已归档会话（`invalid_rule`）都只记 `kind:'wake'` 的活动日志并跳过，不能让整个周期失败。边界：宿主进程必须活着；at-least-once 可能重复投递；用户手删任务下一轮会重建；任务在宿主的定时任务界面可见。真机验证前默认 `off`。
 
@@ -232,7 +232,7 @@
 
 **来源**：新增 `speaker_id`、`source_kind`（`user_said|assistant_said|told|imagined|inferred|tool`）、`quote_span`（`{seq, turn, textHash}`）、`storyline_id`、`branch_id`、`known_by`。`speaker_id` 显式 > `context.speakerId` > 按 `source_kind` 的 `user/assistant/tool/unknown`；不猜。助手自己的承诺、计划、事实用 `assistant_said`，不能记成用户说的。查询“我说过/你说过/他说的”时按说话人过滤：只排除明确属于别人的条目，缺 speaker 的旧条目保留。注入标题卡会显示非默认的 `speaker=`。
 
-**承诺**：`commitment = {counterparty, action, due_at, status, closed_by, evidence_seq}`，`status` 是 `open|done|cancelled|expired`，也是权威；`open_loop` 只做兼容并随 `status` 同步。`open_loop=true` 的旧写法会派生一条 `open` 承诺，`due_at` 取本轮已解析日期。到期/临期（逾期、今天、明天）的未完成承诺最多 3 条、按 `due_at` 升序进一张 `[commitment]` 小卡；远期承诺不占每回合预算。`dueOpenLoops` 也优先看 `commitment.status` 与 `due_at`。
+**承诺**：`commitment = {counterparty, action, due_at, status, closed_by, evidence_seq}`，状态为 `open|done|cancelled|expired`，与记忆顶层状态独立。普通 `open_loop` 不派生承诺，也不借用事件日期生成截止日；显式承诺缺少 `due_at` 时保持无截止日期。更新缺失字段保持原值；工具通过 `clear_commitment_due`、`clear_commitment` 明确清空。提醒先过滤冷却项目，再按截止日与公平规则分配额度；只有实际展示并接纳的项目才记账。
 
 **召回意图**：`lib/text-retrieval.js` 的 `detectQueryIntent` / `decomposeQuery` 把查询分成 `date|entity|conflict|commitment|boundary|general`；日期与引号/`@`/已知实体名会被拆成可检索词。各意图的候选上限见 `lib/budget.js` 的 `RECALL_INTENT_TOPK`（general 5、date/entity 8、conflict 6、commitment/boundary 5），调用方显式给的更大 topK 不被压低，封顶 20。命中条目沿 `links` 扩展一跳（最多 2 条，实体题 3 条），只沿显式关系走。`disclosure` 现在是“何时能自动出现”的门：`never_say` 不进任何自动注入面（锚点、自动召回、提醒），`only_if_asked` 只在 `boundary` 意图的查询里自动放行；显式 `memu_private_recall` 仍可读两者。
 
@@ -257,3 +257,15 @@
 **边界**：worker 仍运行在父预设的 system prompt 下（宿主没有公开 API 可替换），身份靠任务书缓解而不是消除；工具面为 remember / remember_batch / update / link / link_suggest；失败窗口保持 pending，按原有退避重试。种子前置仅属于 fork，worker 不依赖它；cwd 必须是目录，恢复的死 cwd 保守退役，不放宽宿主权限。
 
 守卫：`tests/worker-lifecycle.test.mjs`（分档、预算、退役、交接、工具面）、`tests/settings-coverage.test.mjs`（`consolidationRunner` 可设置且默认值合法）、`tests/ui-defaults.test.mjs`。
+
+### 8.19 独立维护与媒体事件
+
+普通整理游标仅处理新增转录；maintenance.json独立记录旧记忆复查的原因、内容版本、下次时间、结果、租约与可恢复应用意图。无新消息也可入队，模型调用受sleepConsolidation控制；没有可用作用域/只读能力时记blocked而不越界。先过滤冷却/租约再限额，已复查的同一证据不反复付费。
+
+维护资格与普通召回资格分开：可看已过valid_to的可见条目，但不跨secret/never_say/only_if_asked/待复核/已取代等门。用户源明确确认才可自动关闭业务约定；助手自述、注入目录、仅时间过去、问题/计划/否定句均不作为完成事实。缺证据保留open与复查结果，不自动删除正文。逐项漏报不得当已复查，写前expectedRevision防旧结果覆盖；跨文件应用使用持久intent与回读恢复。
+
+open_loop不派生commitment，事件日期不回填due；更新commitment采用patch，null明确清除，模型工具以clear_commitment_due/clear_commitment桥接宿主不支持联合类型的限制。ISO截止按瞬时，date-only按日历。
+
+媒体byte pool按sha去重，消息occurrence按来源身份幂等，展示按同sha同描述合并。这三者不可互相替代。两注入入口共用完整行打包器，只消费host admission真正表示的occurrence IDs；跨进程最小凭据必须带media effect。失败/预算省略/并发新到不误消费，已接纳receipt可作为同scope附件写入授权。旧无来源pending不自动认领，原用户图片不改写。
+
+数据流与故障恢复实现见 lib/maintenance-ledger.js、lib/maintenance-runner.js；回归覆盖见 tests/maintenance.test.mjs 与 tests/media-injection.test.mjs。

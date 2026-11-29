@@ -27,7 +27,7 @@ const option = name => {
   return index >= 0 ? argv[index + 1] : undefined
 }
 
-const target = path.resolve(option('target') || path.join(REPO, '.tmp-local-vector-20261030', 'runtime-managed'))
+const target = path.resolve(option('target') || path.join(REPO, '.tmp-local-vector', 'runtime-managed'))
 const platform = option('platform') || embeddingRuntimePlatform()
 const modelId = option('id') || null
 const download = flag('download')

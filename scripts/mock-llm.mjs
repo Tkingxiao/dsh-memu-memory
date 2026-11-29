@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * EVALUATION ONLY — local fake OpenAI-compatible endpoint for work order B.
+ * EVALUATION ONLY — local fake OpenAI-compatible endpoint for request diagnostics.
  *
  * This file is a developer measurement harness. It is never imported by
  * lib/, never shipped as runtime behaviour, and must not be pointed at real
@@ -371,38 +371,73 @@ function nowIso() {
  * @returns {Promise<{url:string,port:number,model:string,log:string|null,server:http.Server,close:()=>Promise<void>}>}
  */
 export async function startMockLlm(options = {}) {
-  const port = Number.isInteger(options.port) ? options.port : 0
-  if (port < 0 || port > 65535) throw new Error('port must be 0..65535')
+  const requestedPort = Number.isInteger(options.port) ? options.port : 0
+  if (requestedPort < 0 || requestedPort > 65535) throw new Error('port must be 0..65535')
   const model = typeof options.model === 'string' && options.model.trim() ? options.model.trim() : DEFAULT_MODEL
   const reply = typeof options.reply === 'string' ? options.reply : DEFAULT_REPLY
   const log = options.log ? path.resolve(options.log) : null
   const state = { seq: 0 }
 
-  const server = http.createServer((req, res) => {
-    void handleRequest({ req, res, state, model, reply, log })
-  })
+  // port:0 时可能要重试一次以上——见 FETCH_BLOCKED_PORTS 的注释。
+  const attempts = requestedPort === 0 ? 8 : 1
+  for (let attempt = 1; ; attempt += 1) {
+    const server = http.createServer((req, res) => {
+      void handleRequest({ req, res, state, model, reply, log })
+    })
+    const actualPort = await listenOn(server, requestedPort)
+    // 显式指定的端口一律尊重（测试里要用它复现 EADDRINUSE）；只有 OS 随机分配的
+    // 才需要躲开 fetch 连不上的那批端口。
+    if (requestedPort !== 0 || isFetchSafePort(actualPort)) {
+      return {
+        server,
+        port: actualPort,
+        url: `http://127.0.0.1:${actualPort}`,
+        model,
+        log,
+        close: () => closeServer(server),
+      }
+    }
+    await closeServer(server)
+    if (attempt >= attempts) {
+      throw Object.assign(new Error('could not allocate a fetch-safe mock port after ' + attempts + ' attempts'), { code: 'MOCK_LLM_PORT_UNAVAILABLE' })
+    }
+  }
+}
 
-  await new Promise((resolve, reject) => {
+/**
+ * Fetch 会拒绝 bad-port 列表中的目标端口，与服务器是否监听无关。
+ * 自动分配和显式指定的端口都需要经过此检查，保证本地端点可由 fetch 访问。
+ */
+const FETCH_BLOCKED_PORTS = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139,
+  143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554,
+  556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190,
+  5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+])
+
+/** True when `fetch()` will accept this port (see the Fetch spec's bad-port list). */
+export function isFetchSafePort(port) {
+  return Number.isInteger(port) && port > 0 && port <= 65535 && !FETCH_BLOCKED_PORTS.has(port)
+}
+
+function listenOn(server, port) {
+  return new Promise((resolve, reject) => {
     const onError = (error) => reject(error)
     server.once('error', onError)
     server.listen(port, '127.0.0.1', () => {
       server.off('error', onError)
-      resolve()
+      const address = server.address()
+      resolve(typeof address === 'object' && address ? address.port : port)
     })
   })
-  const address = server.address()
-  const actualPort = typeof address === 'object' && address ? address.port : port
-  return {
-    server,
-    port: actualPort,
-    url: `http://127.0.0.1:${actualPort}`,
-    model,
-    log,
-    close: () => new Promise((resolve) => {
-      server.closeAllConnections?.()
-      server.close(() => resolve())
-    }),
-  }
+}
+
+function closeServer(server) {
+  return new Promise((resolve) => {
+    server.closeAllConnections?.()
+    server.close(() => resolve())
+  })
 }
 
 async function handleRequest({ req, res, state, model, reply, log }) {

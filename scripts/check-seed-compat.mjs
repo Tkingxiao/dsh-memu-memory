@@ -2,12 +2,9 @@
 //
 //   node scripts/check-seed-compat.mjs --session-pkg <@deepseek-ai/dsh-session/lib/index.js 路径>
 //
-// 背景（1.2.7 实测）：DSH 0.2.2-rc.1 的种子校验（assertAssistantSettlementShape）
-// 要求 assistant/message 的 data.stream 是数组，而插件曾直接 delete 该字段，导致
-// 0.2.2-rc.1 上每个整理 fork 种子都被拒（"invalid settlement fields"）。修复后种子
-// 携带空数组。本脚本把「compactSeedEvents 产物 → 宿主 Session.create」这一环固化成
-// 可重复执行的真机检查：新宿主版本的适配检查表（docs/host-adaptation.md §5.4）应
-// 先跑这一步，再跑完整整理作业。
+// DSH 0.2.2-rc.1 的 assertAssistantSettlementShape 要求 assistant/message 的
+// data.stream 是数组，整理种子需保留空数组。本脚本将 compactSeedEvents 的产物
+// 交给目标宿主 Session.create，独立检查种子结构兼容性；完整整理仍需另行验证。
 //
 // 退出码：0 = 种子被宿主接受；1 = 被拒或环境问题（错误里说明是哪一环）。
 
@@ -20,7 +17,7 @@ import { registerHooks } from 'node:module'
 
 // 插件 lib 的导入链里有宿主 peer（@deepseek-ai/*），脱离宿主运行时需要测试桩。
 // 但桩必须**按导入方作用域**生效：被检查的宿主真包自己也 import @deepseek-ai/dsh-llm，
-// 无条件映射会拦掉真包之间的依赖（实测报 does not provide an export named …）。
+// 无条件映射会替换宿主包之间的依赖，导致导出接口不匹配。
 // 因此只有 parentURL 落在本仓库 lib/ 内的导入才映射到桩；宿主包相互导入走真解析。
 const STUBS = {
   '@deepseek-ai/dsh-tools': 'dsh-tools.js',
@@ -66,7 +63,7 @@ process.env.DSH_MEMU_MEMORY_HOME = process.env.DSH_MEMU_HOME =
 const { Session, buildForkSeed } = await import(pathToFileURL(args.sessionPkg).href)
 const { compactSeedEvents } = await import(new URL('../lib/private.js', import.meta.url).href)
 
-// 真实形状的事件（字段取自 0.2.x 真机会话，正文已替换为探针文本）：宿主校验只看
+// 0.2.x 宿主形状的合成事件：正文使用探针文本，宿主结构校验只检查
 // 形状（id / source / turn / step / stream），不看内容。assistant 必须带 message.id
 //（缺了会报 "lacks an identified message"，那是事件形状问题，不是插件种子问题）。
 const T = 1793700000000

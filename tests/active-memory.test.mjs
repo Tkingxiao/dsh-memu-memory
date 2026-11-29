@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 const { ACTIVE_MEMORY_POLICY, assessWake, collectEvidence, scoreEvidence, suppressionReason } = await import('../lib/active-memory.js')
 
-// 2026-10-30 的现场：长会话里连续触发整理，每次都把整段转录种进 fork，重复付 token。
+// 长会话连续整理会重复将整段转录种入 fork，需要控制唤醒成本。
 // 这组用例钉住"什么时候值得唤醒"和"什么时候必须抑制"。
 
 const human = text => ({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } })
@@ -66,7 +66,7 @@ test('starvation wakes a quiet-but-long small session, not a large transcript', 
   const starved = assessWake({ evidence: thin, starved: true })
   assert.equal(starved.wake, true)
   assert.equal(starved.reason, 'starved')
-  // 真机会话 5913 条事件：fork 要把整段转录重新种一遍，薄回合不能靠饥饿放行。
+  // 大转录需要重新种入 fork；低信息回合不能仅凭饥饿条件放行。
   const largeThin = assessWake({ evidence: thin, starved: true, transcriptEvents: 5913 })
   assert.equal(largeThin.wake, false)
   assert.equal(largeThin.reason, 'large-transcript-thin')

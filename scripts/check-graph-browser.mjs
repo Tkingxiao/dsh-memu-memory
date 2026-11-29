@@ -6,7 +6,7 @@ import { chromium } from 'playwright'
 
 // Run against scripts/preview.mjs. All stress data is intercepted in this browser;
 // no memories or relationships are written to the running server.
-// 关系图谱现在是复刻 Graph Studio 的独立工作台页（#/settings/graph）。
+// 关系图谱使用独立工作台路由（#/settings/graph）。
 const url = process.argv[2] || 'http://127.0.0.1:7792/dsh-memu-memory/ui#/settings/graph'
 const output = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-graph-browser-'))
 console.log(`Screenshots: ${output}`)

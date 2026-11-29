@@ -4,9 +4,9 @@
 
 ## 9. 环境与命令
 
-### 9.1 跑命令（Windows 实测口径）
+### 9.1 Windows 命令环境
 
-`process.env` 在工具化执行里是**空的**，直接 `execFile` 子进程会拿到残缺环境。固定用这套 env：
+在空环境或受控执行环境中启动子进程时，应显式提供 Windows 必需的环境变量，并按实际安装路径填写：
 
 ```js
 const env = {
@@ -18,9 +18,9 @@ const env = {
 execFile(process.execPath, ["--check", "lib/x.js"], { cwd, env });
 ```
 
-**Windows 坑**：`git` 不在 PATH（用文件 mtime 代替 `git status`）；`tasklist` / `taskkill` 要给全路径 `C:/Windows/system32/`；`os.tmpdir()` 可能返回带反斜杠的怪值，临时目录用显式绝对路径；模板字符串里的路径用正斜杠。
+**进程与路径**：工具不在 PATH 时使用其安装路径；系统命令可使用 `C:/Windows/system32/` 下的完整路径。临时目录使用有效绝对路径，JavaScript 路径字符串优先使用正斜杠。仓库状态以 Git 结果为准。
 
-**源码是 CRLF**：任何补丁都按「读 → `split("\r\n").join("\n")` → 断言 `from` 命中 **1 次** → 替换 → 写回还原 `\r\n`」。命中 0 或 >1 次先停下看，不要盲写。（`tests/webui.test.mjs` 是 LF，别套 CRLF。）
+**文本格式**：仓库文本统一使用 UTF-8 / CRLF，由 `.editorconfig` 与 `.gitattributes` 约束。精确修改前读取当前版本，匹配不唯一时重新定位；二进制资源不参与换行转换。文件操作使用 OPS，进程命令用于构建、测试及 Git 检查。
 
 ### 9.1.1 链路回放巡检
 
@@ -43,11 +43,11 @@ node scripts/rebuild-auto-links.mjs --include-archived    # 连归档库一起�
 
 ### 9.2 本地 link 到 DSH profile
 
-`~/.dsh/profiles/<profile>/package.json` 里 `"dsh-memu-memory": "link:D:/Code/dsh-plugin/dsh-memu-memory"` 并加入 `dsh.profile.bundles`。是符号链接 → 改源码即刻生效（无 bundle 缓存）。`lstat` 验证是否 symlink（§3.10）。
+`~/.dsh/profiles/<profile>/package.json` 里 `"dsh-memu-memory": "link:<absolute-plugin-directory>"` 并加入 `dsh.profile.bundles`。是符号链接 → 改源码即刻生效（无 bundle 缓存）。`lstat` 验证是否 symlink（§3.10）。
 
 ### 9.3 引擎安装
 
-**Python 解析顺序**：① `engine/current.json` 指向的 venv ② `DSH_MEMU_PYTHON` ③ `py -3.13` / `-3.12` / `-3.11` ④ DSH 自带 Python（实测 3.12.14 可装 0.11.0b3）⑤ `python3` / `python` ⑥ `py -3.14`（最后，wheel 可能滞后）。
+**Python 解析顺序**：① `engine/current.json` 指向的 venv ② `DSH_MEMU_PYTHON` ③ `py -3.13` / `-3.12` / `-3.11` ④ DSH 自带 Python⑤ `python3` / `python` ⑥ `py -3.14`（最后，wheel 可能滞后）。
 
 **镜像顺序**：用户配置 → `https://pypi.tuna.tsinghua.edu.cn/simple` → `https://mirrors.aliyun.com/pypi/simple/` → `https://pypi.org/simple`。报错先看这三处：镜像顺序、venv 里是否残留 pip、`downloads/` 失败后是否被清。
 
@@ -72,7 +72,7 @@ python -m memu commit payload.json --json --db <db>
 
 `commit` payload：`{ recall_files: [{ name, track: memory, description, content }], resource: [], user: {} }`。
 
-### 9.5 本地向量模型与运行时（受管，2026-10-30 / 2026-11-02）
+### 9.5 受管本地向量模型与运行时
 
 **不再需要手工环境变量**：运行时（`onnxruntime-node` 1.31.1 + `onnxruntime-common` + `@huggingface/tokenizers`）由插件按 catalog pin 装进 `<dataDir>/downloads/embeddings/runtime/`，规格见 §14.13。`DSH_MEMU_EMBED_RUNTIME_DIR` 只剩「显式覆盖」用途：指向的目录里没有那三个包时会被忽略（`warn`）并回落到受管目录；也不需要 Ollama。
 
@@ -91,23 +91,21 @@ node scripts/local-runtime-install.mjs --target <dir> --platform win32-x64 --id 
 
 每条都 pin 在来源仓库的 HEAD commit，逐文件 `bytes/sha256` 与文件清单双向核对一致，再用受管 ORT 树真跑推理（单位范数、重复编码余弦 1.0）。BGE / MiniLM / e5 走 ModelScope 直连（2026-10-30 的核实口径）；两张 Qwen3 卡片的导出仓库在 ModelScope 上不存在（只读核对 `record not found`），所以走 hf-mirror，`huggingface.co` 源站作为可选项。
 
-| catalog id | 制品 | 维度 / 窗口 | pooling | 前缀 | 加载 | 一次编码 29 / 380 / 1520 字 | 实测（42 条 recall-bench 草稿，33 条可答） |
-|---|---:|---|---|---|---:|---|---|
-| `bge-small-zh-v1.5-int8` | 24.6 MB | 512 / 512 | cls + L2 | 无 | 254 ms | 5 / 17 / 22 ms | R@1 0.6667 · R@3 0.9697 · MRR 0.8106 |
-| `all-minilm-l6-v2-int8` | 23.9 MB | 384 / 512 | mean + L2 | 无 | 122 ms | 5 / 17 / 30 ms | R@1 0.5455 · R@3 1.0000 · MRR 0.7525 |
-| `multilingual-e5-small` | 135.4 MB | 384 / 512 | mean + L2 | `query: ` / `passage: ` | 787 ms | 6 / 19 / 47 ms | R@1 0.6667 · R@3 1.0000 · MRR 0.8182 |
-| `qwen3-embedding-0.6b-int8` | 600.2 MB | 1024 / 4096 | last + L2 | 官方 `Instruct: …\nQuery:` / 无 | 2.06 s | 91 / 437 / 4286 ms | 带前缀 R@1 0.6970 · R@3 0.9697 · MRR 0.8359；裸文本 0.6667 · 0.9394 · 0.8081 |
-| `qwen3-embedding-0.6b-q4f16` | 541.8 MB | 1024 / 4096 | last + L2 | 同上 | 11.4 s | 110 / 870 / 5863 ms | 带前缀 R@1 0.7273 · R@3 0.9697 · MRR 0.8510；裸文本 0.6667 · 0.9394 · 0.8081 |
+| catalog id | 制品 | 维度 / 窗口 | pooling | 前缀 |
+|---|---:|---|---|---|
+| `bge-small-zh-v1.5-int8` | 24.6 MB | 512 / 512 | cls + L2 | 无 |
+| `all-minilm-l6-v2-int8` | 23.9 MB | 384 / 512 | mean + L2 | 无 |
+| `multilingual-e5-small` | 135.4 MB | 384 / 512 | mean + L2 | `query: ` / `passage: ` |
+| `qwen3-embedding-0.6b-int8` | 600.2 MB | 1024 / 4096 | last + L2 | 官方 `Instruct: …\nQuery:` / 无 |
+| `qwen3-embedding-0.6b-q4f16` | 541.8 MB | 1024 / 4096 | last + L2 | 同上 |
 
 延迟那一列是**同一批文本、同一个受管 ORT 树**上重测的（29 / 380 / 1520 字三段中文），所以五行之间可以直接比：Qwen3 int8 一次编码是另外三款的 18–195 倍，q4f16 还要再慢一截、加载慢 5.5 倍。
 
-**这些数字是同一份合成草稿上的横向对照，不是质量结论**（草稿带刻意保留的词面线索，`docs/recall-benchmark.md` 自己声明它不是金标；33 条可答样本上 0.03 的差就是 1 条）。表里读得出的只有相对关系：e5 与 BGE 同级、MiniLM 在中文上明显弱；Qwen3 两个变体在草稿上略高，但一次编码慢 18–195 倍。英文 paraphrase 余弦 MiniLM 0.62/0.70、BGE 0.65/0.64、e5 0.91/0.93。q4f16 在这份草稿上没有比 int8 差（0.7273 对 0.6970）——差一个样本，不足以给两个变体排质量，能当依据的只有实测到的「加载慢 5.5 倍 + 依赖 com.microsoft 贡献算子」。
+**角色通道**：MemU embeddings 请求只有 `{model, input, encoding_format}`，无独立 role 字段。非对称前缀模型通过 model 后缀区分 `:query` 与 `:passage`，worker 按 profile 的 `prefixes` 施加前缀；缺少必需角色时返回 `LOCAL_VECTOR_ROLE_REQUIRED`。BGE/MiniLM 等两侧前缀相同的模型可使用裸 model id。角色要求由 `prefixes.query !== prefixes.document` 派生，前缀纳入向量空间指纹。
 
-**角色通道**（e5 与两张 Qwen3 卡片都需要；为什么必须存在、为什么不是猜）：MemU 的 embeddings 信封只有 `{model, input, encoding_format}`，没有 role 字段。非对称前缀意味着同一句话有两种读法，所以角色由**启动子进程的一方**写在 model 字符串上——`retrieve` 用 `<id>@<rev>+<proto>:query`，`commit` / `list-files` 用 `:passage`；worker 解析后缀并按 profile 的 `prefixes` 施加前缀，**裸 model id 对这种 profile 直接 400 `LOCAL_VECTOR_ROLE_REQUIRED`**，绝不"默认成文档"。两边同前缀的模型（BGE/MiniLM）保持原样，裸 id 照旧可用。派生规则是 `prefixesRequireRole(entry)` = `prefixes.query !== prefixes.document`，前缀本身在指纹里，所以「要不要角色通道」和「这个向量空间长什么样」永远来自同一份事实（§14.8）。前缀不是装饰：实测同一句话加/不加前缀的余弦，e5 是 0.9811，Qwen3 int8 只有 **0.8284**（q4f16 0.8203）——Qwen3 的 Instruct 前缀真的把向量挪开了，草稿上的读数也对应得上（带前缀比裸前缀 R@1 高 0.03、MRR 高 0.028）。真机验证：五路互切 `MiniLM(g1) → Qwen3-int8(g2) → Qwen3-q4f16(g3) → e5(g4) → BGE(g5)` 各 6/6 条重建、0 失败，每次切换后中英查询都能召回，回滚回到上一空间。
+**下载来源（provider）**：默认使用 catalog 中首个已固定来源，设置页可选择其它已声明来源。来源切换不改变向量空间，各文件仍须通过同一 bytes/sha256 校验。缺少 `content-length` 表示长度未知；见证制品的可用来源须由 `origin.providers` 显式声明。
 
-**下载来源（provider）**：不传就取目录顺序里第一个已固定的来源，所以 Qwen3 卡片的默认是 **hf-mirror**；`huggingface.co` 源站是同 commit 的同一批文件，可选。选源只走那一个、失败也不回退到别的源（`download(id, { provider })` → RPC `downloadLocalVectorModel` 的 `provider` → 设置页在「有多于一个已固定来源」的卡片上给一行 `is-row` 选择，只有一个来源就不出现「选」这件事）。换源不改向量空间：provider 不进指纹，每个文件落盘前都要过目录里 pin 的同一个 `sha256`。两个真实踩到的坑记在这里：① hf-mirror 对小文件用 chunked 传输、**不发 `content-length`**，头缺失必须当「未知」而不是 0，否则每个小文件都被误判成大小不符（第一次真装 Qwen3 就是被这条挡住的）；② 见证制品（基座仓库的 `1_Pooling/config.json`）默认绑死它被核实的那个 provider，多镜像来源要用 `origin.providers` 显式声明，否则换源会把整条封掉。
-
-**两张 Qwen3 卡片是两个向量空间**：int8 是 `quantize_dynamic`（QInt8），图侧核实 196/196 个 `MatMulInteger` 的 scale/zero_point 都是 rank-0 标量、per-channel scale 向量为 0 → **per-tensor**，和另外三款 per-channel 不是同一个空间；q4f16 是 `com.microsoft.MatMulNBits`（int4、block_size=128）+ float16 激活，图输出 dtype 也是 float16。`quantization` 进指纹，所以分条目、分 DB，不能混用。两者都是 opset 21 的因果 LM：只有 `input_ids` + `attention_mask`（没有 `token_type_ids`），池化取**最后一个非 pad token**（`pooling=last`，官方 `1_Pooling` 声明 `pooling_mode_lasttoken=true`），且图**导出时固定 batch=1**——一次只能喂一行，worker 的 adapter 本来就逐行编码。分窗取 4096 而不是制品支持的 32768：1520 字实测已 4.29 s，按 32k 跑一条长记忆会直接顶到 worker 的 120 s 请求超时；窗口是指纹字段，所以这是写明的策略而不是疏漏。
+**Qwen3 向量空间隔离**：int8 使用 per-tensor QInt8；q4f16 使用 int4、block_size=128 与 float16 激活，量化配置不同，须使用独立条目和数据库。两者使用 opset 21、`input_ids` 与 `attention_mask`，按最后一个非 pad token 池化，导出图的 batch 固定为 1。工作窗口设为 4096，以控制单次请求开销；窗口和量化参数均纳入指纹。
 
 ```bash
 node scripts/local-vector-verify.mjs                                        # 只读：五条目录条目的 manifest/来源/已装 deep 校验
@@ -117,7 +115,7 @@ node scripts/local-vector-verify.mjs --download --id qwen3-embedding-0.6b-int8 -
 
 `--target` 指到插件数据目录就等于设置页的「下载并校验」；该脚本从不写 active profile，切换仍然只能走设置页的「切换并重建」。
 
-### 9.6 注入实测台（工单 B，仅评测用）
+### 9.6 注入链路验证
 
 **目的**：注入「发了什么」不等于「模型收到了什么」。这三件脚本只量最后一环——真正发给模型的请求里出现了哪些记忆块、出现几次。它们**不是运行时依赖**，`lib/` 永不 import，日志只记长度/哈希与标记计数（不记正文）。
 
@@ -143,10 +141,9 @@ node scripts/drive-session.mjs --session <id> --turns 50 \
 - 标记表 pin 在 `scripts/mock-llm.mjs` 的 `MARKERS`（`MARKER_SET_VERSION` 记插件版本）。**改 `lib/inject.js` 的块标记必须同处更新并 bump 版本**，否则报告把新块记成 0。回归见 `tests/simulate-injection.test.mjs`：它钉的是量具属性（guide 只在首轮一次、标题卡 `body lines` 必须为 0、日志里不许出现正文），不是某次的注入计数。
 - `drive-session.mjs` 走宿主公开的 `sessionController.prompt`（`POST <base>/api/session/prompt` 的 Connection carrier 形状），并且**默认拒绝发送**：没有 `--allow-api-route` 就打印等价的手工请求并退出码 3。轮结束只认持久 session log 里本轮 `turn/end` 的 `reason.kind === 'completed'`。
 - 退出码：`0` 全部完成 / `1` 某轮或传输失败 / `2` 用法错 / `3` 未授权传输（手工降级）/ `4` 观察不到 session log。
-- **真机 50 轮已跑过（2026-11-01，隔离实例）**：`DSH_HOME` 指到 launcher 的独立 home（`…/in.dsh-plug.dsh-launcher/homes/<version>`），profile 只加一个 `dsh-memu-memory` junction，provider 用 `mock-llm` 起在 8090，`dsh --profile <p> --no-open --port 0` 打印带 token 的 URL → `GET /` 303 换 cookie → `drive-session --cookie-file` 灌 50 轮。读数（51 个请求、2 个会话指纹）：`guide / anchor / due / anniversary / openLoop / texture` 各 **1** 次（都只在首轮），`ctx` Δ **27** 跨 **26/50** 轮（注入率 52%），`freshness` Δ **18** 跨 17 轮，`media / lexicon / cue / replay` 为 0（无附件、词典空、cue 概率 0、无压缩）；标题卡 `bodyLines` 全 0；12 条播种条目全部浮现过（`uniqueIds` max 12）。
-- **离线对照**（同一份 `registerInjection` 代码，`scripts/simulate-injection.mjs`，50 轮）：注入 18/50 轮、`ctx` Δ18、`freshness` Δ11、其余块各 1、`bodyLines` 全 0。两边方向一致（首轮一次、逐回合召回、时效提示按需），绝对值不同——真机的转录更长、每轮都会重投新的召回，所以离线数只能读作"插件的决策"，不能当装机读数。
+
 - 这条链上有两个坑，踩过一次写在这里：① `- id/config` 是**整份替换**，profile 里声明 provider 就得把 `providers` 写全；非推理模型的 `reasoningEfforts` 必须是 `false`，写成 `{off: null}` 会被判 `INVALID_CONFIG`（**回合在发出请求前就中止，所以零花费、零外发**，但看着像"没反应"）。② 宿主源码树 `packages/boot/app-boot/lib/` 是过期构建（`src` 支持 patch 路径列表，`lib` 不支持）→ 从源码起会崩；用已安装版本目录里的 `@deepseek-ai/dsh/lib/bin.js`。
-- 这条链还顺手抓出一个行为缺口并修了（1.2.4）：**从未到达模型的失败回合会消耗掉首轮的一次性内容**（guide / 锚点 / 当日纪念日 / 复提时钟）。插件现在把该轮消费的东西记在 `injectionRollback` 上，并按"本轮注入消息有没有进转录"决定撤不撤：配置无效（`INVALID_CONFIG`）时撤回、下一轮重新投，上游 500 时消息还在转录里就保住记账不重投。机制与边界 → `docs/troubleshooting.md` §3.24。
+- 注入回滚按宿主是否接纳对应消息判定。未接纳的失败回合恢复一次性内容，已经接纳的消息保留记账，避免重投；机制见 `docs/troubleshooting.md` §3.24。
 - 数据是**要丢弃的**：报告文件名带日期，别把捕获的对话提交进仓库，也别把伪端点当日常后端。
 
 ---

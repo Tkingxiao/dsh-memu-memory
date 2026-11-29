@@ -1,5 +1,5 @@
-// Historical W8-B detector snapshot, EVALUATION ONLY.
-// Retained to reproduce the W8 A/B evidence; no plugin runtime imports this file.
+// Assistant-repetition detector snapshot for evaluation only.
+// Retained for reproducible A/B comparisons; no plugin runtime imports this file.
 // This is not a shipped or supported production feature.
 //
 // Pure module: it never reads files, the network, state, or a real memory store.

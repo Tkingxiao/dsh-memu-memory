@@ -1,19 +1,17 @@
 #!/usr/bin/env node
 /**
- * EVALUATION ONLY — 离线注入模拟器（工单 B 量具的一半，与 mock-llm 配套）。
+ * EVALUATION ONLY — 与 mock-llm 配套的离线注入模拟器。
  *
  * 它回答的问题：注入管线**在当前设置下**每回合真的往模型请求里新加了哪些块、加了几次。
- * 与真机跑（scripts/drive-session.mjs）的分工：这里用真实的 lib/inject.js、真实的
- * registerInjection('agent/pre-step') 与真实的 lib/state.js 索引，但宿主侧的消息组装、
- * 真实模型的 tool 轮**不在**覆盖范围内。产数是"插件自己决定了什么"，不是"真实装机上
- * 模型收到了什么"；两者对不上时以真机为准。
+ * 使用 lib/inject.js、registerInjection('agent/pre-step') 与 lib/state.js 索引，
+ * 检查插件的注入决策；不覆盖宿主消息组装与真实模型的工具回合。
+ * 需要检查宿主实际请求时，使用 scripts/drive-session.mjs 另行验证。
  *
  * 为什么不碰真实数据：记忆库写进一个临时 DSH_MEMU_HOME（或 --home 指定的空目录），模型请求
  * 打到只监听 127.0.0.1 的 mock-llm，日志仍只有长度/哈希/标记计数。
  *
- * 转录是累积的（和宿主一样把已发过的插件消息留在上下文里）。这不是偷懒的反面：
- * ensureUnifiedGuide 会检查 decision.messages 里有没有当前规则的 guide，历史里没有 guide
- * 就每轮重投一条，guide 计数会变成 50/50 而不是 1/50 —— 那种数只能证明驱动错了。
+ * 转录累积保留已发送的插件消息，以匹配宿主上下文。ensureUnifiedGuide 依赖
+ * decision.messages 中已有的 guide 判断是否补投；省略历史消息会导致重复投放。
  *
  * Usage:
  *   node scripts/simulate-injection.mjs                        # 50 轮，cue 概率置 0 便于复现

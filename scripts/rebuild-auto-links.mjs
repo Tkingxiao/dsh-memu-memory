@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Auto-link migration / rebuild (DESIGN §14 S1–S4, local only).
+// Local auto-link migration and rebuild.
 //
 //   node scripts/rebuild-auto-links.mjs                 # dry run for every library
 //   node scripts/rebuild-auto-links.mjs --apply         # backup -> grade -> clean -> rebuild
@@ -138,7 +138,7 @@ async function applyLibrary(modules, libraryId) {
   let supp = null
   try { supp = suppression.suppressionSet(libraryId) } catch { supp = null }
 
-  // S3: every auto edge is derived data. Remove them all in one transaction,
+  // Every auto edge is derived data. Remove them all in one transaction,
   // keeping manual/user/worker edges exactly as they are.
   let removed = 0
   state.updatePrivateIndex(libraryId, fresh => {

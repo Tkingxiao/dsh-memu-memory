@@ -5,9 +5,7 @@
 > `docs/host-api.md`；故障症状在 `docs/troubleshooting.md`。同一事实只写一次：那三份文件里凡是
 > 逐版本的答案都指向本文，不再各存一份副本。
 >
-> 为什么需要它：`host-adaptation.md` 的 §2 版本列、§5 实测记录、§7 版本记录曾各自记录同一批
-> 宿主面，结果 §7 断在 `0.2.2-rc.1`、§2 把 `connection.requestRejection` 写成「未变」，而它在
-> `0.2.3-alpha.1` 就已被移除。**一份事实写三处，就一定会有两处是旧的。**
+> 构建、证据等级与结构指纹集中维护，其他文档引用本文，避免兼容结论重复后产生漂移。
 
 ## 13.1 核对台账
 
@@ -26,8 +24,8 @@
 | `0.2.2-rc.1` | `66491b05e3` | 真机 | exact | 2026-11-05 | `rpcGuard=requestRejection;schedule=global;activation=nested;coldLog=session-query` | 桌面壳标题栏、`startActivation` 全作业（§5.4） |
 | `0.2.2-rc.2` | `ddac96760b` | 源码 | exact | 2026-11-26 | `rpcGuard=requestRejection;schedule=global;activation=flat;coldLog=session-query` | 真机；**扁平 `SubagentActivationSpec` 首发** |
 | `0.2.2-rc.3` | `38a6a5c965` | 源码 | exact | 2026-11-26 | `rpcGuard=requestRejection;schedule=global;activation=flat;coldLog=session-query` | 真机；逐面重读与 rc.2 逐项相同（同线，但本行自带依据） |
-| `0.2.2-rc.4` | `3f321d32bf` | 源码 | exact | 2026-11-26 | `rpcGuard=requestRejection;schedule=global;activation=flat;coldLog=session-query` | 真机；用户机器上无此 home |
-| `0.2.2-rc.5` | `9c2670d3bc` | 源码 | exact | 2026-11-26 | `rpcGuard=requestRejection;schedule=global;activation=flat;coldLog=session-query` | **真机四件套未跑**（用户装有该 home） |
+| `0.2.2-rc.4` | `3f321d32bf` | 源码 | exact | 2026-11-26 | `rpcGuard=requestRejection;schedule=global;activation=flat;coldLog=session-query` | 未覆盖：真机运行 |
+| `0.2.2-rc.5` | `9c2670d3bc` | 源码 | exact | 2026-11-26 | `rpcGuard=requestRejection;schedule=global;activation=flat;coldLog=session-query` | **真机四件套未跑** |
 | `0.2.3-alpha.1` | `d98f5d6851` | 源码 | exact | 2026-11-26 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 真机；**`requestRejection` 在此移除** |
 | `0.2.3-alpha.2` | `4b399c39a6` | 源码 | exact | 2026-11-26 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 真机；源码仓库 HEAD |
 
@@ -58,19 +56,18 @@
 
 | 变更 | 首个构建 | 上一构建 | 新形状 | 旧形状 | 插件的探测分支 | 探测失效的后果 | 守卫用例 |
 |---|---|---|---|---|---|---|---|
-| `SubagentActivationSpec` 扁平化，同批新增树内省方法 | `0.2.2-rc.2` (`ddac96760b`) | `0.2.2-rc.1` (`66491b05e3`) | `parent`/`cwd`/`prompt`/`agentOptions` 平铺顶层；新增 `rootOf`/`namesOf`/`resolveName`/`waitForTreeWork` | `{ parent, request: { … } }` | `activationUsesFlatSpec()` 按标记方法选形，另带零副作用 `TypeError` 单次回退 | 每个整理 fork 种子被宿主拒收，整理静默停摆（1.2.6 真实中招） | `tests/curator-contract.test.mjs` |
+| `SubagentActivationSpec` 扁平化，同批新增树内省方法 | `0.2.2-rc.2` (`ddac96760b`) | `0.2.2-rc.1` (`66491b05e3`) | `parent`/`cwd`/`prompt`/`agentOptions` 平铺顶层；新增 `rootOf`/`namesOf`/`resolveName`/`waitForTreeWork` | `{ parent, request: { … } }` | `activationUsesFlatSpec()` 按标记方法选形，另带零副作用 `TypeError` 单次回退 | 每个整理 fork 种子被宿主拒收，整理静默停摆 | `tests/curator-contract.test.mjs` |
 | `ctx.schedule` 会话级 → 宿主级 | `0.2.2-alpha.3` (`05b1cae8db`) | `0.2.1-rc.5` (`b830ec950f`) | `create(request)`、`list()→{items}`、`edit({id, action:'delete'})` | `create(sessionId, request)`、`list({sessionId})→数组`、`delete({sessionId,id})` | `scheduleFlavor()` 返回 `global`/`session`/`null` | 把 sessionId 当 request 传 → 排到错误目标或每次 sweep 抛错 | `tests/salient-wake.test.mjs` |
 | `connection.requestRejection` 移除 | `0.2.3-alpha.1` (`d98f5d6851`) | `0.2.2-rc.5` (`9c2670d3bc`) | 只剩 `admit(request): {peer} \| {rejection:401\|403\|503}`；`isTrustedApiRequest` 只在模块层 | `requestRejection(req)` 返回 401/403/undefined | `requestRejectionOf()` 三级探测（`admit` 一级新增） | **全部 RPC 路由对任何来源放行**，而日志一句错都没有 | `tests/webui-auth.test.mjs` |
 | `decision.messages` 只在首次尝试追加 | 全构建（`agent-loop/src/agent.ts` 的 `firstAttempt`） | — | 压缩后重试不再重放 decision 消息 | — | 插件按「紧跟人类消息之后」落点，不依赖重放 | 以为规则消息每步都在，实际只在首轮 | `tests/injection-chain.test.mjs` |
 
-**曾以为是变更、核对后不是的两条**（写在这里，免得下次再误判一遍）：
+**稳定接口事实**：
 
 1. `@deepseek-ai/dsh-session-query` 的目录**从 0.2.0 起就是嵌套的**
-   （`packages/session-query/session-query/src/cold-read.ts`），不是 0.2.3 才改的；上一轮按单层路径
-   搜不到才误判成「包消失」。`COLD_LOG_MODULES` 的第一候选一直命中。
-2. `connection.authorizeLibrary` **在任何已核对的宿主上都不存在**（8 个 tag 全量 0 命中）。
-   它是插件为未来宿主预留的钩子，不是一道现有防线；`lib/rpc.js:authorizeWithCapability` 的日志
-   文案已按这个事实改写。
+   （`packages/session-query/session-query/src/cold-read.ts`）。检索时应覆盖嵌套包目录，
+   插件的 `COLD_LOG_MODULES` 保留对应候选。
+2. `connection.authorizeLibrary` **在任何已核对的宿主上都不存在**。
+   它是插件预留的可选授权钩子，不能作为已核对宿主中的现有能力来依赖。
 
 ## 13.4 装载与门禁
 
@@ -90,7 +87,7 @@
 |---|---|---|
 | 0.2.3 线只改了 `rpcGuard`，其余面不变 | 新宿主上某条链路静默降级 | 在 `0.2.3-alpha.2` 上跑一次 §3.5 四件套，台账行改 `真机` |
 | `admit(req)` 接受 Node `IncomingMessage`（`headers`/`method`/`url`/`socket` 字段够用） | 守卫恒放行或恒拒绝 | 真机一次 `curl` 对照；用例只证明插件侧的探测顺序 |
-| `sessionPersistence` 的公开读侧与 `readColdSessionLog` 内部实现一致 | 冷读退化成活视图 → 快照冻结 | `docs/troubleshooting.md` §3.29 的路线；**原 §6.1 的"补一个读适配器"待办已判定不必做** |
+| `sessionPersistence` 的公开读侧与 `readColdSessionLog` 内部实现一致 | 冷读退化成活视图 → 快照冻结 | `docs/troubleshooting.md` §3.29 的路线；保留候选探测与降级信号 |
 | 预设工具面在真机上的可见边界 | 整理 worker 少工具 | `docs/host-api.md` §6.8 |
 
 ## 13.6 运行时结构指纹
@@ -100,7 +97,7 @@
 装载中真正命中的形状，键与台账的指纹列一一对应：
 `{ rpcGuard:'admit', schedule:'global', activation:'flat', coldLog:'session-query' }`。
 
-用法：在真机上核对一行台账——指纹对不上，就是 §13.1 那行写错了，而不是宿主行为变了。
+用法：将运行时指纹与 §13.1 对应构建比较；不一致时重新核对目标构建与能力探测结果。
 值全部来自既有探测函数（`requestRejectionOf` 的三级判断、`scheduleFlavor`、
 `activationUsesFlatSpec`、`COLD_LOG_MODULES` 的命中项），本模块不做任何分支、不读版本号，
 没探到的面显示 `unknown`。WebUI 的诊断页顶部环境自检卡把它与引擎/向量代际并列显示。

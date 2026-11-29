@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// P0 校准（spec §4.13）：labeled pair fixture → pair features/score/decision →
+// 候选对校准：labeled pair fixture → pair features/score/decision →
 // 阈值扫描 + 混淆矩阵 + 候选召回。数据是合成草稿（synthetic-draft-not-gold），
 // 报告如实标注，不宣称生产金标。
 //

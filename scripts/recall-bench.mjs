@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Reproducible recall benchmark harness (W6).
+ * Reproducible recall benchmark harness.
  *
  * This is a SYNTHETIC-DRAFT benchmark, not a gold set. It seeds each sample into
  * its own temporary library under os.tmpdir(), uses a fixed clock per sample and a

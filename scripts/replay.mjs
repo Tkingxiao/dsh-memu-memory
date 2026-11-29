@@ -1,10 +1,9 @@
-// dsh-memu-memory 链路回放巡检 — 不走测试框架，按生产代码路径端到端重放五条链路。
+// dsh-memu-memory 链路回放巡检：独立运行生产模块的集成契约检查。
 //
 //   npm run replay
 //
-// 与 npm test 的分工：测试钉住单元与契约，这里回答"五条真实链路在当前代码下还能不能
-// 一口气走通"。只有 Python 引擎子进程换成内存桩（证明链路通路，不证明 embedding 本身），
-// 其余全是生产模块：真实工具层、真实迁移账本落盘、真实活动日志、真实 React 渲染。
+// 使用生产工具层、迁移账本、活动日志与 React 渲染；Python 引擎子进程使用内存桩。
+// 结果覆盖插件侧组合链路，不代表实际引擎存储、向量推理或真实宿主请求已通过验证。
 // 退出码 0 = 全部检查点通过；失败会列出每个 FAIL 的检查点名。
 import { registerHooks } from 'node:module'
 import fs from 'node:fs'
@@ -13,6 +12,7 @@ import path from 'node:path'
 
 const REPO_URL = new URL('../', import.meta.url)
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-replay-'))
+process.env.DSH_HOME = home
 process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
 
@@ -27,8 +27,8 @@ async function phase(title, fn) {
 }
 
 // ---------------------------------------------------------------- 引擎桩
-// memu.js 的 Python 子进程整只换成内存行存：commit/forget/listFiles 都记账，
-// 向量回放用它证明"引擎写入真发生了"。
+// 使用内存行存替换 memu.js 的 Python 子进程，记录 commit/forget/listFiles 调用，
+// 检查插件是否向引擎边界提交了预期操作。
 const memuRows = new Map()
 const memuCalls = { commit: [], forget: [], listFiles: 0 }
 globalThis.__memuRows = memuRows
@@ -70,6 +70,19 @@ const vm = await import(new URL('lib/vector-migration.js', REPO_URL))
 const vp = await import(new URL('lib/vector-profile.js', REPO_URL))
 const { resetActivityLogCache, listEvents } = activity
 const { dispatch } = rpcMod
+const { WORKER_TOOL_ALLOW } = await import(new URL('lib/consolidation-worker.js', REPO_URL))
+const injection = await import(new URL('lib/inject.js', REPO_URL))
+const sameTools = (names) => JSON.stringify([...(names || [])].sort()) === JSON.stringify([...WORKER_TOOL_ALLOW].sort())
+
+// Every scenario owns a real folder and an explicitly selected library; defaults may opt out.
+function fixtureSession(sessionId, preset = 'standard') {
+  const cwd = path.join(home, sessionId)
+  fs.mkdirSync(cwd, { recursive: true })
+  const library = state.createLibrary({ cwd, name: sessionId })
+  const binding = state.ensureSession(sessionId, { cwd, agentPreset: preset, libraryId: library.id })
+  state.setSessionBinding(sessionId, { useLibrary: true, useGlobal: false })
+  return { sessionId, cwd, libraryId: binding.libraryId }
+}
 
 const execFor = (sessionId, preset = 'standard') => {
   const b = state.getSessionBinding(sessionId)
@@ -79,7 +92,7 @@ const execFor = (sessionId, preset = 'standard') => {
 // ---------------------------------------------------------------- 通用：抓真实工具面
 function captureTools() {
   const map = new Map()
-  const dispose = tools.registerTools({ tools: { register: (tool) => { map.set(tool.name, tool); return () => {} } }, logger: { warn: () => {} } })
+  const dispose = tools.registerTools({ tools: { register: (tool) => { map.set(tool.name, tool); return () => map.delete(tool.name) } }, logger: { warn: () => {} } })
   return { map, dispose }
 }
 
@@ -87,9 +100,9 @@ function captureTools() {
 await phase('回放 1 · 事实级去重：真实工具层写入 → 拒绝 → 逃生口 → 召回折叠', async () => {
   resetActivityLogCache()
   state.updateSettings({ memoryBackend: 'agent', vectorSource: 'local' })
-  state.ensureSession('dup-session', { cwd: path.join(home, 'proj-dup'), agentPreset: 'standard' })
+  const fixture = fixtureSession('dup-session')
   const exec = execFor('dup-session')
-  const { map } = captureTools()
+  const { map, dispose } = captureTools()
   const remember = map.get('memu_private_remember')
   const libId = state.getSessionBinding('dup-session').libraryId
 
@@ -99,118 +112,145 @@ await phase('回放 1 · 事实级去重：真实工具层写入 → 拒绝 → 
 
   const second = await remember.execute({ content: '我不吃香菜，闻到就难受。', title: '口味' }, exec)
   check('第二次几乎相同 → 工具层明确拒绝并给 existingId', /未写入/.test(String(second)) && String(second).includes(firstId), String(second).slice(0, 160))
-  check('库内条数仍是 1（没有写进重复条目）', Object.keys(state.loadPrivateIndex(libId).entries).length === 1)
+  const duplicateEntries = Object.entries(state.loadPrivateIndex(libId).entries)
+  const held = duplicateEntries.filter(([, entry]) => entry.status === 'pending_review')
+  check('活动事实仍是 1，重复候选完整保留待复核（物理条数 2）', libId === fixture.libraryId && duplicateEntries.length === 2
+    && duplicateEntries.filter(([, entry]) => entry.status === 'active').length === 1 && held.length === 1
+    && held[0][1].reviewReason === 'near_duplicate' && held[0][1].duplicateOf === firstId
+    && held[0][1].content === '我不吃香菜，闻到就难受。', JSON.stringify(duplicateEntries))
   const dupRow = listEvents({ kind: 'write', limit: 3 })[0]
   check('活动日志留了"拒绝重复写入"信号', /拒绝重复写入/.test(dupRow?.message || ''))
 
   const third = await remember.execute({ content: '我不吃香菜，闻到就难受。', title: '口味', allow_duplicate: true }, exec)
   const thirdId = /已写入私有记忆：(mem-\S+)/.exec(String(third))?.[1]
   check('allow_duplicate 逃生口：确属独立观测时放行', Boolean(thirdId) && thirdId !== firstId, String(third).slice(0, 120))
-  check('库内条数 2', Object.keys(state.loadPrivateIndex(libId).entries).length === 2)
+  const independentEntries = Object.values(state.loadPrivateIndex(libId).entries)
+  check('独立观测后活动事实 2、待复核 1、物理条数 3', independentEntries.length === 3
+    && independentEntries.filter(entry => entry.status === 'active').length === 2
+    && independentEntries.filter(entry => entry.status === 'pending_review').length === 1)
 
   const recalled = await memory.privateRecall({ exec, query: '香菜 过敏 难受', topK: 5, relevanceThreshold: 0 })
   const ids = (recalled.files || []).map(f => f.name)
   check('召回侧按簇折叠：两条同事实只出 1 条', ids.length === 1 && (ids[0] === firstId || ids[0] === thirdId), 'ids=' + JSON.stringify(ids))
+  dispose()
+  check('前台工具注册可全部卸载', map.size === 0)
 })
 
 // ================================================================ 回放 2/3：PTC 整理
-const childCtxs = new Map()
-function ptcHost({ workerReceipt = true } = {}) {
-  const rec = { created: [], registered: [], disposed: [], toolCalls: [] }
+function ptcHost(fixture, { workerReceipt = true, workerWrite = true, emitTurnEnd = true, revokeScope = false } = {}) {
+  const childAgents = new Map()
+  const rec = { created: [], registered: [], disposed: [], toolCalls: [], handlers: [], restrictions: [], registries: [], events: [] }
+  const emit = async (session, event) => {
+    rec.events.push(event)
+    for (const handler of [...rec.handlers]) await handler(session, event)
+  }
+  const parent = { session: { id: fixture.sessionId, requestHeader: () => ({ config: { provider: 'p', model: 'm' }, tools: [{ name: 'run_code' }] }) } }
   const ctx = {
     rec,
-    on: (name, handler) => { if (name !== 'session/event') return () => {}; (rec.handlers ??= []).push(handler); return () => {} },
+    on: (name, handler) => {
+      if (name !== 'session/event') return () => {}
+      rec.handlers.push(handler)
+      return () => { const i = rec.handlers.indexOf(handler); if (i >= 0) rec.handlers.splice(i, 1) }
+    },
     get: (name) => {
-      if (name === 'agents') {
-        return {
-          get: (id) => {
-            if (childCtxs.has(id)) return { ctx: childCtxs.get(id) }
-            return { session: { requestHeader: () => ({ config: { provider: 'p', model: 'm' }, tools: [{ name: 'run_code' }] }) } }
-          },
-          create: async (spec) => {
-            rec.created.push(spec)
-            // 子会话 ctx：worker 的工具就挂在这里 —— 用一个真注册表接住 attachWorkerTools
-            // 的注册，"run_code 程序"从里面按名字取工具执行（= 宿主 SDK 绑定的行为）。
-            const registry = new Map()
-            childCtxs.set(spec.sessionId, {
-              tools: { register: (tool) => { registry.set(tool.name, tool); rec.registered.push(tool.name); return () => { rec.disposed.push(tool.name) } } },
-            })
-            const childSession = { id: spec.sessionId }
-            // followup 只入队（生产契约），whenIdle 才等真正跑完：work promise 承载 worker 的异步过程。
-            let work = Promise.resolve()
-            return {
-              agent: {
-                session: childSession,
-                followup: (message) => {
-                  work = (async () => {
-                    // —— 模拟 PTC worker：在 run_code 里调 tools.memu_private_remember ——
-                    const remember = registry.get('memu_private_remember')
-                    const childBinding = state.getSessionBinding(spec.sessionId)
-                    let createdId = null
-                    if (remember) {
-                      const text = await remember.execute({ content: 'PTC 会话整理出的记忆：部署密钥放在保险柜。', title: 'ptc-整理' }, { agent: { session: { header: { id: spec.sessionId, cwd: childBinding.scopeKey, agentPreset: 'yuike-ptc' } } } })
-                      createdId = /已写入私有记忆：(mem-\S+)/.exec(String(text))?.[1] || null
-                      rec.toolCalls.push({ tool: 'memu_private_remember', text: String(text).slice(0, 60) })
-                    }
-                    if (workerReceipt && createdId) {
-                      const fence = ['```memu-consolidation-receipt', JSON.stringify({ version: 1, jobId: childBinding.jobId, snapshotHash: childBinding.snapshotHash, status: 'completed', outcome: 'created', checkedRange: { fromSeq: 0, throughSeq: 4 }, createdIds: [createdId], updatedIds: [], heldIds: [], reasonCode: null, retryable: false }), '```'].join('\n')
-                      for (const handler of rec.handlers ?? []) handler(childSession, { type: 'assistant/message', seq: 90, data: { message: { content: [{ type: 'text', text: fence }] } } })
-                    }
-                    for (const handler of rec.handlers ?? []) handler(childSession, { type: 'turn/end', seq: 91, data: { turn: 1, reason: { kind: 'completed' } } })
-                  })()
-                },
-                whenIdle: () => work,
-              },
-              dispose: async () => { rec.disposedChild = true },
-            }
-          },
-        }
+      if (name === 'agents') return {
+        get: (id) => childAgents.get(id) || (id === fixture.sessionId ? parent : undefined),
+        create: async (spec) => {
+          rec.created.push(spec)
+          const registry = new Map()
+          rec.registries.push(registry)
+          let allowed = null
+          const childSession = { id: spec.sessionId, header: { ...spec.meta, id: spec.sessionId } }
+          let work = Promise.resolve()
+          const agent = {
+            session: childSession,
+            ctx: { tools: {
+              register: (tool) => { registry.set(tool.name, tool); rec.registered.push(tool.name); return () => { registry.delete(tool.name); rec.disposed.push(tool.name) } },
+              restrict: ({ allow }) => { allowed = new Set(allow); rec.restrictions.push([...allow]); return () => { allowed = null; rec.restrictionDisposed = true } },
+            } },
+            followup: () => {
+              work = (async () => {
+                const childBinding = state.getSessionBinding(spec.sessionId)
+                rec.childLibraryId = childBinding.libraryId
+                let createdId = null
+                if (workerWrite) {
+                  const name = 'memu_private_remember'
+                  if (!allowed?.has(name) || !registry.has(name)) throw new Error('worker write tool not admitted')
+                  if (revokeScope) state.setSessionBinding(fixture.sessionId, { useLibrary: false })
+                  const args = { content: 'PTC 会话整理出的记忆：部署密钥放在保险柜。', title: 'ptc-整理' }
+                  await emit(childSession, { type: 'tool/ptc-dispatch-start', seq: 88, data: { rootCallId: 'r1', subCallId: 'r1:ptc:1', name, arguments: args } })
+                  const text = await registry.get(name).execute(args, { agent: { session: childSession } })
+                  createdId = /已写入私有记忆：(mem-\S+)/.exec(String(text))?.[1] || null
+                  rec.toolCalls.push({ tool: name, text: String(text), createdId })
+                  await emit(childSession, { type: 'tool/ptc-dispatch', seq: 89, data: { rootCallId: 'r1', subCallId: 'r1:ptc:1', name, arguments: args, isError: !createdId, content: [{ type: 'text', text: String(text) }] } })
+                }
+                if (workerReceipt && createdId) {
+                  const tick = String.fromCharCode(96).repeat(3)
+                  const fence = [tick + 'memu-consolidation-receipt', JSON.stringify({ version: 1, jobId: childBinding.jobId, snapshotHash: childBinding.snapshotHash, status: 'completed', outcome: 'created', checkedRange: { fromSeq: childBinding.snapshotFromSeq, throughSeq: childBinding.snapshotThroughSeq }, createdIds: [createdId], updatedIds: [], heldIds: [], reasonCode: null, retryable: false }), tick].join('\n')
+                  await emit(childSession, { type: 'assistant/message', seq: 90, data: { message: { content: [{ type: 'text', text: fence }] } } })
+                }
+                if (emitTurnEnd) await emit(childSession, { type: 'turn/end', seq: 91, data: { turn: 1, reason: { kind: 'completed' } } })
+              })()
+            },
+            whenIdle: () => work,
+            dispose: async () => { childAgents.delete(spec.sessionId); rec.disposedChild = true },
+          }
+          childAgents.set(spec.sessionId, agent)
+          return { agent, dispose: agent.dispose }
+        },
       }
-      if (name === 'sessionQuery') {
-        return {
-          readSession: async () => ({
-            events: [
-              { seq: 0, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '帮我记一下密钥放哪了' }] } },
-              { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '好的' }] } } },
-              { seq: 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
-              { seq: 3, type: 'tool/ptc-dispatch', data: { rootCallId: 'r1', parentCallId: 'r1', subCallId: 'r1:ptc:1', name: 'read', arguments: {}, isError: false, content: [] } },
-              { seq: 4, type: 'request/header', data: { header: { config: { provider: 'p', model: 'm' }, tools: [{ name: 'run_code' }] } } },
-            ],
-            session: { cwd: path.join(home, 'proj-ptc'), agentPreset: 'yuike-ptc' },
-          }),
-        }
-      }
+      if (name === 'sessionQuery') return { readSession: async () => ({
+        events: [
+          { seq: 0, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '帮我记一下密钥放哪了' }] } },
+          { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '好的' }] } } },
+          { seq: 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+          { seq: 3, type: 'tool/ptc-dispatch', data: { rootCallId: 'r1', parentCallId: 'r1', subCallId: 'r1:ptc:1', name: 'read', arguments: {}, isError: false, content: [] } },
+          { seq: 4, type: 'request/header', data: { header: { config: { provider: 'p', model: 'm' }, tools: [{ name: 'run_code' }] } } },
+        ],
+        session: { cwd: fixture.cwd, agentPreset: 'tool-preset' },
+      }) }
       return undefined
     },
   }
   return ctx
 }
 
+function checkWorkerCleanup(ctx) {
+  check('整理结束挂载已卸载（不留常驻注册）', sameTools(ctx.rec.disposed) && ctx.rec.registries.every(registry => registry.size === 0), JSON.stringify(ctx.rec.disposed))
+  check('整理事件监听、权限限制及子会话已释放', ctx.rec.handlers.length === 0 && ctx.rec.restrictionDisposed === true && ctx.rec.disposedChild === true)
+}
+
 await phase('回放 2 · PTC 整理成功链路：probe → fork → 挂载 → worker 真调工具 → 回执凭证', async () => {
   resetActivityLogCache()
-  state.updateSettings({ memoryBackend: 'agent', vectorSource: 'local' })
-  state.ensureSession('ptc-live', { cwd: path.join(home, 'proj-ptc'), agentPreset: 'yuike-ptc' })
-  const ctx = ptcHost({})
-  const result = await privateMod.requestPrivateConsolidation(ctx, 'ptc-live', { force: true })
+  state.updateSettings({ memoryBackend: 'agent', vectorSource: 'local', consolidationRunner: 'fork' })
+  const fixture = fixtureSession('ptc-live', 'tool-preset')
+  const ctx = ptcHost(fixture)
+  const result = await privateMod.requestPrivateConsolidation(ctx, fixture.sessionId, { force: true })
   check('run_code-only header 不再被拒（旧版报 worker-tools-ptc-only）', ctx.rec.created.length === 1, result.error || '')
-  check('worker 面只挂读写四件', JSON.stringify([...ctx.rec.registered].sort()) === JSON.stringify(['memu_private_list', 'memu_private_recall', 'memu_private_remember', 'memu_private_update']), JSON.stringify(ctx.rec.registered))
+  check('worker 面严格匹配当前五件 allowlist', WORKER_TOOL_ALLOW.length === 5 && sameTools(ctx.rec.registered), JSON.stringify(ctx.rec.registered))
+  check('worker 权限限制仅允许当前 allowlist', ctx.rec.restrictions.length === 1 && sameTools(ctx.rec.restrictions[0]) && !ctx.rec.restrictions[0].includes('memu_private_archive'))
   check('worker 真的通过挂载的工具写入了', ctx.rec.toolCalls.length === 1 && /已写入/.test(ctx.rec.toolCalls[0].text), JSON.stringify(ctx.rec.toolCalls))
+  check('worker 写入父库且未串入去重库', ctx.rec.childLibraryId === fixture.libraryId && fixture.libraryId !== state.getSessionBinding('dup-session').libraryId && Object.keys(state.loadPrivateIndex(fixture.libraryId).entries).length === 1)
   check('回执被对账为完成（settled，写入 1 条）', result.ok === true && result.settled === true && result.wrote === 1, JSON.stringify({ ok: result.ok, reasonCode: result.reasonCode, error: result.error }))
-  check('整理游标推进', (state.getSessionBinding('ptc-live')?.lastSleepSeq ?? 0) === 4)
-  const started = listEvents({ kind: 'consolidate', limit: 5 }).find(r => (r.detail || {}).phase === 'started')
+  check('整理游标推进', state.getSessionBinding(fixture.sessionId)?.lastSleepSeq === 4)
+  const started = listEvents({ kind: 'consolidate', limit: 20 }).find(r => r.sessionId === fixture.sessionId && r.detail?.phase === 'started')
   check('开始日志带 probe 证据（ptc-header）', started?.detail?.probe?.source === 'ptc-header' && started?.detail?.probe?.ptc === true, JSON.stringify(started?.detail?.probe))
-  check('开始日志带挂载清单', Array.isArray(started?.detail?.workerToolsAttached) && started.detail.workerToolsAttached.length === 4)
-  check('整理结束挂载已卸载（不留常驻注册）', ctx.rec.disposed.length === 4)
+  check('开始日志带实际挂载清单', sameTools(started?.detail?.workerToolsAttached) && started?.detail?.workerToolsPartial === false, JSON.stringify(started?.detail))
+  checkWorkerCleanup(ctx)
 })
 
 await phase('回放 3 · PTC 整理失败链路：无回执 → 诚实失败 → 失败可观测', async () => {
-  state.ensureSession('ptc-fail', { cwd: path.join(home, 'proj-ptc-fail'), agentPreset: 'yuike-ptc' })
-  const ctx = ptcHost({ workerReceipt: false })
-  const result = await privateMod.requestPrivateConsolidation(ctx, 'ptc-fail', { force: true })
+  const fixture = fixtureSession('ptc-fail', 'tool-preset')
+  const before = state.getSessionBinding(fixture.sessionId)?.lastSleepSeq
+  const ctx = ptcHost(fixture, { workerReceipt: false, workerWrite: false })
+  const result = await privateMod.requestPrivateConsolidation(ctx, fixture.sessionId, { force: true })
   check('fork 照常创建（不因 PTC 拒绝）', ctx.rec.created.length === 1)
-  check('无回执 = 诚实的 receipt-missing 失败', result.ok === false && result.reasonCode === 'receipt-missing', JSON.stringify({ reasonCode: result.reasonCode }))
-  const errRow = listEvents({ kind: 'consolidate', level: 'error', limit: 5 })[0]
-  check('失败进了活动日志（error 级）', errRow?.ok === false && /receipt-missing/.test(errRow?.message || ''))
+  check('无回执场景确实没有写入或正文，只有真实 turn/end', ctx.rec.toolCalls.length === 0 && Object.keys(state.loadPrivateIndex(fixture.libraryId).entries).length === 0 && ctx.rec.events.length === 1 && ctx.rec.events[0].type === 'turn/end')
+  check('无回执 = 诚实的 receipt-missing 失败', result.ok === false && result.settled === false && result.reasonCode === 'receipt-missing', JSON.stringify(result))
+  check('失败整理游标不推进', state.getSessionBinding(fixture.sessionId)?.lastSleepSeq === before)
+  const errRow = listEvents({ kind: 'consolidate', level: 'error', limit: 20 }).find(r => r.sessionId === fixture.sessionId)
+  check('失败进了活动日志（error 级）', errRow?.ok === false && /receipt-missing/.test(errRow?.message || ''), JSON.stringify(errRow))
+  checkWorkerCleanup(ctx)
 })
 
 // ================================================================ 回放 4：提醒 + 日志页
@@ -241,21 +281,41 @@ const registrations = []
 const jumpTargets = []
 let localeDict = null
 let reactHooks = []
+let reactGeneration = 0
 let forced = null
 let cursor = 0
 let effects = []
+let effectCursor = 0
+let effectHooks = []
+function resetEffects() {
+  for (const slot of effectHooks) slot?.cleanup?.()
+  effectHooks = []
+  effectCursor = 0
+}
 const React = {
   createElement: (type, props, ...children) => ({ type, props: { ...(props || {}), children: children.length <= 1 ? children[0] : children } }),
   Fragment: Symbol('Fragment'),
+  // This renderer always expands function components; memo may skip work, never output.
+  memo: (component) => component,
   useState(initial) {
     const i = cursor++
     if (forced && forced.index === i) reactHooks[i] = forced.value
     else if (reactHooks[i] === undefined) reactHooks[i] = typeof initial === 'function' ? initial() : initial
-    return [reactHooks[i], (next) => { reactHooks[i] = typeof next === 'function' ? next(reactHooks[i]) : next }]
+    const generation = reactGeneration
+    return [reactHooks[i], (next) => { if (generation === reactGeneration) reactHooks[i] = typeof next === 'function' ? next(reactHooks[i]) : next }]
   },
   useCallback: (fn) => fn,
   useMemo: (fn) => fn(),
-  useEffect(fn) { effects.push(fn) },
+  useEffect(fn, deps) {
+    const i = effectCursor++
+    const previous = effectHooks[i]
+    if (deps && previous?.deps && deps.length === previous.deps.length && deps.every((value, index) => Object.is(value, previous.deps[index]))) return
+    effects.push(() => {
+      previous?.cleanup?.()
+      const cleanup = fn()
+      effectHooks[i] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : null }
+    })
+  },
   useLayoutEffect() {},
   useRef: (v) => ({ current: v }),
   useSyncExternalStore: (_s, snap) => snap(),
@@ -325,11 +385,11 @@ await phase('回放 5 · 侧边栏提醒块真实渲染：默认收起一条 →
   // tab.component() 只生成元素壳；函数组件是在 treeWalk 展开时才真正执行的，
   // 所以时序必须是：展开（注册 effects）→ 跑 effects → 等异步落地 → 再展开收集。
   async function paint() {
-    effects = []; cursor = 0
+    effects = []; cursor = 0; effectCursor = 0
     const shell = tab.component({ ctx: fakeCtx, t: (k) => k, sessionId: 'ptc-live' })
     treeWalk(shell, () => {})
     for (const effect of effects) { try { await effect() } catch {} }
-    effects = []; cursor = 0
+    effects = []; cursor = 0; effectCursor = 0
     for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0))
     return tab.component({ ctx: fakeCtx, t: (k) => k, sessionId: 'ptc-live' })
   }
@@ -392,7 +452,7 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
     locale: { register: (_ns, dict) => { localeDict = dict?.zh || null; return () => {} }, bind: () => (key) => (localeDict?.[key] || key), get: () => 'zh' },
     connection: { rpc: { call: async (_p, endpoint, payload) => {
       let value
-      if (endpoint === 'getState') value = {
+      if (endpoint === 'getState' || endpoint === 'getSettingsState') value = {
         engine: { status: 'ready', currentVersion: '0.11.0b3', recommendedVersion: '0.11.0b3', installed: true, versions: [], state: {} },
         settings: { autoInject: 'smart', mustRememberCap: 16, unpinBudgetPerSession: 2 },
         libraries: [{ id: 'lib-r', name: '回放库', scopeKey: '/proj/r' }], archivedLibraries: [],
@@ -400,7 +460,7 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
         private: { items: [], active: 2, pinned: 0, total: 2 }, global: { items: [], active: 1, total: 1 }, domains: [],
       }
       else if (endpoint === 'browseWall') value = { items: wallItems, total: wallItems.length, libraries: [{ id: 'lib-r', name: '回放库', scopeKey: '/proj/r' }], errors: [] }
-      else if (endpoint === 'getMemory') value = { id: payload?.id, libraryId: payload?.libraryId, entry: { title: 'x', content: 'c', layer: 'long_term', status: payload?.id === 'mem-b' ? 'archived' : 'active' }, attachments: [] }
+      else if (endpoint === 'getMemory') { const item = wallItems.find(item => item.id === payload?.id); value = { id: payload?.id, libraryId: item?.libraryId, entry: { ...item, content: item?.preview }, attachments: [] } }
       else if (endpoint === 'updateMemory') {
         rpcOps.push({ op: 'updateMemory', ...payload })
         // 与真实后端同口径：patch.status 真的改变条目状态，池归属随之变化。
@@ -408,7 +468,8 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
         if (it && payload?.patch?.status) it.status = payload.patch.status
         value = { ok: true }
       }
-      else if (endpoint === 'deleteMemory') { rpcOps.push({ op: 'deleteMemory', ...payload }); value = { ok: true } }
+      else if (endpoint === 'archiveMemory') { rpcOps.push({ op: endpoint, ...payload }); const item = wallItems.find(item => item.id === payload?.id); if (!item) throw new Error('missing archive target'); item.status = 'archived'; value = { ok: true } }
+      else if (endpoint === 'deleteMemory') { rpcOps.push({ op: endpoint, ...payload }); const index = wallItems.findIndex(item => item.id === payload?.id); if (index < 0 || wallItems[index].status !== 'archived' || payload?.confirmed !== true) throw new Error('unconfirmed or unarchived delete'); wallItems.splice(index, 1); value = { deleted: true } }
       else if (endpoint === 'listGlobal') value = { files: [{ id: 'gmem-x', title: '全局X', content: 'gx', domain: 'general' }] }
       else if (endpoint === 'getPrompts') value = { prompts: [] }
       else if (endpoint === 'listVersions') value = { ok: true, versions: [] }
@@ -433,13 +494,13 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
   let pageHookIndex = -1
   let lastPaintedPage = undefined
   async function paintPage(pageValue = undefined) {
-    console.log('PAINT page=' + pageValue + ' pageHookIndex=' + pageHookIndex + ' hooks=' + reactHooks.length + ' state0=' + JSON.stringify(reactHooks[0] && typeof reactHooks[0] === 'object' ? Object.keys(reactHooks[0]).slice(0, 3) : reactHooks[0]) + ' globalFiles=' + JSON.stringify(reactHooks[3] ?? null))
-    effects = []; cursor = 0
+    effects = []; cursor = 0; effectCursor = 0
     forced = pageValue === undefined ? null : { index: pageHookIndex, value: pageValue }
     // 单数组 shim 的错位防护：SettingsPage 自身的 hook（含 wallFocus/page）位置稳定，
     // 嵌套组件（墙）的 hook 槽位随页面形状变化 —— 换页时清掉 page hook 之后的陈旧槽位，
     // 组件按 undefined 重新初始化；同页内的交互状态（多选/展开）照常保留。
     if (pageHookIndex !== -1 && pageValue !== undefined && pageValue !== lastPaintedPage) {
+      resetEffects()
       reactHooks = reactHooks.slice(0, pageHookIndex + 1)
     }
     if (pageValue !== undefined) lastPaintedPage = pageValue
@@ -450,7 +511,7 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
       if (zeroes.length === 1) pageHookIndex = zeroes[0]
     }
     for (const effect of effects) { try { await effect() } catch {} }
-    effects = []; cursor = 0
+    effects = []; cursor = 0; effectCursor = 0
     for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0))
     try { return settings.component({ ctx: wallCtx, t: (k) => (localeDict?.[k] || k) }) } catch (e) { console.log('PAINT-CRASH page=' + pageValue + ': ' + (e && e.stack || e).slice(0, 80)); throw e }
   }
@@ -470,6 +531,8 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
 
   // 清场：shim 的 hooks 数组还留着回放 5 MemoryTab 的状态，直接渲染 SettingsPage 会
   // 整体错位。先全清，再暖启动一轮 page 0 让 zero-scan 探测到 page hook。
+  resetEffects()
+  reactGeneration += 1
   reactHooks = []
   await paintPage()
 
@@ -481,11 +544,29 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
     view.text.slice(0, 200))
   check('私有块不显示全局条目', /私有A/.test(view.text) && !/全局X/.test(view.text), view.text.slice(0, 200))
 
-  // —— 切到全局块：全局条目可见、多选按钮不存在（全局只读）——
+  // —— 全局正文只读，生命周期多选与私有同权 ——
   view = inspect(await paintPage(9)); view.byText('全局 (')?.props?.onClick?.()
   view = inspect(await paintPage(9))
   check('全局块显示全局条目、隐藏私有条目', /全局X/.test(view.text) && !/私有A/.test(view.text), view.text.slice(0, 200))
-  check('全局块没有多选入口（只读）', !view.byText('多选'))
+  check('全局块保留生命周期多选入口', Boolean(view.byText('多选')))
+  view.byText('多选')?.props?.onClick?.()
+  view = inspect(await paintPage(9))
+  view.byText('全局X')?.props?.onClick?.()
+  view = inspect(await paintPage(9))
+  view.byText('归档 (1)')?.props?.onClick?.()
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 0))
+  check('全局批量归档显式 scope=global、不携私有 libraryId', rpcOps.some(op => op.op === 'archiveMemory' && op.id === 'gmem-x' && op.scope === 'global' && op.libraryId === undefined))
+  view = inspect(await paintPage(9))
+  view.byText('已归档 (1)')?.props?.onClick?.()
+  view = inspect(await paintPage(9))
+  view.byText('全局X')?.props?.onClick?.()
+  view = inspect(await paintPage(9))
+  view.byText('恢复 (1)')?.props?.onClick?.()
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 0))
+  check('全局批量恢复仍走 global 管理面', rpcOps.some(op => op.op === 'updateMemory' && op.id === 'gmem-x' && op.scope === 'global' && op.patch?.status === 'active' && op.libraryId === undefined))
+  view = inspect(await paintPage(9))
+  view.byText(localeDict.browseActiveTab + ' (1)')?.props?.onClick?.()
+  view = inspect(await paintPage(9))
 
   // —— 回到私有块，多选 → 批量归档 ——
   view.byText('私有 (')?.props?.onClick?.()
@@ -513,13 +594,15 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
   view = inspect(await paintPage(9))
   view.byText('私有B')?.props?.onClick?.()
   view = inspect(await paintPage(9))
-  const armDelete = view.byText('彻底删除 (1)')
+  const armDelete = view.byText(localeDict.deleteForever + ' (1)')
   check('已归档条目出现永久删除入口（两段式）', Boolean(armDelete))
+  const deleteCount = rpcOps.filter(op => op.op === 'deleteMemory').length
   armDelete?.props?.onClick?.()
+  check('第一段删除确认尚未调用 RPC', rpcOps.filter(op => op.op === 'deleteMemory').length === deleteCount)
   view = inspect(await paintPage(9))
   view.byText('确认删除 (1)')?.props?.onClick?.()
   for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0))
-  check('批量删除走 deleteMemory', rpcOps.some(op => op.op === 'deleteMemory' && op.id === 'mem-b'))
+  check('批量删除走 deleteMemory 且 confirmed=true', rpcOps.some(op => op.op === 'deleteMemory' && op.id === 'mem-b' && op.confirmed === true) && !wallItems.some(item => item.id === 'mem-b'))
 
   // —— 全局页"查看此记忆"：接力棒切到记忆页并直接开抽屉 ——
   view = inspect(await paintPage(6))
@@ -528,13 +611,14 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
   // setPage(9) 已写进 page hook：强制值跟随，走 effects 让 focus 打开抽屉。
   view = inspect(await paintPage(reactHooks[pageHookIndex]))
   check('查看跳到 MemU 记忆页并打开对应记忆抽屉', view.text.includes('全局X') && view.text.includes('全局记忆 ·'), view.text.slice(0, 200))
+  check('全局抽屉正文保持只读、仍展示生命周期说明', view.text.includes(localeDict.globalReadOnly) && !view.byText(localeDict.save))
 })
 
 // ================================================================ 回放 6：向量计数链路
 await phase('回放 6 · 向量计数链路：迁移账本 + 写入戳 → 计数随真实增减走', async () => {
   resetActivityLogCache()
   state.updateSettings({ memoryBackend: 'api', vectorSource: 'local' })
-  state.ensureSession('vec-session', { cwd: path.join(home, 'proj-vec'), agentPreset: 'standard' })
+  fixtureSession('vec-session')
   const libId = state.getSessionBinding('vec-session').libraryId
   const exec = execFor('vec-session')
   await memory.privateRemember({ exec, content: '迁移时就有的记忆一', title: 'm1' })
@@ -542,7 +626,7 @@ await phase('回放 6 · 向量计数链路：迁移账本 + 写入戳 → 计�
 
   const dbs = new Map()
   const migrator = vm.createVectorMigrator({
-    listLibraries: () => state.listLibraries().map(l => l.id),
+    listLibraries: () => [libId],
     loadIndex: (id) => (id == null ? state.loadGlobalIndex() : state.loadPrivateIndex(id)),
     commit: async ({ db, item }) => { dbs.set(db + '|' + item.id, item.text) },
     forget: async ({ db, itemId }) => { dbs.delete(db + '|' + itemId) },
@@ -564,6 +648,52 @@ await phase('回放 6 · 向量计数链路：迁移账本 + 写入戳 → 计�
   const after = idsOf(libId)
   check('永久删除后计数扣掉该条（账本腿的删除检查）', after.length === 2 && !after.includes(migrated[0]), JSON.stringify(after))
   check('回滚代际的旧戳不泄漏：计数值与新代际一致', sw.generation === 1 && after.length + 1 === 3)
+})
+
+// ================================================================ 回放 8：admission 权威
+await phase('回放 8 · 注入提案 → 宿主真实 admission → turn/end → 重复观察幂等', async () => {
+  state.updateSettings({ memoryBackend: 'agent', autoInject: 'smart' })
+  const fixture = fixtureSession('admission-session', 'coding')
+  const written = await memory.privateRemember({ exec: execFor(fixture.sessionId, 'coding'), title: '部署脚本位置', content: '部署脚本位置在 tools/deploy.ps1，需要 staging token。' })
+  const handlers = new Map()
+  const dispose = injection.registerInjection({ on: (name, handler) => { handlers.set(name, handler); return () => handlers.delete(name) }, logger: { warn: message => console.log('  injection warning: ' + message) } })
+  try {
+    const session = { header: { id: fixture.sessionId, cwd: fixture.cwd, agentPreset: 'coding', origin: 'user' }, messages: [] }
+    const human = { id: 'replay-human-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '部署脚本位置在哪里，需要什么 token？' }] }
+    const out = await handlers.get('agent/pre-step')({ agent: { session }, turn: 1, step: 1, signal: { aborted: false } }, async () => ({ kind: 'enter', messages: [human] }))
+    const offered = out.messages.filter(message => message.source?.kind === 'plugin:dsh-memu-memory')
+    check('召回提案带真实记忆 id', offered.some(message => JSON.stringify(message.content).includes(written.id)), JSON.stringify(out.messages))
+    check('未 admission 时不记为已注入', !state.getSessionBinding(fixture.sessionId).injectedIds.includes(written.id))
+    for (const message of out.messages) {
+      session.messages.push(message)
+      if (message.role === 'user') await handlers.get('session/event')(session, { type: 'user/message', data: message })
+    }
+    await handlers.get('session/event')(session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+    const accepted = state.getSessionBinding(fixture.sessionId)
+    check('宿主接纳并完成回合后才持久记账', accepted.injectedIds.includes(written.id)
+      && accepted.acceptedMemoryMessages.some(record => record.refs.some(ref => ref.id === written.id && ref.libraryId === fixture.libraryId)))
+    const count = accepted.acceptedMemoryMessages.length
+    for (const message of offered) await handlers.get('session/event')(session, { type: 'user/message', data: message })
+    check('同一 admission 重放不重复记账', state.getSessionBinding(fixture.sessionId).acceptedMemoryMessages.length === count)
+  } finally { dispose() }
+})
+
+await phase('回放 9 · worker 终态与父授权：无 turn/end / 撤权均失败且游标不进', async () => {
+  for (const mode of ['no-turn-end', 'scope-revoked']) {
+    const fixture = fixtureSession('ptc-' + mode, 'tool-preset')
+    const before = state.getSessionBinding(fixture.sessionId).lastSleepSeq
+    const ctx = ptcHost(fixture, mode === 'no-turn-end'
+      ? { workerWrite: false, workerReceipt: false, emitTurnEnd: false }
+      : { workerReceipt: false, revokeScope: true })
+    const result = await privateMod.requestPrivateConsolidation(ctx, fixture.sessionId, { force: true })
+    check(mode + ' 明确失败且不结算', result.ok === false && result.settled === false
+      && result.reasonCode === (mode === 'no-turn-end' ? 'fork-turn-failed' : 'parent-scope-changed'), JSON.stringify(result))
+    check(mode + ' 游标不推进且未越权写入', state.getSessionBinding(fixture.sessionId).lastSleepSeq === before
+      && Object.keys(state.loadPrivateIndex(fixture.libraryId).entries).length === 0)
+    if (mode === 'scope-revoked') check('撤权后真实工具调用被生产权限守卫拒绝', ctx.rec.toolCalls.length === 1
+      && /DSH_MEMU_SCOPE_STALE/.test(ctx.rec.toolCalls[0].text) && !ctx.rec.toolCalls[0].createdId, JSON.stringify(ctx.rec.toolCalls))
+    checkWorkerCleanup(ctx)
+  }
 })
 
 // ================================================================ 汇总

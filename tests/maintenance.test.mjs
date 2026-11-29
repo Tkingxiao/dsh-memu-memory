@@ -1,0 +1,438 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const homes = []
+let home
+const state = await import('../lib/state.js')
+const memory = await import('../lib/memory.js')
+const ledger = await import('../lib/maintenance-ledger.js')
+const runner = await import('../lib/maintenance-runner.js')
+const cycle = await import('../lib/cycle.js')
+const NOW = Date.parse('2026-11-29T08:00:00Z')
+const DAY = 86_400_000
+const iso = now => new Date(now).toISOString()
+test.beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'memu-maintenance-test-'))
+  homes.push(home)
+  process.env.DSH_MEMU_MEMORY_HOME = home
+  process.env.DSH_MEMU_HOME = home
+  state.updateSettings({ sleepConsolidation: true, consolidationModelMode: 'inherit' })
+})
+test.after(() => { for (const dir of homes) fs.rmSync(dir, { recursive: true, force: true }) })
+
+function library(name = 'a', extraBinding = {}) {
+  const sessionId = 'session-' + name
+  state.ensureSession(sessionId, { cwd: path.join(home, name), agentPreset: 'must-never-mount' })
+  return { ...state.setSessionBinding(sessionId, { useLibrary: true, lastTurnAt: iso(NOW - 10 * DAY), ...extraBinding }), sessionId }
+}
+function put(binding, id = 'task-a', patch = {}) {
+  const entry = { id, title: 'repair battery', content: 'Promised to repair battery.', status: 'active', visibility: 'shared', disclosure: 'can_tell', layer: 'long_term', context: binding.memoryContext || {}, openLoop: true, createdAt: iso(NOW - 8 * DAY), updatedAt: iso(NOW - 8 * DAY), commitment: { action: 'repair battery', due_at: '2026-11-20', status: 'open', counterparty: null, closed_by: null, evidence_seq: null }, ...patch }
+  state.updatePrivateIndex(binding.libraryId, index => { index.entries[id] = entry })
+  return entry
+}
+const eventsFor = text => [
+  { seq: 0, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+  { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Acknowledged the battery repair update.' }] } } },
+  { seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } },
+]
+function host({ transcript = eventsFor('I completed the repair battery task this morning.'), answer, restrict = 'safe', archived = [], beforeReply = null, reason = 'completed', toolAttempt = false } = {}) {
+  const handlers = new Set(), records = new Map()
+  const seen = { created: [], followups: [], restrictions: [], reads: [], disposed: [], parentFollowups: 0 }
+  const agents = {
+    get(id) { return records.get(id) || { options: { provider: 'test', model: 'test' }, followup() { seen.parentFollowups++ } } },
+    async create(spec) {
+      seen.created.push(spec)
+      assert.equal(spec.meta.agentPreset, null)
+      assert.equal(spec.meta.parentSession, undefined)
+      assert.equal(spec.seed, undefined)
+      assert.equal(spec.setup, undefined)
+      const session = { id: spec.sessionId }
+      let restricted = false
+      const record = { ctx: { tools: restrict === 'missing' ? {} : { restrict(specification) {
+        seen.restrictions.push(specification)
+        assert.deepEqual(specification, { allow: [] })
+        if (restrict === 'throw') throw new Error('unavailable')
+        restricted = restrict === 'safe'
+        return restricted ? () => {} : undefined
+      } } } }
+      records.set(spec.sessionId, record)
+      return { agent: { session,
+        async followup(message) {
+          assert.equal(restricted, true)
+          seen.followups.push(message)
+          const text = message.content[0].text
+          const task = JSON.parse(text.split('\n').at(-1))
+          await beforeReply?.(task)
+          const item = task.assigned[0]
+          const reply = answer ? await answer(task) : { results: [{ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'done', evidence: [{ sessionId: task.sourceTranscript[0].sessionId, seq: 0, quote: 'I completed the repair battery task this morning.' }] }] }
+          if (toolAttempt) for (const handler of handlers) handler(session, { type: 'tool/call' })
+          for (const handler of handlers) {
+            handler(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: JSON.stringify(reply) }] } } })
+            handler(session, { type: 'turn/end', data: { reason: { kind: reason } } })
+          }
+        }, async whenIdle() {} },
+        async dispose() { seen.disposed.push(spec.sessionId); records.delete(spec.sessionId) },
+      }
+    },
+  }
+  return { seen, on(name, handler) { assert.equal(name, 'session/event'); handlers.add(handler); return () => handlers.delete(handler) }, get(name) {
+    if (name === 'agents') return agents
+    if (name === 'workspaceRegistry') return { archivedSessionIds: archived }
+    if (name === 'sessionQuery') return { async readSession(sessionId) { seen.reads.push(sessionId); return { events: typeof transcript === 'function' ? transcript(sessionId) : transcript, session: { cwd: home, agentPreset: 'must-never-mount' } } } }
+  } }
+}
+function keepOpen(task) { const item = task.assigned[0]; return { results: [{ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'keep_open' }] } }
+function rows() { return Object.values(ledger.loadMaintenanceLedger().items) }
+
+test('production pass closes only verified source evidence in a root child and preserves ordinary cursors', async () => {
+  const binding = library()
+  put(binding)
+  state.setSessionBinding(binding.sessionId, { lastSleepSeq: 42, lastSleepAt: '2026-11-10T00:00:00Z' })
+  const ctx = host()
+  const result = await cycle.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  const entry = state.loadPrivateIndex(binding.libraryId).entries['task-a']
+  assert.equal(entry.commitment.status, 'done')
+  assert.equal(entry.commitment.closed_by, binding.sessionId)
+  assert.equal(entry.commitment.evidence_seq, 0)
+  assert.equal(entry.openLoop, false)
+  assert.equal(state.getSessionBinding(binding.sessionId).lastSleepSeq, 42)
+  assert.equal(state.getSessionBinding(binding.sessionId).lastSleepAt, '2026-11-10T00:00:00Z')
+  assert.equal(ctx.seen.parentFollowups, 0)
+  assert.equal(ctx.seen.created.length, 1)
+  assert.equal(ctx.seen.disposed.length, 1)
+  assert.equal(rows()[0].state, 'settled')
+})
+
+test('no fresh conversation still queues open commitments without a deadline, aged loops and expired validity', async () => {
+  const binding = library()
+  put(binding, 'no-deadline', { commitment: { action: 'repair battery', due_at: null, status: 'open' } })
+  put(binding, 'old-loop', { commitment: undefined })
+  put(binding, 'ended-window', { commitment: undefined, openLoop: false, valid_to: '2026-11-20' })
+  state.updateSettings({ sleepConsolidation: false })
+  const ctx = host()
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.skipped, 'disabled')
+  assert.deepEqual(new Set(rows().map(row => row.reason)), new Set(['commitment-review', 'open-loop-review', 'validity-ended']))
+  assert.equal(ctx.seen.reads.length, 0)
+  assert.equal(ctx.seen.created.length, 0)
+})
+
+test('maintenance sees ended validity which recall excludes without reviving expired drafts', async () => {
+  const binding = library()
+  put(binding, 'ended', { valid_to: '2026-11-20' })
+  put(binding, 'draft', { layer: 'short_term', status: 'expired', expiresAt: iso(NOW - DAY) })
+  const ctx = host({ answer: keepOpen })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW, limit: 10 })
+  assert.ok(result.reviewed >= 2)
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries.draft.status, 'expired')
+  assert.equal(memory.isMemoryEligible(state.loadPrivateIndex(binding.libraryId).entries.ended, { now: NOW }), false)
+})
+
+test('privacy, other context, disabled scopes, archived libraries and archived sessions never dispatch or leak', async () => {
+  const binding = library()
+  for (const [id, patch] of [['secret', { visibility: 'secret' }], ['never', { disclosure: 'never_say' }], ['asked', { disclosure: 'only_if_asked' }], ['context', { context: { characterId: 'elsewhere' } }], ['archived', { status: 'archived' }], ['superseded', { status: 'superseded' }]]) put(binding, id, patch)
+  const off = library('off', { useLibrary: false }); put(off)
+  const gone = library('archived-session'); put(gone)
+  const lib = library('archived-library'); put(lib); state.archiveLibrary(lib.libraryId)
+  const ctx = host({ archived: [gone.sessionId] })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW, limit: 100 })
+  assert.equal(result.reviewed, 0)
+  assert.equal(ctx.seen.reads.length, 0)
+  assert.equal(ctx.seen.followups.length, 0)
+  assert.ok(rows().some(item => item.blockedReason === 'no-eligible-session'))
+  assert.ok(rows().some(item => item.blockedReason === 'entry-ineligible'))
+})
+
+test('archived library with an existing queue retains a visible blocked item', async () => {
+  const binding = library(); put(binding)
+  state.updateSettings({ sleepConsolidation: false })
+  await runner.runMaintenancePass(host(), { now: NOW })
+  state.archiveLibrary(binding.libraryId)
+  state.updateSettings({ sleepConsolidation: true })
+  const ctx = host()
+  await runner.runMaintenancePass(ctx, { now: NOW + 1 })
+  assert.equal(rows()[0].blockedReason, 'library-archived')
+  assert.equal(ctx.seen.created.length, 0)
+})
+
+for (const restriction of ['missing', 'throw', 'unproven']) test('unproved empty restriction never dispatches: ' + restriction, async () => {
+  const binding = library(); put(binding)
+  const ctx = host({ restrict: restriction })
+  await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(ctx.seen.followups.length, 0)
+  assert.equal(ctx.seen.disposed.length, 1)
+  assert.equal(rows()[0].state, restriction === 'throw' ? 'retry' : 'blocked')
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+})
+
+test('tool attempts and failed turn/end cannot apply model results', async () => {
+  for (const mode of [{ toolAttempt: true }, { reason: 'failed' }]) {
+    const binding = library('bad-' + JSON.stringify(mode)); put(binding)
+    const ctx = host(mode)
+    const result = await runner.runMaintenancePass(ctx, { now: NOW })
+    assert.equal(result.applied, 0)
+    assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+  }
+})
+
+test('proofless, injection and source-mismatched results preserve open and defer', async () => {
+  const binding = library(); put(binding)
+  const ctx = host({ transcript: [
+    { seq: 0, type: 'user/message', data: { source: { kind: 'plugin:dsh-memu-memory' }, content: [{ type: 'text', text: 'I completed the repair battery task this morning.' }] } },
+    { seq: 1, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Please review the repair battery task.' }] } },
+  ] })
+  await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(rows()[0].result, 'insufficient_evidence')
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+  const task = JSON.parse(ctx.seen.followups[0].content[0].text.split('\n').at(-1))
+  assert.ok(!task.sourceTranscript.some(row => row.seq === 0))
+})
+
+test('same evidence never pays a model twice, while changed source evidence does', async () => {
+  const binding = library(); put(binding)
+  let text = 'We discussed the repair battery task.'
+  const ctx = host({ transcript: () => eventsFor(text), answer: keepOpen })
+  assert.equal((await runner.runMaintenancePass(ctx, { now: NOW })).reviewed, 1)
+  assert.equal((await runner.runMaintenancePass(ctx, { now: NOW + DAY + 1 })).reviewed, 0)
+  assert.equal(ctx.seen.followups.length, 1)
+  text = 'There is new progress on the repair battery task.'
+  assert.equal((await runner.runMaintenancePass(ctx, { now: NOW + 2 * DAY + 2 })).reviewed, 1)
+})
+
+test('more than 20 items in more than 3 libraries rotate fairly with limit one', async () => {
+  for (let lib = 0; lib < 5; lib++) { const binding = library('fair-' + lib); for (let id = 0; id < 7; id++) put(binding, 'task-' + id) }
+  const ctx = host({ answer: keepOpen })
+  const serviced = []
+  for (let round = 0; round < 35; round++) {
+    const result = await runner.runMaintenancePass(ctx, { now: NOW + round, limit: 1 })
+    assert.equal(result.checked, 1)
+    serviced.push(result.rows[0].libraryId + ':' + result.rows[0].memoryId)
+  }
+  assert.equal(new Set(serviced).size, 35)
+  assert.equal(new Set(serviced.slice(0, 5).map(key => key.split(':')[0])).size, 5)
+})
+
+test('retry and active leases are filtered before quota and expired leases recover', async () => {
+  const binding = library(); for (let i = 0; i < 25; i++) put(binding, 'task-' + String(i).padStart(2, '0'))
+  state.updateSettings({ sleepConsolidation: false })
+  await runner.runMaintenancePass(host(), { now: NOW })
+  ledger.mutateMaintenanceLedger(book => {
+    Object.values(book.items).forEach((item, i) => { if (i < 12) item.retryAt = iso(NOW + DAY); else if (i < 24) item.lease = { jobId: 'busy', until: iso(NOW + DAY) } })
+  })
+  state.updateSettings({ sleepConsolidation: true })
+  const first = await runner.runMaintenancePass(host({ answer: keepOpen }), { now: NOW, limit: 1 })
+  assert.equal(first.rows[0].memoryId, 'task-24')
+  const next = await runner.runMaintenancePass(host({ answer: keepOpen }), { now: NOW + DAY + 1, limit: 25 })
+  assert.equal(next.reviewed, 2)
+  for (let round = 0; round < 12; round++) await runner.runMaintenancePass(host({ answer: keepOpen }), { now: NOW + DAY + 2 + round, limit: 25 })
+  assert.ok(rows().some(item => item.recoveredLeases === 1))
+  assert.ok(rows().every(item => item.lastReviewedAt))
+})
+
+test('partial and missing item results retry only the missing work', async () => {
+  const binding = library(); put(binding, 'task-a'); put(binding, 'task-b')
+  const ctx = host({ answer: task => task.assigned[0].memoryId === 'task-b' ? { results: [] } : { results: [{ ...task.assigned[0], result: 'done', evidence: [{ sessionId: binding.sessionId, seq: 0, quote: 'I completed the repair battery task this morning.' }] }] } })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1)
+  assert.equal(result.failed, 1)
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'done')
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-b'].commitment.status, 'open')
+  assert.equal(rows().find(item => item.memoryId === 'task-b').state, 'retry')
+})
+
+test('concurrent content or scope changes invalidate old review results', async () => {
+  for (const kind of ['content', 'scope', 'archive']) {
+    const binding = library(kind); put(binding)
+    const ctx = host({ beforeReply() {
+      if (kind === 'content') state.updatePrivateIndex(binding.libraryId, index => { index.entries['task-a'].title = 'New instruction' })
+      else if (kind === 'scope') state.setSessionBinding(binding.sessionId, { useLibrary: false })
+      else state.archiveLibrary(binding.libraryId)
+    } })
+    const result = await runner.runMaintenancePass(ctx, { now: NOW })
+    assert.ok(!result.rows.some(row => row.libraryId === binding.libraryId && row.result === 'done'))
+    assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+  }
+})
+
+test('public status counts are library scoped and ledger contains no transcript quote', async () => {
+  const a = library('a'); const b = library('b'); put(a); put(b)
+  await runner.runMaintenancePass(host({ answer: keepOpen }), { now: NOW })
+  assert.equal(ledger.maintenanceStatus({ libraryId: a.libraryId }).total, 1)
+  assert.equal(ledger.maintenanceStatus({ libraryId: 'unknown' }).total, 0)
+  assert.equal(ledger.maintenanceStatus().total, 2)
+  assert.ok(!fs.readFileSync(ledger.maintenanceLedgerPath(), 'utf8').includes('I completed'))
+})
+
+test('a short proof cannot hide future or negated closure context in its real source', async () => {
+  const cases = [
+    ['done', 'Tomorrow I will announce repair battery completed.', 'repair battery completed'],
+    ['cancelled', 'I have not cancelled repair battery.', 'cancelled repair battery'],
+    ['expired', 'It is not true that repair battery expired unfinished.', 'repair battery expired unfinished'],
+  ]
+  for (const [outcome, text, quote] of cases) {
+    const binding = library('elision-' + outcome); put(binding)
+    const ctx = host({ transcript: eventsFor(text), answer: task => ({ results: [{ ...task.assigned[0], result: outcome, evidence: [{ sessionId: binding.sessionId, seq: 0, quote }] }] }) })
+    const result = await runner.runMaintenancePass(ctx, { now: NOW })
+    assert.equal(result.applied, 0)
+    assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+  }
+})
+
+test('negation, future plans and unrelated subject cannot serve as closure evidence', async () => {
+  for (const quote of ['I have not completed the repair battery task.', 'I will mark repair battery completed tomorrow.', 'I completed the unrelated shopping task.']) {
+    const binding = library('proof-' + quote); put(binding)
+    const ctx = host({ transcript: eventsFor(quote), answer: task => ({ results: [{ ...task.assigned[0], result: 'done', evidence: [{ sessionId: binding.sessionId, seq: 0, quote }] }] }) })
+    const result = await runner.runMaintenancePass(ctx, { now: NOW })
+    assert.equal(result.applied, 0)
+    assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+  }
+})
+
+test('assistant-only completion is needs_confirmation, and explicit historical context never leaks', async () => {
+  const binding = library(); put(binding)
+  const quoted = 'I completed the repair battery task this morning.'
+  const ctx = host({ transcript: [
+    { seq: 0, type: 'user/message', data: { source: { kind: 'user' }, context: { characterId: 'other-person' }, content: [{ type: 'text', text: quoted }] } },
+    { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: quoted }] } } },
+  ], answer: task => ({ results: [{ ...task.assigned[0], result: 'done', evidence: [{ sessionId: binding.sessionId, seq: 1, quote: quoted }] }] }) })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 0)
+  assert.equal(rows()[0].result, 'needs_confirmation')
+  const payload = JSON.parse(ctx.seen.followups[0].content[0].text.split('\n').at(-1))
+  assert.deepEqual(payload.sourceTranscript.map(source => source.seq), [1])
+})
+
+test('explicit user completion closes an aged legacy loop without creating a commitment', async () => {
+  const binding = library(); put(binding, 'legacy', { commitment: undefined })
+  const result = await runner.runMaintenancePass(host(), { now: NOW })
+  assert.equal(result.applied, 1)
+  const entry = state.loadPrivateIndex(binding.libraryId).entries.legacy
+  assert.equal(entry.openLoop, false)
+  assert.equal(entry.commitment, undefined)
+})
+
+test('explicit user expiration can expire an ended validity claim without asserting a failed commitment', async () => {
+  const binding = library(); put(binding, 'validity', { commitment: undefined, openLoop: false, valid_to: '2026-11-20' })
+  const quote = 'The repair battery obligation expired unfulfilled.'
+  const ctx = host({ transcript: eventsFor(quote), answer: task => ({ results: [{ ...task.assigned[0], result: 'expired', evidence: [{ sessionId: binding.sessionId, seq: 0, quote }] }] }) })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  const entry = state.loadPrivateIndex(binding.libraryId).entries.validity
+  assert.equal(entry.status, 'expired')
+  assert.equal(entry.commitment, undefined)
+})
+
+test('marginalized items and snapshot-only plugin injection are never model review material', async () => {
+  const binding = library(); put(binding, 'marginalized', { marginalized: true })
+  put(binding, 'plugin-only')
+  const ctx = host({ transcript: [{ seq: 0, type: 'user/message', data: { source: { kind: 'plugin:dsh-memu-memory' }, content: [{ type: 'text', text: 'repair battery completed' }] } }] })
+  await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(ctx.seen.created.length, 0)
+  assert.equal(rows().find(item => item.memoryId === 'marginalized').blockedReason, 'entry-ineligible')
+})
+
+test('runtime restriction blocking persists until its scheduled retry instead of recreating a child every sweep', async () => {
+  const binding = library(); put(binding)
+  const ctx = host({ restrict: 'missing' })
+  await runner.runMaintenancePass(ctx, { now: NOW })
+  await runner.runMaintenancePass(ctx, { now: NOW + 5 * 60_000 })
+  assert.equal(ctx.seen.created.length, 1)
+  assert.equal(rows()[0].state, 'blocked')
+  assert.equal(rows()[0].blockedReason, 'read-only-restriction-unproven')
+  assert.equal(rows()[0].lastError, 'read-only-restriction-unproven')
+})
+
+test('malformed and wrong-shaped ledgers are quarantined and never overwritten as an empty queue', async () => {
+  const binding = library(); put(binding)
+  const file = ledger.maintenanceLedgerPath()
+  const broken = '{"version":1,"items":'
+  fs.writeFileSync(file, broken)
+  const result = await runner.runMaintenancePass(host(), { now: NOW })
+  assert.equal(result.error, 'maintenance-pass-failed')
+  assert.equal(fs.existsSync(file), false)
+  const kept = fs.readdirSync(home).find(name => name.startsWith('maintenance.json.corrupt-'))
+  assert.equal(fs.readFileSync(path.join(home, kept), 'utf8'), broken)
+})
+
+test('after-effect crash recovers the persisted intent exactly once without another model call', async () => {
+  const binding = library(); put(binding)
+  let crashImage = null
+  const off = state.onPrivateIndexWrite((libraryId, index) => {
+    if (libraryId === binding.libraryId && index.entries['task-a'].commitment.status === 'done') crashImage = structuredClone(ledger.loadMaintenanceLedger())
+  })
+  const ctx = host()
+  const first = await runner.runMaintenancePass(ctx, { now: NOW })
+  off()
+  assert.equal(first.applied, 1)
+  assert.ok(Object.values(crashImage.items)[0].applyIntent)
+  fs.writeFileSync(ledger.maintenanceLedgerPath(), JSON.stringify(crashImage))
+  const next = await runner.runMaintenancePass(ctx, { now: NOW + 6 * 60_000 })
+  assert.equal(next.recovered, 1)
+  assert.equal(ctx.seen.followups.length, 1)
+  const again = await runner.runMaintenancePass(ctx, { now: NOW + 7 * 60_000 })
+  assert.equal(again.recovered, 0)
+  assert.equal(rows()[0].state, 'settled')
+})
+
+test('before-effect crash replays the prepared patch after same-scope source verification without another model call', async () => {
+  const binding = library(); const original = put(binding)
+  let crashImage = null
+  const off = state.onPrivateIndexWrite((libraryId, index) => {
+    if (libraryId === binding.libraryId && index.entries['task-a'].commitment.status === 'done') crashImage = structuredClone(ledger.loadMaintenanceLedger())
+  })
+  const ctx = host()
+  await runner.runMaintenancePass(ctx, { now: NOW })
+  off()
+  state.updatePrivateIndex(binding.libraryId, index => { index.entries['task-a'] = original })
+  fs.writeFileSync(ledger.maintenanceLedgerPath(), JSON.stringify(crashImage))
+  const next = await runner.runMaintenancePass(ctx, { now: NOW + 6 * 60_000 })
+  assert.equal(next.recovered, 1, JSON.stringify(next))
+  assert.equal(ctx.seen.followups.length, 1)
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'done')
+})
+
+test('prepared intent never replays after source evidence or context changes', async () => {
+  const binding = library(); const original = put(binding)
+  let crashImage = null
+  const off = state.onPrivateIndexWrite((libraryId, index) => {
+    if (libraryId === binding.libraryId && index.entries['task-a'].commitment.status === 'done') crashImage = structuredClone(ledger.loadMaintenanceLedger())
+  })
+  await runner.runMaintenancePass(host(), { now: NOW })
+  off()
+  state.updatePrivateIndex(binding.libraryId, index => { index.entries['task-a'] = original })
+  fs.writeFileSync(ledger.maintenanceLedgerPath(), JSON.stringify(crashImage))
+  const ctx = host({ transcript: eventsFor('The repair battery task is still open.') })
+  const next = await runner.runMaintenancePass(ctx, { now: NOW + 6 * 60_000 })
+  assert.equal(next.recovered, 0)
+  assert.equal(ctx.seen.followups.length, 0)
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+})
+
+test('single pass caps model work at two without claiming undispatched items', async () => {
+  const binding = library(); for (let i = 0; i < 8; i++) put(binding, 'task-' + i)
+  const ctx = host({ answer: keepOpen })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW, limit: 8 })
+  assert.equal(result.reviewed, 2)
+  assert.equal(result.checked, 2)
+  assert.equal(rows().filter(item => item.lastCheckedAt).length, 2)
+  assert.ok(rows().every(item => item.lease === null))
+})
+
+test('overdue reminder uses all candidates and eventually logs beyond 20 and 500 capped seen entries', () => {
+  const binding = library()
+  const batch = {}
+  for (let i = 0; i < 525; i++) {
+    const id = 'task-' + String(i).padStart(4, '0')
+    batch[id] = { id, title: 'battery repair', content: 'repair battery', status: 'active', layer: 'long_term', visibility: 'shared', openLoop: true, createdAt: iso(NOW - 30 * DAY), commitment: { action: 'repair battery', status: 'open', due_at: '2026-11-01' } }
+  }
+  state.updatePrivateIndex(binding.libraryId, index => { index.entries = batch })
+  const noted = new Set()
+  for (let round = 0; round < 27; round++) for (const row of cycle.runOverdueReviewPass(host(), { now: NOW + round }).rows) noted.add(row.id)
+  assert.equal(noted.size, 525)
+  assert.equal(Object.keys(state.getCycleState().overdueReviewAt).length, 500)
+  assert.equal(cycle.runOverdueReviewPass(host(), { now: NOW + 28 }).noted, 0)
+})

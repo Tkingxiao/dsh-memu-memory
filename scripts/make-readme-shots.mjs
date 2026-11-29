@@ -3,7 +3,7 @@ import path from 'node:path'
 import { chromium } from 'playwright'
 import sharp from 'sharp'
 
-// README 的七张图是**产物**：界面一改，它们就跟着过期（1.3.3 之前就漏了「关系图谱」这一页）。
+// 为 README 生成界面截图；界面变更后需重新生成对应图片。
 // 跑法：先起预览，再跑本脚本。
 //   node --import ./tests/loader-register.mjs scripts/preview.mjs --port 7789
 //   node scripts/make-readme-shots.mjs
@@ -21,7 +21,7 @@ const shots = [
   { name: 'mobile', hash: '#/settings/memories', width: 390, height: 844, wait: '.dshm-wall-item' },
 ]
 
-// Playwright 想要 1248 号构建；机器上只有更早的构建时直接用那个可执行文件。
+// 按顺序查找受支持的本地 Chromium 构建，使用第一个存在的可执行文件。
 const chromeExe = ['chromium-1248/chrome-win64/chrome.exe', 'chromium-1194/chrome-win/chrome.exe', 'chromium-1117/chrome-win/chrome.exe']
   .map(rel => path.join(process.env.LOCALAPPDATA || '', 'ms-playwright', rel))
   .find(p => fs.existsSync(p))

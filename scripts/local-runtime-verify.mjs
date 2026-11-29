@@ -6,7 +6,7 @@ import { getEmbeddingModel } from '../lib/embedding-catalog.js'
 import { startEmbeddingWorker } from '../lib/local-embedding-worker.js'
 
 const id = 'bge-small-zh-v1.5-int8'
-const root = path.resolve('.tmp-local-vector-20261030')
+const root = path.resolve('.tmp-local-vector')
 const modelDir = path.join(root, 'model-root', id)
 const runtimeDir = path.join(root, 'runtime-root')
 const manifest = getEmbeddingModel(id)

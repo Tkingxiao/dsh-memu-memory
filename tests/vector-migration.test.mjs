@@ -726,7 +726,7 @@ test('list failure and missing commit readback never activate shadows', async ()
   missing.deps.commit = async () => {}
   await assertCodeAsync(missing.migrator({ itemRetries: 0 }).switchProfile({ profile: BGE }), 'VECTOR_SYNC_INCOMPLETE')
   assert.equal(vp.activeProfile(), null)
-  // 失败明细必须落盘：只报"有几条失败"没法修（2026-10-30 现场）。
+  // 失败明细必须落盘，便于定位并修复各条失败。
   const failure = vp.pendingJournal().error
   assert.equal(failure.code, 'VECTOR_SYNC_INCOMPLETE')
   assert.ok(Array.isArray(failure.failedItems) && failure.failedItems.length >= 1)

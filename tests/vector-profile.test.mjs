@@ -112,8 +112,8 @@ test('manifestDigest covers artifacts, not prose', () => {
   const digest = vp.manifestDigest(entry)
   assert.match(digest, /^[0-9a-f]{64}$/)
   assert.equal(digest, vp.manifestDigest({ ...clone(entry), profileFingerprint: 'f'.repeat(64) }))
-  // 改说明文字/显示名不能判废用户已激活的 profile（2026-10-30 现场：改了 catalog 里一句
-  // 文档路径，manifest digest 变化，整个向量空间被拒不使用）。
+  // 改说明文字/显示名不能判废用户已激活的 profile；manifest digest 只应受
+  // 制品内容和相关指纹字段影响。
   assert.equal(digest, vp.manifestDigest({ ...clone(entry), displayName: 'renamed', summary: '新说明', parameterSource: 'x' }))
   // 制品字节变了才算变。
   const tampered = clone(entry)

@@ -164,3 +164,19 @@ test('with shortTermTtlHours=0 the layer is closed instead of silently permanent
     state.updateSettings({ shortTermTtlHours: 72 })
   }
 })
+
+test('expiry cannot overwrite review or supersession and uses the supplied clock for audit stamps', () => {
+  const binding = state.ensureSession('short-held', { cwd: path.join(home, 'proj-held'), agentPreset: 'coding' })
+  const now = Date.parse('2026-11-06T12:00:00Z')
+  state.updatePrivateIndex(binding.libraryId, index => {
+    for (const status of ['active', 'fragment', 'pending_review', 'superseded', 'archived', 'suppressed']) {
+      index.entries['held-' + status] = { layer: 'short_term', status, title: status, content: status, expiresAt: '2026-11-01T00:00:00Z' }
+    }
+  })
+  const expired = new Set(memory.expireShortTerm({ now }).expired.filter(row => row.libraryId === binding.libraryId).map(row => row.id))
+  assert.deepEqual([...expired].sort(), ['held-active', 'held-fragment'])
+  const entries = state.loadPrivateIndex(binding.libraryId).entries
+  for (const status of ['pending_review', 'superseded', 'archived', 'suppressed']) assert.equal(entries['held-' + status].status, status)
+  assert.equal(entries['held-active'].expiredAt, new Date(now).toISOString())
+  assert.equal(entries['held-active'].updatedAt, new Date(now).toISOString())
+})

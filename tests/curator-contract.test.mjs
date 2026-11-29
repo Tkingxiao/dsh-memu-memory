@@ -1,4 +1,4 @@
-// Issue #3（dsh-memu-memory#3）：宿主 0.2.2-rc.2 把 SubagentActivationSpec 扁平化
+// 宿主 0.2.2-rc.2 把 SubagentActivationSpec 扁平化
 // （parent/cwd/prompt/agentOptions 平铺顶层，无 request 外层），旧契约
 // （0.2.1-rc.5 / 0.2.2-rc.1）把任务字段装在 request 信封里。这里用两种形态的
 // mock 宿主各跑一遍完整的 startGlobalCuration 链路（选形态 → startActivation →
@@ -161,7 +161,7 @@ test('a flat-shaped rejection falls back to the nested envelope (future host wit
   assert.equal(ctx.calls[1].request.parent, ctx.parent)
 })
 
-test('a bare mock that rejects the nested shape falls back to flat (issue #3 crash path)', async () => {
+test('a bare mock that rejects the nested shape falls back to flat (crash path)', async () => {
   const ctx = ctxFor({ markers: false, mode: 'reject-request' })
   const queued = startGlobalCuration(ctx, { sessionIds: ['s1'], parentSessionId: 'parent' })
   const job = await waitJob(queued.id)

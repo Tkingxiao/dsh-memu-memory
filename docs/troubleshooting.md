@@ -54,6 +54,9 @@ mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3
 库从列表消失但仍在写入 / 召回正常 → §3.46
 同名新会话整段没有规则消息 / 锚点迟到很久 → §3.47
 欠账一直提醒却不结案 / 过期草稿越积越多 → §3.48
+侧栏记忆开关关了没效果（刷新变回开 / 照样注入）→ §3.50
+打开侧栏/WebUI 要等、进去先空白 → §3.51
+整理出来的记忆语气/人格不对（预设用错）→ §3.52
 ```
 
 ## 3. 出过的问题：症状 → 落点 → 守卫
@@ -112,7 +115,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **召回缓存（1.2.7）不是本症状的成因**：写路径（remember/update/整理提交）都会推进 `memoryRevision()`，缓存键随之变化，同进程写后立即召回不会命中旧键。唯一残留窗口是**跨进程写**（第二窗口/独立进程改库）：revision 是进程内的，另一进程最多多看 120s（TTL）旧召回，之后自动刷新；`bumpGeneration()` 可手动清。
 
-### 3.5 面板不自动刷新（S8 心跳）
+### 3.5 面板不自动刷新（刷新心跳）
 
 **症状**：侧边栏 / 设置页要手点刷新才更新，心跳却一直在跑。
 
@@ -234,7 +237,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 ### 3.19 人格预设（agent preset）的会话里完全没有记忆（S1 绑定 → S4 注入）
 
-**症状**：切到「完整人格」类预设（例如 `i-am-yuike`、`yuike-standard`、`yuike-ptc`）之后，那个会话里既没有 `<memory-anchor>`、也没有 `memu_*` 工具，`state.json` 的 `sessions` 里连这个会话的 binding 都没有（不是「写了没读到」，是「从来没接上」）。这是**补挂之前**的状态，不等于所有预设会话都没有 `memu_*` 工具——工具面见本节「边界」。
+**症状**：完整预设会话中没有记忆锚点或 `memu_*` 工具。先分别检查预设 context 的注入监听、绑定建立与最终工具注册；三者不能互相代替。
 
 **落点**：预设会话的「模型可见插件集」是它自己那份 `cordis.yml` 清单，整棵子树是独立 scope——`agent/pre-step` 只会向自己的祖先冒泡，永远到不了部署级实例的监听器，于是 `ensureSession` 从不执行。`persona` 的 `complete: true` 只是把 system prompt 段剥掉，**不是原因**；所以「把 memu 加进预设」和「改预设的 cordis.patch.yml」都不是本插件该做的事（那是别人的人格插件）。
 
@@ -242,11 +245,11 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **现在的做法**：`lib/preset-scope.js` 每 10 秒枚举 `ctx.get('agents').list()`，对**不在本插件 scope 树里**的会话（判据是沿 `agent.ctx.fiber` 往上找本插件的 fiber，找不到才算），在它**自己的 ctx**（`raw?.ctx || agent?.ctx || agents.get(sessionId)?.ctx`，`lib/preset-scope.js:71`）上补挂 `registerInjection(actx, { guide: false, guideMessage: true })`（`lib/preset-scope.js:79`）——**首参必须是这个 agent 自己的 ctx**，不是部署级实例的 ctx，否则绑定和注入都会挂错会话。`guide: false` 只表示不注册 system prompt 的 guide 段；规则改由 `guideMessage: true` 在首步用消息投放一次，正文自带「工具列表里没有 `memu_*` 就忽略本段」，所以不承诺预设没有的工具。已挂过的按 agent ctx 记在进程级登记表里，会话消失就卸载；正常会话（同一棵树）跳过，避免注入两遍。
 
-**边界**要分三件事讲：① **注入监听**——补挂到 agent 自己的 ctx 后，锚点与召回上下文能送达；② **guide 投放**——首步一条 `<memory-guide>` 消息，规则变化或压缩丢失时替换，不是每回合重复；正文自己声明「没有工具就忽略」；③ **最终工具面**——由该预设自己的 `cordis.yml` 清单与宿主 scope 决定，本插件**不能**从「有没有列上它」推断出一定有或一定没有。历史观察里同一节既记过「没有工具」，也记过某些预设的工具链里有 `memu_private_*`；**逐预设的真实工具名单仍须真机核实（W3）**，核实前不要写成「只有注入、没有工具」，也不要反过来写成「列上插件就一定可用」。真要在没有工具的会话里写记忆，进一次标准会话仍是最直接的办法——但如果该预设确实列了本插件且工具注册成功，记忆可以直接在那个会话里写。预设文件属于它的维护者，不要为了让工具出现去改别人的插件。
+**边界**要分三件事讲：① **注入监听**——补挂到 agent 自己的 ctx 后，锚点与召回上下文能送达；② **guide 投放**——首步一条 `<memory-guide>` 消息，规则变化或压缩丢失时替换，不是每回合重复；正文自己声明「没有工具就忽略」；③ **最终工具面**——由该预设自己的 `cordis.yml` 清单与宿主 scope 决定，本插件**不能**从「有没有列上它」推断出一定有或一定没有。历史观察里同一节既记过「没有工具」，也记过某些预设的工具链里有 `memu_private_*`；**逐预设的工具名单须在目标宿主核实**，核实前不要写成「只有注入、没有工具」，也不要反过来写成「列上插件就一定可用」。真要在没有工具的会话里写记忆，进一次标准会话仍是最直接的办法——但如果该预设确实列了本插件且工具注册成功，记忆可以直接在那个会话里写。预设文件属于它的维护者，不要为了让工具出现去改别人的插件。
 
 **守卫**：`tests/preset-scope.test.mjs`（同树跳过、兄弟树挂上、只挂一次、agent 消失就卸载、子 agent 与无 ctx 的条目跳过、无 `agents` 服务不算错）。手工核对：日志里有 `attached memory injection to preset conversation <id>`，且 `state.json` 的 `sessions` 出现该会话。
 
-### 3.20 鉴权矩阵验证边界（W4）
+### 3.20 鉴权矩阵验证边界
 
 **症状**：本插件页面能打开，但说不清换旧前缀、换请求类型、带不带宿主凭据时会不会被挡；或者为了「修 401/403」在插件里另写一套认证、放行 localhost。
 
@@ -262,7 +265,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **未验证 / 边界**：
 
-- **没有真机浏览器凭据测试**：未用真实宿主的 launch token、cookie、缺失/过期凭据及宿主支持的其他拒绝情形跑过；W4 只能记「部分验证」。真机证据不得保存 token/key/cookie。
+- **没有真机浏览器凭据测试**：未用真实宿主的 launch token、cookie、缺失/过期凭据及宿主支持的其他拒绝情形跑过；此类认证矩阵应独立完成验证后再报告结果。真机证据不得保存 token/key/cookie。
 - 测试直接调用 `webServer.register` 捕获的 handler，**没有经过真实宿主的 HTTP prefix 匹配、URL 解码与静态资源层**；这些属于 `dsh-host-webserver`/`dsh-client-connection`，插件只消费 `requestRejection`。
 - 未验证跨站/CSRF、SameSite、代理头（`X-Forwarded-*`）与 WebSocket upgrade；插件不实现额外认证，也不应自行加。
 - 未验证 401/403 之外的宿主拒绝形态；当前代码把 `requestRejection` 的数字状态原样写回，只有 `undefined` 才放行。
@@ -300,7 +303,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 ### 3.24 某一轮失败之后，整个会话再也不出现锚点/日期/未了之事（S4 注入 → 宿主回合失败）
 
-**症状**：逐回合召回 `<memory-context>` 一直正常，但 `===== memory anchor =====`、`<memory-due>`、`<memory-anniversary>`、`[open loop]`、`<memory-guide>` 从某一轮起**整会话消失**，且库里的日期条目明明还在。真机实测台能直接重现：2026-11-01 那次 provider 配置报错，51 个请求里这五类块全为 0，而 `ctx`/`freshness` 照常。
+**症状**：逐回合召回正常，但锚点、到期提醒、纪念日或 guide 在失败回合后长期缺席。检查失败消息是否被接纳，以及一次性内容的回滚记账。
 
 **落点**：这些块是**一次性投放**的。`ensureUnifiedGuide` 写 `guideRulesKey`，锚点靠 `ANCHOR_SENTINEL` 进 `injectedIds`，日期/纪念日/未了之事拼在同一条首轮消息里，而记账发生在消息交回决策之后、模型调用之前。宿主随后报 `turn/end`（`reason.kind` 为 `error` 或 `aborted`）——**当时插件不看这个事件**，于是那一次失败吃掉了整个会话的首轮内容。压缩路径（`guideLost` / `reinjectPending`）只管 guide 与锚点的重投，救不了 due/anniversary/open loop。
 
@@ -357,7 +360,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 ### 3.28 WebUI 开着 GPU 占用高 / 时钟钉在高档 / 风扇转
 
-**症状**：打开 WebUI 后 Electron/浏览器 GPU 进程占用翻倍、GPU 时钟从低频钉到接近满载、功耗上涨，而利用率并不高；关掉面板立刻回落，可重复。典型读数（外部测试者，1.3.3）：GPU 12.7%→24.8%，时钟 765→1950MHz（满 2100），功耗 29→72W，util 仅 37–44%。**这是持续合成，不是算力占用**：合成器每帧都有活干，时钟就降不下来。
+**症状**：打开 WebUI 后，GPU 在空闲时仍维持高频或高功耗，关闭面板后恢复。检查持续绘制、合成动画与隐藏页面的暂停逻辑。
 
 **落点**（1.3.3 实测，按贡献排）：
 - **装饰层的无限动画**。`standalone.css` 的 `.ambient i` 曾是全屏 `filter: blur(74px)` + `will-change: transform` + `ambient-drift 52s infinite alternate`：一个永远在动的全屏模糊层，合成器永远不睡。同族还有 `.brand-icon` 的 `brand-float 7s infinite`、`.sync-pill i` 的 `dot-pulse 2.8s infinite`。实测空闲产帧 ~99fps，`document.getAnimations()` 列出 5 条 running；**图谱页冷却后也照跑**，因为光斑层在整页背后。
@@ -367,10 +370,9 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **现在**：装饰层静态（光斑保留观感、去掉动画与 will-change）；模糊只留在小 chrome（topbar）与 boot 卡（boot 900ms 后移除）；抽屉遮罩改纯色 scrim；缩略图由 `onPaint` 驱动。实测同三态空闲产帧 99fps → **0.2fps（6 秒 1 帧）**，running 动画清单为空。
 
-**怎么自己量**：`node scripts/check-idle-compositing.mjs`（先起预览）用 CDP screencast 数帧 + `document.getAnimations()`；空闲 fps > 2 即 FAIL。**注意对照环境**：若桌面本身被别的进程钉住时钟（本机对照：不开浏览器也 2250MHz），真 GPU 的前后对照在这台机器上无效，要以帧计数为准，或到「关面板立刻回落」的那台宿主上复测。
+**验证方法**：使用 CDP screencast 统计空闲帧，并结合 `document.getAnimations()` 检查持续动画。对比相同宿主和桌面负载下的开关面板状态，避免其它进程对 GPU 时钟的影响。
 
 **守卫**：`tests/webui.test.mjs` 的 `the shell keeps no always-on compositor drivers`（无限动画只许出现在 boot；ambient 不许 will-change/animation；backdrop-filter 只许 topbar/boot-card；共享 UI 不许全屏模糊；缩略图不许轮询）+ `scripts/check-idle-compositing.mjs` 真机数帧。
-
 
 ## 守卫索引表
 
@@ -438,7 +440,6 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 | `lib/freshness.js` / `lib/salient-wake.js` | 时间敏感信号的只读判定（喂 `<memory-freshness>` 提示）；用宿主 `ctx.schedule` 排「到点唤醒」一次性任务（默认关闭） |
 | `lib/remote-summary.js` | 远程摘要 |
 
-
 ## 附录 B · 一次注入的调用链（原 §2.2）
 
 ### 2.2 一次注入的调用链
@@ -457,7 +458,6 @@ agent/pre-step（source.kind=user, decision=enter, 每回合第一步）
 长工具回合另一入口：`tool/result.meta.memoryInbound` / 白名单完整协议 / `./integration` → `lib/inbound.js` 有界队列 → 下一次 enter 的 pre-step（允许 step>1）→ 按逻辑消息批次召回。不解析任意日志；协议见中英文 README 外部消息节，回归 `tests/inbound.test.mjs`。
 
 三点容易记反：**注入是新增一条消息、不改用户消息**；**折叠是宿主做的**；**召回为空必须留信号**。
-
 
 ## 附录 C · 数据布局与三条写入铁律（原 §2.3）
 
@@ -495,7 +495,6 @@ agent/pre-step（source.kind=user, decision=enter, 每回合第一步）
 
 ---
 
-
 ## 附录 D · 取 sessionId 的三种形状（原 §6.3）
 
 ### 6.3 取 sessionId 的三种形状（务必对照）
@@ -509,7 +508,6 @@ agent/pre-step（source.kind=user, decision=enter, 每回合第一步）
 `Agent` 自身**没有** `.agent` 字段。把 pre-step 的 `agent` 直接当 `exec` 传给 `memory.js` → `sessionIdOf` 得 `null` → `no bound session` → 被注入路径的空 catch 吞掉 → **每回合召回静默失效**（§3.1）。注入路径必须传 `{ agent }`。
 
 section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **可以按会话 domain 分层**；但它抛错会炸掉整个 prompt 装配，取值必须整体 try/catch 并回落 `general`。
-
 
 ## 附录 E · 硬规则全文（原 §1）
 
@@ -532,7 +530,6 @@ section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **�
 13. **整理 worker 工具面与租约口径（2026-11-15）**：link 两件（`memu_private_link` / `memu_private_link_suggest`）挂回 worker 写面——auto-link 的不确定候选本来就是留给整理回合逐条裁决的，裁掉它们让「模型不做 link 维护」成了结构性缺口；裁决步骤与触发时机写进任务书 `buildWorkerBrief`，工具描述同步加触发时机行，但 `prompts/private-consolidation*.md` 的共享正文**故意不写工具名**（与远程 JSON 路径共用，`tests/prompts.test.mjs` 有 doesNotMatch 守卫）。整理窗 `CONSOLIDATION_WINDOW_EVENTS` 500（重试窗减半到 250），`CONSOLIDATION_WAIT_POLICY` 下限与封顶齐平为 600s——预算恒为 600s，慢推理模型靠加时长而非砍窗；剩余区间留在 pending 由游标推进。整理租约 `beginJob` 的 `leaseMs` 跟随本次预算 +90s 余量，不再固定 15 分钟——走不到超时路径就死的任务（插件重启 / fork 被外力杀）不调 `failJob`，固定长租约让该会话重试一直撞 lease-held；每次整理请求开头 `recoverStaleJobs` 回收过期租约，最迟真死后 ~90s 自愈。召回 no-database（库的向量库不在当前代际 databases 里）是持久状态，`managedRecall` 静默降级 local-only + vector 域诊断记录，不再进 errors 教模型无谓重试。`childEnvironment` 凭据剥离按意图泛化：`*_API_KEY` / `API_KEY` 一律不进 worker 环境，厂商前缀清单追不完（`glm_` 曾漏）。向量代际缺库自动探测：索引非空但不在当前代际 databases 里的私有库 → `getLocalVectorState` 的 `missingLibraries` 显式提示，召回降级分支动态 import 触发 `maybeAutoRebuildVectorGeneration` 每代际自动 force 重建 ≤2 次（幂等护栏：未激活/迁移在途/已在跑/试过 2 次都跳过），把缺库索引补进向量库——静默降级治标，自动追平治本。成因与守卫 → §3.32。
 
 ---
-
 
 ## WebUI 403 错误族（2026-11-01）
 
@@ -588,7 +585,7 @@ section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **�
 
 ### 3.29 长链跑批整库不增长 / 考试大面积「不知道」（S7 整理 → S1 快照冻结 → S3 账本洪水）
 
-**症状**：persona 全链复测通过率腰斩；失败判分理由几乎全是「答不知道、否认已有事实」（无编造/越界）；库条数远低于全链累积预期（实测 59 ck 只写出 4 条，涉事事实关键词全零命中）。
+**症状**：整理未覆盖已确认事实，库中缺少对应内容，且没有明确的写入失败记录。检查快照是否落后于持久日志。
 
 **根因（2026-11-14 复现实测）**：跑批脚本的 `seed-session.mjs` **直接重写** `session.v4.jsonl.zstd` 追加历史（不走网关 RPC）。宿主的 `observeSession`/`readSession` 都是 live-preferred：会话一旦是活对象，两者都读活视图、不再看持久日志，外部改写完全不可见。把种子会话钉成活对象的是 inherit 模式的 `inheritedAgentOptions` resume 回退；`host`/`custom` 模式本不需要父 route，旧代码却照样探测。于是追加 372 轮后活视图仍冻结在 6 事件 → 每窗恒等 → already-consolidated 洪水 → 游标不推进。**连带**：turn-log 录制器只收 `session/event`，直接改文件同样看不到。跑批侧 `consolidateAll` 又把 already-consolidated 当完成，不校验 `throughSeq`，把可检测故障变成静默腰斩。
 
@@ -596,7 +593,7 @@ section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **�
 
 ### 3.30 同一条用户消息每轮注入两次（第二次召回 0 条）
 
-**症状**：WebUI 时间线里每条用户消息后出现两条「上下文注入 · plugin:dsh-memu-memory」；召回记录成对出现（例如 13:41:41 注入 4 条 / 0 条，13:45:14 / 13:45:15），turn 号成对跳（221→222、223→224）。不报错，第二次只是纯空跑。
+**症状**：同一用户消息后出现两条相同的记忆注入，召回日志和回合记账重复。检查注入消息身份及 enter/pre-step 路径的幂等判定。
 
 **根因**：宿主对同一条真实用户消息给出两次 `agent/pre-step` enter 决策；插件把每次 pre-step 都当成新的一轮，重新召回。第一次已把候选记入 `injectedIds`，第二次候选全被去重，注入 0 条，同时把 memoryClock 多推一格。
 
@@ -808,7 +805,7 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 **现在（1.3.14 起）**：
 - 归档前先看「有没有存活绑定」：`state.inUseLibraryIds()` 按 `sessionGone !== true` 的会话绑定判定；在用的库不归档，结果里给 `skippedInUse`，同一个库只提示一次。
 - 归档来源写入 `archivedBy`（`sweep` / `user`）。扫描遇到「已归档 + 仍有存活绑定 + 非用户归档」会**就地复活**；`ensureSession` 快路径同样复活误归档库。用户主动归档的不动。
-- 旧数据（1.3.13 及更早，没有 `archivedBy`）分不清是谁归档的，所以只复活**还热**的库：`lastUsedAt` 在 14 天内才算误归档；更早的保持归档（本机 `rp` / `另一个工作区库` 就属于这种「归档 + 旧绑定」的冷数据，升级后不会被突然翻出来）。
+- 旧数据缺少 `archivedBy` 时无法区分用户归档与后台归档；仅对最近使用且仍有存活绑定的库按恢复规则处理，冷数据保持归档。
 - `deleteLibrary(id)` 只拒绝「危险归档 + 仍在用」这一类（判据 `archivedWhileInUse` 与自愈共用）；用户主动归档、冷数据的旧归档照旧可删。RPC 只在 `confirmed` 时透传 `force`；`purgeArchivedAfterDays` 的候选排除在用库。
 
 **怎么确认**：`state.json` 里看 `archived` / `archivedBy` / `lastUsedAt` 三者是否自相矛盾；宿主日志搜 `archived library` 与 `kept library`。修好后旧数据在下一轮 sweep（启动后 8 秒或每 5 分钟）或下一条消息时自动复活。
@@ -817,7 +814,7 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 ### 3.47 同名新会话整段没有规则消息 / 锚点迟到很久（通道复用会话 id）
 
-**症状**：IM 通道（dsh-channel 等）的私聊/群聊里，回合首步有 `[open loop]` 与逐轮召回，却始终没有 `<memory-guide>`，`===== memory anchor =====` 也很久以后才偶然出现一次。`state.json` 里该会话的 `guideRulesKey` 有值、`guideMessageAt` 比宿主会话对象的 `createdAt` 还早，`lastInjectedTurn` 远大于当前转录的回合数。真机（2026-11-26，`qq-dm-1299772830`）：新会话对象 16:22 建立，第 1 回合就有记忆块，规则消息直到第 25 回合 20:50 才出现。
+**症状**：通道会话有逐轮召回，却缺少 guide 或锚点；binding 的投放时间早于当前会话创建时间，或回合计数明显超出当前转录。检查确定性 sessionId 被新代际复用后的重置。
 
 **落点**：通道用确定性会话 id（`bridge.ts` 的 `qq-dm-<uid>`）跨重启复用，宿主重建同名新会话后转录是空的，而 memu 的 binding 按 id 持久，`guideRulesKey` / `anchorPushed` 还是上一代的。`guideAdmission` / `ensureUnifiedGuide` 的稳态判据只看 binding（`steady && guides.length === 0 → skip`），而 `agent/pre-step` 只给本步批次、看不见历史，于是新转录的首回合被当成「规则早就在」而永久跳过；只有压缩置 `guideLost`、规则/领域变了或回合失败回滚删 key 才会补投。同链缺陷：`ensureUnifiedGuide` 原先在 `injectForStep` 的 try 内，召回抛错（如 `inbound queue is full`）会把规则消息一起吞掉，那一回合记忆块与规则双双缺席。
 
@@ -841,7 +838,7 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 ### 3.49 引擎安装卡在 installing 几天不动（current=none）
 
-**症状**：面板与 `memu_status` 一直显示 `engine installing`、`current=none`；语义召回彻底降级成关键词（关键词仍能捞到，所以看着「好像还能用」）；重启宿主也不变。2026-11-26 的 rc.5 home 就这样停了两天，`step=installing-deps:python` 之后再没动过。
+**症状**：引擎长期停在 installing、current 为空，语义召回降级为关键词，重启后仍未恢复。检查安装锁、进程状态与最近更新时间。
 
 **落点**：安装进程被杀（宿主重启、断电、任务管理器结束进程）时，`state.json` 永久停在 `installing`——没有 error、没有 `current.json`、`venv.tmp-*` 残骸留在版本目录里。`engineStatus` 的判据是 `current ? 'ready' : state.status || 'idle'`，于是界面只能反复显示 "installing"，没有任何「它其实已经死了」的信号。
 
@@ -852,3 +849,61 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 **应急恢复**：若不想等重装，可复用另一个 home 已装好的 venv——把 `engine/<版本>/venv-*` 整目录复制过来，写 `current.json`（`version` / `venv` / `python` / `commands`），再把 `state.json` 置 `ready`，最后用 `verifyEngine(current.python, { expectedVersion })` 验证。注意两个 home 用的 Python 可能不同（受管运行时 3.12.14 vs 系统 Python），`requirements.lock` 的实测基准是 **3.12.14**。
 
 **守卫**：`tests/engine.test.mjs` 四条用例 —— 死安装被收尾成 `failed` 且 tmp 被清理（同时断言正式 venv 不被误删）、新鲜安装不被误判、持锁时不收尾、`ready` 引擎不被降级。
+
+### 3.50 侧栏「使用私有记忆 / 使用全局记忆」关掉没效果（刷新又变回开，对话照样注入）
+
+**症状**：在右侧栏 MemU 记忆页把「使用私有记忆」关掉，开关弹回或刷新/重开侧栏又显示开着；同一对话下一轮仍然出现 `plugin:dsh-memu-memory` 的消息。去 WebUI 的「设置 → 文件夹」关掉才真的生效。关的时候没有任何报错。
+
+**落点**：装了 `dsh-better-sidebar` 时，面板由 `service.registerTab({ component })` 渲染，宿主会给组件传自己的 props（`ctx` / `store` / `scope` / `tab` / `visible`，`scope.sessionId` 就是这块面板所属的对话）。1.4.2 及更早注册写的是 `component: () => h(BetterSidebarMemoryTab, { ctx, t })`——**props 被整个丢掉**，组件只能退回 `useCurrentSession(ctx)` 取的「屏幕上的对话」（`sidebarRight.mounted`）。面板属于对话 A、屏幕上是对话 B 时，读写就分家了：点击写进了 B（`state.json` 里能看到 B 的 `scopeGeneration` 一格格涨、开关是 false），而面板与当前对话仍是 A（默认开）——于是「关了没反应 + 照样注入」。WebUI 用会话列表点名写，id 是对的，所以那边一关就灵。
+
+**现在（1.4.3 起）**：注册时转发宿主 props（`component: (props) => h(BetterSidebarMemoryTab, { ...props, ctx, t })`）；`BetterSidebarMemoryTab` 优先用 `props.scope.sessionId`，`sidebarRight` 只在宿主不传 scope 时兜底。另外 `setSessionScope` 之后客户端会**回读** `effective`：请求值与读回值不一致时弹红字（`scopeNotApplied`）并写一条 `logClientEvent`，不再让「写失败」伪装成「开关没作用」。
+
+**怎么确认**：看 `state.<会话 id>.scopeGeneration` 有没有 +1。关一次却没变，说明写入没落到这条会话（旧版本就是这个形状）；`logs/activity.jsonl` 里同一 `sessionId` 的 recall 时间与之对照，能看出「关了之后还在召回」。
+
+**注意口径**：侧栏这两个开关是**按对话**的；想让整个文件夹（包括以后新建的对话）都不注入，去 设置 → 文件夹 关（那是天花板，会话开关只能在它之内生效）。
+
+**守卫**：`tests/client-render.test.mjs` 的「the better-sidebar memory tab writes to the conversation its tab belongs to」——把 props 丢掉、退回 on-screen 会话就红。
+
+### 3.51 打开侧栏 / WebUI 要等（首屏慢，进去先空白或先显示没有记忆）
+
+**症状**：侧栏先显示空内容，再延迟出现记忆；WebUI 总览加载较慢，库较大时更明显。区分加载占位、空结果与请求失败。
+
+**落点**：三处「每条记忆重来一次全量读盘」的放大，都在循环里：
+
+1. `visibleToSession(entry, sessionId)` 每次都 `getSessionBinding()`（`loadState`）。侧栏跨库列举 562 条 → 226ms。
+2. `attachmentPreview(libraryId, entry)` 对**每条**记忆都跑 `listSessionBindings()` + 每条 binding 的 `effectiveScope()`，而绝大多数记忆根本没有附件。浏览库 562 条 → 500ms。
+3. `getStatus(id, { deep: true })` 把模型目录里每个文件整读一遍算 sha256（multilingual-e5-small 135MB → 196ms），设置页每打开一次都问一次。
+
+另有跨库列举在逐条循环里 `getLibrary(source.libraryId)`（`loadState` + 对象展开），同样是一次/条。
+
+**现在（1.4.3 起）**：①`visibleToSession` 接受可选第三参 `binding`，调用方把已有的 binding 传进来（仅在 `sessionIdOf(exec) === memorySessionId(exec)` 时复用，consolidation fork 经 `memoryOwnerSessionId` 读的那条不顶替）；②附件预览空附件早退；③库名提到来源层查一次；④深校验按「文件 size + mtime + 记录 sha256」指纹缓存，磁盘改过就重算；⑤`getLocalVectorState` 1.5s TTL，安装/切换/回滚/运行时安装立即失效，有任务在跑不缓存；⑥记忆墙首批 60 张、其余按 300 追加。
+
+**怎么自查**：`memu_status` 之外的三个量——`getSidebarState`（侧栏首屏）、`getSettingsState`（设置/WebUI 首屏）、`browseLibrary`（浏览库）。任何一个上到几百毫秒，先看是不是又出现在「每条记忆读一次 state」的循环里（把 `RPC` 用真实库跑一遍计时最直接）。深校验慢则看 `downloads/embeddings/<id>` 的文件数与总字节。
+
+**守卫**：`tests/sidebar.test.mjs`「a 2000-entry library lists in one pass instead of once per entry」（修复前 1714ms/浏览 1264ms，修复后 87ms）；`tests/embedding-download.test.mjs`「深校验结论按文件指纹缓存，但磁盘被改过就必须重新判定」。
+
+### 3.52 整理出来的记忆「语气/人格不对」，明明这个会话用的是另一个预设
+
+**症状**：会话开局选的是自定义预设（例如 `custom-preset`），整理出来的记忆却不带那个人格的口吻/口径——人格化内容被磨平。检查会话 header 会发现它写着 `standard`。
+
+**真实机制（宿主源码，别照直觉猜）**：`meta.agentPreset` **只写进会话 header**，而 `dsh-agent-loop` 全文件没有一处读 `agentPreset`（只执行 `setup?.(agent.ctx, agent)`）。预设只在 `setup` 里靠 `agentPresets.mount(childCtx, id)` 装上去。宿主自己的 subagent 是四件事一起做：`meta` 写 header、`composition` 带 id、`setup` 里 `applyChildComposition` → `presets.mount`、再往子会话日志追加 `agent-preset/selected`（`dsh-subagent/lib/index.js`）。只做第一步 = header 撒谎、实际跑根组合。
+
+**落点**：1.4.3 及更早，整理 fork/worker 用 `agents.create({ meta: { agentPreset: header.agentPreset } })`——既没有 `setup`，也没有任何 `agentPresets` 调用。所以预设**从来没挂上**，整理跑的是根组合；header 里那个名字还是**创建时**的值（宿主把 header deep-freeze，开局后选 `custom-preset` 只记进 `agent-preset/selected` 事件）。
+
+**现在（1.4.3 起）**：`lib/preset-mount.js:presetSetupFor()` 作为 `agents.create` 的 `setup` 传给 fork 与持久 worker：优先 `agentPresets.composedPreset(父 agent ctx)`，否则用 `lib/consolidation-snapshot.js:effectiveAgentPreset(header, events)`（按宿主 `agentPreset` 投影口径：init=header，最后一条 `agent-preset/selected` 覆盖）；挂载成功后往子日志追加 `agent-preset/selected`。**fail-open**：预设被改坏/删掉时只 warn + 活动日志，整理不失败，退回根组合（= 旧行为）。
+
+**怎么确认**：会话日志里找 `agent-preset/selected`（宿主只在**开过回合之前**允许改预设，所以它必然在日志开头）；fork 会话（`memu-consolidate-*` / `memu-worker-*`）的日志里现在也应该有一条同名事件，且 `data.agentPreset` 与父会话一致。活动日志里出现 `consolidation preset "…" could not be mounted` 就是预设不可用（被删/改坏），不是整理坏了。
+
+**注意**：`header.agentPreset` 不被离线改写。当前选择独立于证据safePrefix计算；持久worker恢复时重新挂载，预设变化或旧epoch无可信挂载记录时保守换新。
+
+**守卫**：preset-mount、consolidation-snapshot、worker-lifecycle 与 consolidation-fork 覆盖挂载、空值、配置事件及恢复。
+
+### 3.53 逾期约定长期挂着、同块图片引用重复或预算省略后失踪
+
+定位链路：cycle.runMaintenancePass → maintenance-ledger → sourceEvidence → tool-free review → 逐项证据/内容与父作用域版本验收 → privateUpdate → 回读/intent恢复。memu_status的maintenance行显示当前绑定库pending/deferred/blocked/retry及原因；缺证据不是已兑现。历史审计先运行 scripts/audit-memory-lifecycle.mjs --help，明确指定home，仅读不写。
+
+媒体链路：captureMessageMedia保留来源occurrence → selectMediaOccurrences仅选本批 → buildMediaInjection完整SHA打包 → proposal/actions.media → markInjectedRefs按接纳消费 → rollback精确恢复。消费后附件权限来自同会话/库/context/incarnation且未撤回的接纳凭据，不是整个blob池。lastMediaOmittedCount表示预算省略，原用户图仍保留。
+
+预设补正：用全部已读取配置事件求当前选择，证据仍safePrefix；明确null不回退；worker epoch预设不符/未知换新，resume重新挂载。墙分页按原始消费offset推进，不因重复整页判尾，但仍不等同并发一致快照。
+
+相关回归覆盖媒体投放、独立维护、提醒公平性、日期更新与状态展示（tests/media-injection.test.mjs、tests/maintenance.test.mjs）；语义口径见 `docs/memory-semantics.md` §8.19。

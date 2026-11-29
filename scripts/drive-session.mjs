@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * EVALUATION ONLY — drive one bound conversation through the public Session
- * remote for work order B. Never imported by runtime code.
+ * remote. This diagnostic script is not imported by runtime code.
  *
  * Public request shape (verified against the host source on 2026-11-01):
  *
@@ -117,7 +117,7 @@ Transport:
   --allow-api-route         Explicitly permit the documented public Connection RPC
                             carrier POST <base>/api/session/prompt. Without this
                             flag and --base, nothing is sent: the script prints a
-                            manual fallback and exits 3 (work order B rule).
+                            manual fallback and exits 3.
   --cookie-file <p>         File holding one Cookie header value for /api. The
                             Host browser-authenticates /api, so a real Host
                             usually returns 401 without it. The value is never
@@ -617,9 +617,8 @@ function joinUrl(base, suffix) {
 /**
  * The Connection RPC carrier wraps each Remote method parameter by **name**, so a
  * single-argument remote must go out as `{ args: { request: <SessionPromptRequest> } }`.
- * Sending the request fields directly is rejected before the host ever sees them
- * (`gateway/arguments-invalid: missing "request"`) — which is what this file did until it
- * actually met a real host.
+ * Sending request fields without the named wrapper is rejected by the carrier
+ * with `gateway/arguments-invalid: missing "request"`.
  */
 export function buildPromptEnvelope(request, rpcId = crypto.randomUUID()) {
   return {

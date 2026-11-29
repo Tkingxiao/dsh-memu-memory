@@ -38,7 +38,7 @@ const {
 ### 工具声明怎么拿
 
 ```js
-const specs = collectToolSpecs()   // 14 个：私有读写 + 词典 + 全局 + status
+const specs = collectToolSpecs()   // 私有读写、词典、全局读取与状态工具声明
 // specs[i] = { name, description, parameters, execute, output, timeoutMs, ... }
 
 const tools = specs.map((spec) => ({
@@ -84,11 +84,11 @@ async function runWithoutHost(name, args) {
 }
 ```
 
-**先说清楚**：上面这 14 个工具里，目前只有读写/库管理这批能直接无会话调用；`memu_status`、词典工具、`link_suggest` 这些要么依赖会话诊断，要么需要补充作用域参数。移植时按需逐个接，别指望一次全通。
+**先说清楚**：这些工具中，目前只有读写/库管理这批能直接无会话调用；`memu_status`、词典工具、`link_suggest` 这些要么依赖会话诊断，要么需要补充作用域参数。移植时按需逐个接，别指望一次全通。
 
 ---
 
-## 4. 三个必须知道的边界（都是刻意的）
+## 4. 无会话调用的边界
 
 **① 无会话的 `privateRecall` 只读显式指定的那一个库。**
 跨库聚合、情绪衰减、场景时间全部退回中性值。要跨库请自己按库循环——别指望它替你扫全部库。
@@ -97,7 +97,7 @@ async function runWithoutHost(name, args) {
 `contextVisible` 在没有 `memoryContext` 时会拒绝有 `channelId` / `characterId` / `worldId` 边界的条目。这是**安全默认**：没有身份就不给看跨角色隐私。要走通就得让适配器自己提供等价的身份维度（目前没有公开入口）。
 
 **③ `spec.execute(args, {})` 不会抛错，而是返回一段错误文本。**
-因为 `toolBase` 统一做了 fail-open 包装，实测返回 `"dsh-memu-memory error: no bound session"`。适配器**不要**把 `spec.execute` 直接当 MCP handler，否则每个调用都会"成功"返回一句错误。handler 请走 §3 那种显式库函数。
+因为 `toolBase` 统一做了 fail-open 包装，无会话错误可能返回 `"dsh-memu-memory error: no bound session"`。适配器**不要**把 `spec.execute` 直接当 MCP handler，否则每个调用都会"成功"返回一句错误。handler 请走 §3 那种显式库函数。
 
 **④ 无会话不做会话级授权，但库级约束仍然生效。**
 `libraryId` 必须真实存在（否则 `unknown library`），且该库所属文件夹在设置里被关掉时会拒绝读写（`private memory is disabled for this folder`）。换句话说：能拿到 `libraryId` 就能操作那一个库，但**不会**因为「调用方没有会话」而绕开用户关掉的开关。这是刻意的——适配器不该替用户重新打开他关掉的记忆。
@@ -129,7 +129,7 @@ async function runWithoutHost(name, args) {
 
 ## 6. 别做的事
 
-- **别为了 MCP 去抽象 `ctx`。** 那会牵动 600KB 的 `client.js` 和整条注入路径，收益为零。
+- **复用公开 port 入口。** MCP 适配不需要改写宿主 `ctx`、客户端界面或注入链路。
 - **别给工具加 `sessionId` 参数。** 那是把宿主概念漏进协议，而且模型根本不知道自己的 sessionId。
 - **别试图用 MCP 复刻注入。** `agent/pre-step` 往上下文插消息这件事，MCP 协议里没有对应物；写 `AGENTS.md` 也不行——DSH 的 `agent-instructions` 不监视外部编辑，只在成功的 `read`/`write`/`edit` 或恢复会话时才重新对账。
 

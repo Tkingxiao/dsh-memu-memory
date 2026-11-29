@@ -74,7 +74,7 @@ test('negationPolarity: whole-text ruler unchanged', () => {
 
 // —— §4.8 globalConflictCheck：锚点化 negation 分支 ——
 
-// 误报修复对。实测 pairFeatures：charDice=0.625（≥0.55，走到 negation 分支）、
+// 误报示例：pairFeatures 为 charDice=0.625（≥0.55，走到 negation 分支）、
 // containment=0（不触发豁免）、titleDice=0.333（<0.8，value 分支也不触发）。
 // 旧口径下 a 侧整文本带「别」→ negationPolarity 为 true，b 侧 false → 误报
 // 'negation'；新口径锚点（共享 token 里最长的 3 字 trigram）落在干净子句 → null。
@@ -89,7 +89,7 @@ test('globalConflictCheck: negation in an unrelated clause is no longer a confli
   assert.equal(globalConflictCheck(a, b), null)
 })
 
-// 真阳性保持对（与 curator-pairing 既有断言同一对，独立再放一份）。实测
+// 真阳性示例（与 curator-pairing 既有断言同一对，独立再放一份）：
 // charDice=0.7568（≥0.55）、titleDice=0.333；锚点落在唯一子句，b 侧「不」
 // 单标记 → 否定侧，a 侧无标记 → 极性不同 → 仍报 'negation'。
 test('globalConflictCheck: same-clause negation stays a conflict (true positive)', () => {
@@ -100,7 +100,7 @@ test('globalConflictCheck: same-clause negation stays a conflict (true positive)
   assert.equal(globalConflictCheck(a, b), 'negation')
 })
 
-// 双重否定对。实测 charDice=0.6875（≥0.55）；共享 token 最长者落在「不是
+// 双重否定示例：charDice=0.6875（≥0.55）；共享 token 最长者落在「不是
 // 不喜欢」子句（「我对香菜」trigram），标记计数 2 → 偶数翻回肯定 → 双侧同
 // 极性 → 不再误报。旧口径 a 侧整文本带「不」→ 误报 'negation'。
 test('globalConflictCheck: double negation is not a conflict', () => {
@@ -113,7 +113,7 @@ test('globalConflictCheck: double negation is not a conflict', () => {
   assert.equal(globalConflictCheck(a, b), null)
 })
 
-// 无共享锚点回退。实测 charDice=0.8333（≥0.55），但 tokenize 无任何共享 token
+// 无共享锚点回退：charDice=0.8333（≥0.55），但 tokenize 无任何共享 token
 // （ab-cd vs ab / cd、ef-gh vs ef / gh，latin 连接符只在整 token 时保留）→
 // 锚点为空 → 回退整文本 negationPolarity 对比 → b 侧 'not' → 仍报 'negation'。
 test('globalConflictCheck: no shared token falls back to the whole-text ruler', () => {

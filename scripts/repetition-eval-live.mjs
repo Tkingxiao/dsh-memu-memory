@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Live repetition pilot (W8-B evaluation only, not production behaviour).
+ * Live repetition evaluation using synthetic dialogue fixtures.
  *
  * This script asks a real chat model to continue synthetic repetition
  * fixtures twice: once as baseline, once with a synthetic <repetition-hint>

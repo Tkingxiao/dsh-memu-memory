@@ -241,8 +241,8 @@ test('the settings button preserves the host SPA and links to individual pages',
 })
 test('the shell keeps no always-on compositor drivers', () => {
   // GPU 占用高的根因不是算力，是「空闲期仍在持续产帧」：无限 CSS 动画让合成器
-  // 永远不睡（1.3.3 实测空闲 ~99fps），全屏 backdrop-filter 再每帧重算模糊。
-  // 守卫用 scripts/check-idle-compositing.mjs 真机数帧；这里静态拦复发。
+  // 持续产帧，全屏 backdrop-filter 会随每帧重新计算模糊。
+  // scripts/check-idle-compositing.mjs 检查实际帧数；这里检查静态声明。
   const css = fs.readFileSync(new URL('../lib/webui/standalone.css', import.meta.url), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '') // 注释里会引用旧写法（will-change / infinite），不能算声明
   const client = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')

@@ -178,7 +178,7 @@ test('the managed runtime root is discovered where the service actually installs
 })
 
 test('a runtime directory without its package.json is not offered as a candidate', async () => {
-  // 真实事故：运行时目录只剩 bin/，package.json 与 lib/ 都没了 → 重指过去仍然 MODULE_NOT_FOUND。
+  // 运行时目录缺少 package.json 或 lib/ 时，重指向仍必须报告 MODULE_NOT_FOUND。
   const vp = await import('../lib/vector-profile.js')
   const hollow = path.join(home, 'downloads', 'embeddings', 'runtime', 'hollow-key')
   fs.mkdirSync(path.join(hollow, 'node_modules', 'onnxruntime-node', 'bin'), { recursive: true })

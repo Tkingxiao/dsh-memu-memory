@@ -389,7 +389,7 @@ test('the brief teaches direct writes with the injected catalog and the receipt 
 })
 
 test('a PTC-only turn is not a refusal: the probe reports ptc and the SDK surface is checked at fork time', () => {
-  // 2026-10-31 口径变更：PTC 模式下 header 只列 transport（这里 ptc_exec，真实宿主为
+  // PTC 模式下 header 只列 transport（这里 ptc_exec，宿主实现为
   // run_code），其余工具走 run_code 程序里的 SDK 绑定 —— header 名单不承载"能不能写"，
   // 不再产生 worker-tools-ptc-only 拒绝；fork 后由 attachWorkerTools 挂载读写工具。
   const events = [
@@ -502,4 +502,66 @@ test('the worker brief renders the must-cover checklist with seq ranges', () => 
   assert.match(brief, /小圆负责入口登记/)
   assert.match(brief, /顺延 · 事件时间 2026-05-17/)
   assert.match(brief, /来自之前窗口/)
+})
+// header.agentPreset 是创建事实且被宿主 deep-freeze；后续选择记录在
+// agent-preset/selected 事件中，不修改 header。宿主 agentPreset 投影是
+// init=header、apply=最后一条 selected 覆盖（dsh-agent-preset-registry/session）。
+// 整理 fork 应使用该投影，以继承实际运行的预设。
+test('the snapshot reports the preset the session actually runs, not the one it was created with', async () => {
+  const pick = { seq: 0, type: 'agent-preset/selected', data: { agentPreset: 'custom-preset' } }
+  const events = [pick, ...turn(1, 1).map((event) => ({ ...event, seq: event.seq + 1 }))]
+  const ctx = leaseHost({ events })
+  const captured = await captureSessionSnapshot(ctx, 'sess-preset-selected')
+  assert.equal(captured.ok, true)
+  assert.equal(captured.header.agentPreset, 'standard', 'the header stays the creation fact, untouched')
+  assert.equal(captured.agentPreset, 'custom-preset', 'consolidation must follow the selection event')
+  assert.equal(captured.snapshot.agentPreset, 'custom-preset', 'and the snapshot records what actually ran')
+  assert.equal(captured.snapshot.createdWithPreset, 'standard', 'while still keeping the creation fact visible')
+})
+
+test('a later selection wins, and a session that never selected keeps its header preset', async () => {
+  const twice = [
+    { seq: 0, type: 'agent-preset/selected', data: { agentPreset: 'standard' } },
+    { seq: 1, type: 'agent-preset/selected', data: { agentPreset: 'custom-preset' } },
+    ...turn(1, 1).map((event) => ({ ...event, seq: event.seq + 2 })),
+  ]
+  const picked = await captureSessionSnapshot(leaseHost({ events: twice }), 'sess-preset-last')
+  assert.equal(picked.agentPreset, 'custom-preset', 'the last selection is the one in force')
+
+  const plain = await captureSessionSnapshot(leaseHost({ events: turn(1, 1) }), 'sess-preset-none')
+  assert.equal(plain.agentPreset, 'standard', 'no selection event means the header preset still stands')
+})
+
+// 宿主允许把预设选成 null（投影里 null 是合法值）。这时**不能**把「明确选了空」
+// 当成「没有值」再回退到 header。
+test('stored-log configuration follows all read events while an open step stays outside evidence', async () => {
+  for (const selected of [null, 'new-preset']) {
+    const events = [
+      ...turn(1, 1),
+      { seq: 6, type: 'turn/start', data: { turn: 2 } },
+      { seq: 7, type: 'step/start', data: { turn: 2, step: 1 } },
+      { seq: 8, type: 'agent-preset/selected', data: { agentPreset: selected } },
+    ]
+    const ctx = { get: name => name === 'sessionQuery'
+      ? { readSession: async () => ({ events, session: { agentPreset: 'old' } }) } : undefined }
+    const captured = await captureSessionSnapshot(ctx, 'stored-config')
+    assert.equal(captured.ok, true)
+    assert.equal(captured.agentPreset, selected)
+    assert.equal(captured.snapshot.agentPreset, selected)
+    assert.equal(captured.snapshot.throughSeq, 5)
+    assert.equal(captured.events.length, 6)
+    assert.equal(captured.snapshot.hash, snapshotHash(events.slice(0, 6), 0, 5))
+  }
+})
+
+test('an explicit null selection is not silently replaced by the header preset', async () => {
+  const cleared = {
+    seq: 0, type: 'agent-preset/selected', data: { agentPreset: null },
+    source: null,
+  }
+  // header 是 standard，事件明确把预设置空 → 以事件为准。
+  const events = [cleared, ...turn(1, 1).map((event) => ({ ...event, seq: event.seq + 1 }))]
+  const captured = await captureSessionSnapshot(leaseHost({ events }), 'sess-preset-cleared')
+  assert.equal(captured.agentPreset, null, 'the cleared selection wins over the creation fact')
+  assert.equal(captured.snapshot.createdWithPreset, 'standard', 'the creation fact is still visible for diagnosis')
 })

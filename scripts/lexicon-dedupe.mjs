@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/lexicon-dedupe.mjs — 历史重复词条迁移工具（docs/lexicon-design.md §10 P2）
+// scripts/lexicon-dedupe.mjs — 历史重复词条迁移工具
 //
 // 背景：词条冲突检查（findScopeCollision）落地之前的历史数据可能存在「同一作用域
 // 内同规范词多条」的重复。本工具扫描 data/lexicon/*.json，按 normalizedTerm +

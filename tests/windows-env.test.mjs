@@ -5,7 +5,7 @@ import fs from 'node:fs'
 const { windowsSystemEnv } = await import('../lib/paths.js')
 const { childEnvironment } = await import('../lib/local-embedding-manager.js')
 
-// 现场事故（2026-10-29/30）：仓库里长出字面量目录 `%SystemDrive%/ProgramData/...`。
+// 未展开的 `%SystemDrive%/ProgramData/...` 不得成为字面量相对目录。
 // 内容是与 C:\ProgramData 同哈希的搜狗缓存和字体缓存副本 —— 宿主清空 env 之后，
 // 注入进程把没展开的 `%SystemDrive%` 当相对路径写进了 cwd。这里钉住修复：插件拉起的
 // 每个子进程都先补系统变量，再叠加 process.env 和显式 env。

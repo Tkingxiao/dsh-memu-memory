@@ -26,7 +26,7 @@
 - `<button>` 里**不许**再嵌 `role="button"`（键盘够不到）。
 - 破坏性操作 = **二次点击**（文案变「确认…？」，2.5s 复原），不用 `globalThis.confirm`、不用 modal。
 - **算法给的候选（实体合并、关联建议）只显示、永不自动执行**：列表来自只读 RPC，逐条二次点击确认才写；操作后用一行回执说清影响面（`S.muted` + `V.accent`，自清），数字取 RPC 返回值，**不估算**。参考节点图页的合并候选（`docs/memory-semantics.md` §8.14）。
-- **失败只在 WebUI「全部日志」标红**：活动日志三档 = 失败（`ok===false` 或 `level==='error'`）/ 降级（`level==='warn'` 且没失败）/ 常规，判据集中在 `logRowState`；总日志页用作用域 CSS `.dshm-logrow.is-failed` / `.is-degraded`，并且**同时给文字 Tag**（`logStateFailed`/`logDegraded` + hover 说明）——颜色不能是唯一通道。**侧栏「整理记录」不放失败行**（它只显示正常流水；失败由上方跨会话的「整理提醒」负责，别在两处重复标红），所以侧栏既不过 `logRowClass` 也不上色。判据别写成只看 `level==='error'`：整理超时记的是 `warn + ok=false`，那样失败会长得和正常行一样（真出过）。
+- **失败只在 WebUI「全部日志」标红**：活动日志三档 = 失败（`ok===false` 或 `level==='error'`）/ 降级（`level==='warn'` 且没失败）/ 常规，判据集中在 `logRowState`；总日志页用作用域 CSS `.dshm-logrow.is-failed` / `.is-degraded`，并且**同时给文字 Tag**（`logStateFailed`/`logDegraded` + hover 说明）——颜色不能是唯一通道。**侧栏「整理记录」不放失败行**（它只显示正常流水；失败由上方跨会话的「整理提醒」负责，别在两处重复标红），所以侧栏既不过 `logRowClass` 也不上色。判据别写成只看 `level==='error'`：整理超时记的是 `warn + ok=false`，那样失败会长得和正常行一样。
 - 「整理提醒」按卡片可用宽度自动分列，窄侧栏必须堆叠。会话身份与时间/跳转操作分行；只截断标题和错误正文，不用行级 `overflow:hidden` 裁掉操作按钮。中英文 240–900px 下都需检查完整标签、非零标题宽度和可点击的跳转/清除按钮。
 - 设置项 = 即时保存 + 250ms trailing debounce，一次重试 + `console.warn`，`pagehide` 时 flush。反馈用 toast（2.6s），不用常驻 error/notice 字符串。
 
@@ -47,13 +47,13 @@
 - 文案同时进 `zh` / `en`；加 `t("key")` 后跑 `node scripts/check-i18n.mjs`。
 - 列表会话一律 `sessionLabel(s)`，不铺 `session-…` 全长 id；侧边栏第一层只显示文件夹 **basename**（**不显示完整路径**）。
 - 页序 = `pageDefs` = `pageBlocks` 三处一致。每页拆 `xxxBlock` + `renderXxxItem`，别在一个 `h(...)` 里堆几十层括号。
-- `tests/client-render.test.mjs` 把 7 个页面和侧边栏各渲染一遍：渲染期抛错或文本出现 `[object Object]` 即失败。
+- `tests/client-render.test.mjs` 覆盖各设置页与侧边栏的渲染：渲染期抛错或文本出现 `[object Object]` 即失败。
 - WebUI 打开路径只有一条 `openWebUiPage()`（先新标签，被拦截再用应用内 overlay）。**禁止同标签导航兜底**——会卸载宿主 SPA，「返回」变成整页刷新。
 
 ### 7.6 关系图谱工作台（`lib/webui/graph-view.js` + `GraphStudioPanel`）
 
 - **按域过滤走服务端，不走画布。** 图谱工作台的域输入框（`gsDomain`）把值原样交给 `getGraph`/`getGlobalGraph` 的 `domain` 参数，归一化口径与 `lib/graph.js:graphDomain` 一致（NFKC + trim + lowercase，缺失时私有读 `general`、全局读 `unknown`）；返回的 `domains` 是**筛选前**的并集，所以下拉永远还能换回别的域。引擎 `graph-view.js` 对域一无所知，也不该知道——分色/分块布局需要重打 bundle 且没有验证收益。记忆墙的域筛选同理（`browseWall` 的 `domain` 参数 + item 上的 `domain` 字段），不要在前端筛完再报计数。
-- **物理不许读相机。** 力导向里的斥力、弹簧原长、硬分离阈值一律用**世界坐标 + 节点半径**；把缩放塞进物理（曾经的 `24 / clamp(viewScale, .06, 5)`）在最小缩放等于要求 400 世界像素间距，节点每帧互推、永不收敛，用户看到的就是「缩到最小后打架 / 闪现」。缩放只影响**绘制**与**命中半径**。`tests/graph-view.test.mjs` 钉死两件事：`setScale` 之类把相机交给物理的入口不许回来，`relayout()` 后位移必须逐窗衰减且不留重合。
+- **物理不许读相机。** 力导向里的斥力、弹簧原长、硬分离阈值一律用**世界坐标 + 节点半径**；物理阈值若随缩放反向扩大，会导致最小缩放下节点持续相互排斥、布局无法收敛。缩放只影响**绘制**与**命中半径**。`tests/graph-view.test.mjs` 钉死两件事：`setScale` 之类把相机交给物理的入口不许回来，`relayout()` 后位移必须逐窗衰减且不留重合。
 - **改引擎必须重打包。** 浏览器加载的是 `lib/webui/graph-view.bundle.js`，不是源码；`npm run build:graph` 忘了跑，源码修复在真实页面上根本不存在，而单测照绿（它 import 的是源码）。`npm run check` 现在比对两者字节，漂移即红。
 - **冷下来就要零帧。** 渲染循环只在 `layout.active`（alpha 高于地板）或交互期申请下一帧；呼吸微动也只在模拟活着时画。每帧无条件 `requestAnimationFrame` 会让 GPU 占用一路爬升且不回落。
 - **命中判定带迟滞。** 最小缩放下相邻节点在屏幕上只差 1–2px，纯「最近距离」会在两者之间反复跳；`hit(p, prefer)` 必须优先保留上一个目标（`tests/graph-view.test.mjs` 用 1px 抖动断言）。
@@ -64,7 +64,7 @@
 
 ### 7.7 合成负载（GPU 占用）
 
-WebUI 的 GPU 问题几乎从来不是算力，是**空闲期仍在持续产帧**：合成器每帧有活干，时钟就降不下来（外部实测：开面板 GPU 时钟 765→1950MHz、功耗 29→72W，util 却只有三四成；关面板立刻回落）。
+空闲期持续产帧会增加合成负载。检查 WebUI 空闲开销时，应同时观察帧计数、活动动画与 GPU 指标，不能仅凭利用率判断。
 
 - **装饰层不许有无限动画。** 全屏模糊光斑、品牌图标浮动、状态点脉冲这类 `animation: … infinite` 会让合成器永远不睡。要动效只给交互触发的一次性动画；boot 遮罩例外（ready 后 900ms 移除）。`will-change`  likewise 不许常驻在装饰层上。
 - **模糊只给小 chrome。** `backdrop-filter` 只允许 topbar 与 boot 卡；rail、卡片、抽屉、全屏遮罩一律不用——背后只要有东西在动，这些面每帧重算模糊，成本相乘。遮罩用纯色 scrim 就够。

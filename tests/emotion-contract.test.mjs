@@ -178,7 +178,7 @@ test('dominanceBias 始终落在 [0.9,1.1]，缺失或非法值是 1 而不是 N
   assert.strictEqual(mood.dominanceBias(Infinity, 0), 1)
 })
 
-test('召回里的 moodBias 实测被限制在 [0.7,1.3]', async () => {
+test('召回里的 moodBias 被限制在 [0.7,1.3]', async () => {
   const { sessionId, exec } = setup('mood-bias')
   const { id } = await memory.privateRemember({
     exec,

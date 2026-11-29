@@ -409,10 +409,9 @@ test('only the host saying the conversation is gone counts as deleted', () => {
   assert.equal(cycle.isGoneSessionError("ENOENT: no such file or directory, open 'D:/x/log.jsonl'"), false)
   assert.equal(cycle.isGoneSessionError('EACCES: permission denied, open D:/x'), false)
 })
-// ---------------------------------------------------------------- 归档 vs 在用（2026-11-21 外部报告）
+// ---------------------------------------------------------------- 归档 vs 在用
 
-// 报告里的真实形态：IM 插件数据目录不是 DSH 工作区，库建好后 176 秒被扫描归档，
-// 而绑定会话继续写 9 小时。这里把那条时间线压成三轮 sweep。
+// 未注册的工作区路径不应影响绑定会话继续使用库；这里将该时序压成三轮 sweep。
 
 test('a library bound to a live conversation is never archived for an unregistered scope', () => {
   const cwd = path.join(home, 'im-in-use')
@@ -521,7 +520,7 @@ test('a session arriving at an archived library revives it through the fast path
 })
 
 test('a legacy archive with no recorded source is not revived just because an old binding exists', () => {
-  // 本机实测：rp（14 个绑定）、另一个工作区库（4 个）都是「归档 + 还有旧绑定」，但 lastUsed 三周前。
+  // 旧归档库仍有历史绑定，但 lastUsed 已超出活跃窗口。
   // 旧数据分不清是用户归档还是老扫描误归档，所以只复活「还热」的；冷的不动。
   const lib = state.createLibrary({ name: 'legacy-cold', cwd: path.join(home, 'legacy-cold') })
   const st = state.loadState()
@@ -553,7 +552,7 @@ test('a warm legacy archive (no source recorded, used minutes ago) is revived', 
 })
 
 test('a cold legacy archive with an old binding can still be deleted', () => {
-  // 本机 rp / 另一个工作区库 形态：很久以前归档、仍留着旧绑定、lastUsed 三周前。
+  // 归档已久的库仍有旧绑定，lastUsed 已超出活跃窗口。
   // 它不是扫描误归档（那类会被自愈），也不该因为“有旧绑定”变成永远删不掉。
   const lib = state.createLibrary({ name: 'legacy-deletable', cwd: path.join(home, 'legacy-deletable') })
   const st = state.loadState()

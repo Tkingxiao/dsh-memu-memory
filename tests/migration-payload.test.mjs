@@ -3,10 +3,8 @@ import assert from 'node:assert/strict'
 
 const { migrationCommitPayload } = await import('../lib/local-vector-service.js')
 
-// 现场事故（2026-10-29）：重建时每条记忆都报 VECTOR_READBACK_FAILED，影子库只有 61KB
-// 空 schema。原因不是 embedding，而是迁移器把 `{ name, description, ...entry }` 裸对象
-// 当成 commit 载荷 —— MemU 只认 `{ recall_files, resource, user }`，于是"提交成功"却一行
-// 没写。这组用例钉住信封形状。
+// 迁移器必须使用 MemU 要求的 `{ recall_files, resource, user }` commit 信封；
+// 将 `{ name, description, ...entry }` 裸对象作为载荷会导致空 schema。
 
 test('the migration commit uses the recall_files envelope MemU expects', () => {
   const payload = migrationCommitPayload({

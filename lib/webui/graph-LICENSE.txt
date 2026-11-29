@@ -1,1 +1,1 @@
-graph-view.bundle.js: 本 bundle 无第三方运行时依赖（自研力导向引擎）。
+graph-view.bundle.js: no third-party runtime dependencies.

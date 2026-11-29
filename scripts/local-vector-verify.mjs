@@ -28,7 +28,7 @@ const option = name => {
 }
 
 const download = flag('download')
-const target = path.resolve(option('target') || path.join(REPO, '.tmp-local-vector-20261030', 'model-root'))
+const target = path.resolve(option('target') || path.join(REPO, '.tmp-local-vector', 'model-root'))
 const only = option('id')
 
 let failures = 0

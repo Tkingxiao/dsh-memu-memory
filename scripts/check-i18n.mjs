@@ -18,9 +18,7 @@ const dict = (name) => {
   const body = src.slice(start, end)
   return new Set([...body.matchAll(/^\s+([a-zA-Z][a-zA-Z0-9]*):/gm)].map((m) => m[1]))
 }
-// 同一语言表里重复定义同一个键：对象字面量后者静默覆盖前者，先定义的文案成了
-// 死键——「整理提醒」行曾经因此渲染出整理按钮的通知长模板，把侧边栏撑出卡片
-// 右缘（consolidateDone/deleteForever 双定义）。这里按硬门禁拦住整类事故。
+// 同一语言表中的重复键会被后定义的值覆盖；显式拒绝重复，避免文案被静默替换。
 const duplicateKeys = (name) => {
   const start = src.indexOf(`const ${name} = {`)
   const end = src.indexOf('\n    }', start)

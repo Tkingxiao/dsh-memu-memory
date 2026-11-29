@@ -209,7 +209,7 @@ test('a tool surface without memory tools is unavailable, and nothing is forked'
 })
 
 test('a PTC-only tool surface is not a refusal: the fork proceeds and only an honest receipt failure is reported', async () => {
-  // 2026-10-31 口径变更：PTC 会话的 header 只有 run_code（或任意 PTC transport 名），
+  // PTC 会话的 header 只有 run_code（或任意 PTC transport 名），
   // 其余工具走 run_code 程序里的 SDK 绑定 —— header 名单不承载"能不能写"。
   // 所以 PTC 不再产生 unavailable：fork 照常创建，写入能力由 scope 挂载与回执裁决。
   // 这个 fake 的 worker 不写回执，所以结果是一次诚实的 receipt-missing 失败，

@@ -1,7 +1,6 @@
 # 宿主版本适配手册 — dsh-memu-memory
 
-给下一次「DSH 又发新版本了」用。目标是把适配变成一份可重复的检查表：**先读宿主、再跑真机、最后只改证据支持的地方**。
-2026-11-05 用 `0.2.2-rc.1` 完整走了一遍，实测记录在 §5。
+本手册提供可重复的宿主适配流程：固定目标构建，读取公开接口，在隔离环境验证，再根据证据修改插件。
 
 > 这份文档只讲**宿主版本之间的适配流程**。逐构建的核对台账、逐宿主面的形状矩阵、破坏性变更账本在
 > `docs/host-versions.md`（§13）；改记忆语义、RPC、UI 的常规流程在 `docs/contributing.md`；
@@ -9,12 +8,12 @@
 
 ---
 
-## 1. 结论先行（2026-11-05，DSH 0.2.2-rc.1）
+## 1. 适配原则
 
-- **核心面无需改动**：13 个 `memu_*` 工具进入模型请求的 `request/header`；`<memory-guide>` 首轮注入 1 次；`turn/end` 为 `completed`；设置页「MemU 记忆」、右侧栏「MemU 记忆」、新会话弹窗、`/dsh-memu-memory` RPC 全部正常；浏览器控制台 0 error。
-- **0.2.2-alpha.3 → 0.2.2-rc.1 在 memu 用到的宿主 `src` 上零改动**。rc.1 的 cordis 4.1 / timer 1.2 / include 1.1 升级没有影响本插件。
-- **唯一发现的真实版本差异是 `ctx.schedule`**：`0.2.2+` 是宿主级任务表，`0.2.0`–`0.2.1` 是会话级提醒。日期唤醒只实现前者；现在用 `scheduleFlavor()` 结构探测，旧宿主返回 `{skipped:'schedule-api'}` 并只 warn 一次（1.2.6）。
-- **不按版本号分支**：memu 没有 `versions/` 适配目录。宿主差异一律用能力探测（方法/字段存在性）或直接读公开形状；样式/逻辑代码里不出现 `semver` 比较。
+- 核对工具面、注入、RPC、设置页、侧栏、新会话入口与后台整理，不将单个测试结果外推到全部能力。
+- 宿主差异按方法或字段存在性探测，不使用版本号比较决定运行分支。
+- `ctx.schedule` 存在会话级与宿主级形状；日期唤醒只支持后者，不支持时保留降级信号。
+- 各构建的 API 形状与验证等级以 `docs/host-versions.md` 为准。
 
 ---
 
@@ -27,7 +26,7 @@
 
 | 面 | memu 里的落点 | 0.2.2-rc.1 核对结果 |
 |---|---|---|
-| `ctx.tools.register` + `defineTool` | `lib/tools.js` `toolBase()` | 未变；13 个工具全部注册，`request/header` 可见 |
+| `ctx.tools.register` + `defineTool` | `lib/tools.js` `toolBase()` | 工具注册与 `request/header` 的模型可见工具表需分别核对 |
 | `agent/pre-step` | `lib/inject.js` `registerInjection()` | 未变；payload 新增 `modelSelection`（本插件不读） |
 | `agent/status` / `session/event` / `session/disposed` | `lib/inject.js`、`lib/inbound.js` | 未变 |
 | `ctx.get('agents')`（`list()` / `get()` / `create()`） | `lib/preset-scope.js`、`lib/private.js`、`lib/curator.js` | 未变；`Agent.ctx` 仍在 |
@@ -62,7 +61,7 @@
 |---|---|
 | `engines.dsh` / `peerDependencies` | 宿主门禁在 `engines.dsh` 存在时只看它；**不要收窄、不要加下界到新版本**，否则旧宿主整包不加载 |
 | `dsh.bundle.patch` | `cordis.patch.yml` 的 `insert` 行仍被 include 1.1 接受；显式 `id` 必须保留（匿名行在父配置重写后会重启） |
-| `files` / `exports` | 新增运行时文件必须两处都进；`lib/` 是提交内容（本仓库无构建步骤，改 `lib/` 就是改发布物） |
+| `files` / `exports` | 新增运行时文件必须两处都进；`lib/` 是提交内容（除图谱 bundle 外直接发布源码；图谱源码变更需重建产物） |
 | `dsh.client` | `platform:'web'` + `exports['./client']`；客户端包只在 `platform` 匹配时进入启动图 |
 
 ---
@@ -81,7 +80,7 @@ ls "<launcher>/versions/"            # 真机事实
 源码事实用 tag 固定，不要用浮动 master：
 
 ```bash
-cd D:/Code/deepseek-harness
+cd "<host-source>"
 git fetch origin tag dsh-v0.2.2-rc.1 --no-tags
 git rev-parse dsh-v0.2.2-rc.1^{commit}
 ```
@@ -106,13 +105,13 @@ git diff --stat dsh-v0.2.2-rc.5 dsh-v0.2.3-alpha.1 -- \
 
 路径必须兼容**两层包目录**：本仓库既有 `packages/core/tools/src/**`，也有
 `packages/session-query/session-query/src/**` 和 `packages/workspace/workspace/src/**`。
-只写单层会漏整包——§5.5 第 1 条的「包消失」误判就是这么来的（所以下面用 `*` 占中间一层）。
+检索清单应同时覆盖单层与嵌套的包目录，避免遗漏公开接口。
 
 再跑一次全量比对，确认上面这张清单没有漏掉真正改动的包：
 
 ```bash
 git diff --stat <旧tag> <新tag> -- 'packages/*/src/**' 'packages/*/*/src/**' \
-  ':(exclude)packages/*/vendor/**' ':(exclude)packages/*/*/vendor/**' | tail -1
+  ':(exclude)packages/*/vendor/**' ':(exclude)packages/*/*/vendor/**' > logs/host-source-diff.log 2>&1
 ```
 
 两个数字差得远 = 清单漏了包，把漏掉的包补进上面那条命令再来一遍。读的时候按
@@ -142,7 +141,7 @@ git diff --stat <旧tag> <新tag> -- 'packages/*/src/**' 'packages/*/*/src/**' \
 1. `--dump-config`：确认插件行在组合里。
 2. 浏览器：页面能开、`style[data-dsh-memu-memory="ui"]` 在、设置页有「MemU 记忆」、右侧栏有「MemU 记忆」、新会话弹窗能关。
 3. 页面内 RPC：`fetch('/dsh-memu-memory/getSettingsState', …)` 返回 `{ok:true}`。
-4. Headless + mock LLM：跑一轮真实回合，断言 13 个工具 + guide 1 次 + `turn/end completed`。
+4. Headless + mock LLM：执行真实宿主回合，检查预期工具名进入请求头、guide 按首轮规则投放，以及 `turn/end completed`。
 
 搭法见 §4。**四条都跑过才算「适配完成」**；只跑 `npm test` 不算（它用 fake 宿主）。
 
@@ -151,7 +150,7 @@ git diff --stat <旧tag> <新tag> -- 'packages/*/src/**' 'packages/*/*/src/**' \
 - `README.md` / `README.zh.md` 的兼容性表加「verified on …」。
 - `docs/host-api.md` 更新对应小节；新发现的事实写进 §6.9。
 - `CHANGELOG.md` 写清「验证了哪个构建、哪些面、哪些没测」。
-- 本文件 §7 加一行。
+- 在 `docs/host-versions.md` §13.1 记录构建、commit、核对等级和未覆盖面。
 
 ---
 
@@ -167,8 +166,8 @@ git diff --stat <旧tag> <新tag> -- 'packages/*/src/**' 'packages/*/*/src/**' \
 
 ```text
 <launcher>/homes/0.2.2-rc.1/
-  profiles/memutest/            # 只放 dsh-memu-memory
-  profiles/memutest-headless/   # base + headless + memu，跑真实回合
+  profiles/memory-example/            # 只放 dsh-memu-memory
+  profiles/memory-example-headless/   # base + headless + memu，跑真实回合
 ```
 
 profile 的 `package.json` 只列 memu；`@deepseek-ai/dsh-base` / `dsh-web-app` 由宿主安装解析。把插件**复制**到 `profiles/<p>/node_modules/dsh-memu-memory`（不要 junction，Windows 权限与清理更麻烦；复制也避免测试时改到源码）。
@@ -213,13 +212,13 @@ node scripts/mock-llm.mjs --port 8090 --log ./mock.jsonl
 ```bash
 DSH_HOME="<launcher>/homes/0.2.2-rc.1" \
   node "<launcher>/versions/0.2.2-rc.1/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-  memutest --no-open --port 39430
+  memory-example --no-open --port 39430
 ```
 
 - stdout 只打印一行 `dsh web: http://…/?token=…`；用唯一日志文件接住，别让后续启动把它截断。
 - `GET /?token=…` 返回 303 换会话 cookie；curl 要 `-L -c/-b`。
 - 页面里的 `plugins/??<pkg>/client.js&rev=…` 是**组合 URL**；直接请求 `/plugins/<pkg>/client.js` 可能 404，属正常。
-- Playwright 自带的浏览器版本可能与本机已装版本对不上（例如要 1248、只有 1194）；用系统 Chrome：
+- Playwright 管理的浏览器不可用时，可显式指定已安装浏览器的可执行文件，例如系统 Chrome：
   `chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe' })`。
 - 首次启动会叠三个弹窗：宿主「预览版说明」、宿主「开始使用 / 登录或 API Key」、本插件的新会话弹窗。断言前先按文本关掉；它们不是插件缺陷。
 - 本插件的新会话弹窗是 `[data-dsh-memu-memory-gate]` 下的 `[role=dialog]`，出现是设计行为。
@@ -239,63 +238,46 @@ DSH_HOME="<launcher>/homes/0.2.2-rc.1" \
 ```bash
 DSH_HOME="<launcher>/homes/0.2.2-rc.1" \
   node "<launcher>/versions/0.2.2-rc.1/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-  memutest-headless --json "hello, please remember that my cat is named Mochi"
+  memory-example-headless --json "Please remember that the sample project uses UTC timestamps."
 ```
 
 headless 会禁用 `deepseek-account`；没有配假模型时会以 `MISSING_CREDENTIAL` 结束（不是插件问题）。
 
 ---
 
-## 5. 0.2.2-rc.1 实测记录（2026-11-05）
+## 5. 0.2.2-rc.1 的验证范围与复核方法
 
-环境：launcher `versions/0.2.2-rc.1` + 独立 home；profile 只加 `dsh-memu-memory`；provider 为本地 `mock-llm`。
+该构建的核对等级与结构指纹见 `docs/host-versions.md` §13.1。以下列出可复用的观察点。
 
 ### 5.1 页面 / RPC
 
-- `GET /?token=…` 303 → 200，页面 40,428 bytes。
-- 启动图：`{"id":"dsh-memu-memory", … "inject":[client-store, locale, connection, ui-settings, ui-sidebar-right], "immediately":true}`。
-- 浏览器执行后：`style[data-dsh-memu-memory="ui"]` 存在；控制台 0 error、0 warning。
-- 页面内 `fetch('/dsh-memu-memory/getSettingsState')` → 200 `{ok:true, value:{engine:…, memuConfig:…}}`。
+- 通过一次性 token 换取 cookie 后检查页面可访问。
+- 确认客户端启动图包含插件及所需 inject 依赖。
+- 检查 `style[data-dsh-memu-memory="ui"]` 与浏览器控制台。
+- 页面内调用 `/dsh-memu-memory/getSettingsState`，检查 HTTP 状态和 `{ok, value}` envelope。
 
 ### 5.2 UI 入口
 
-- 设置页：导航出现「MemU 记忆」。
-- 右侧栏：出现「MemU 记忆 / 记忆库、注入与全局记忆」。
-- 新会话弹窗：正常显示「这次对话要使用记忆吗？」并可关闭。
+确认设置页、右侧栏和新会话弹窗均可操作；将宿主首启弹窗与插件弹窗分别处理。
 
-### 5.3 一轮真实回合（headless + mock）
+### 5.3 宿主回合（headless + mock）
 
-- 会话 `session-565ffa44-…`：21 个事件。
-- `request/header`：`provider=memu-mock`、`model=dsh-mock-llm`、**36 个工具**，其中 13 个 `memu_*`：`memu_global_list`、`memu_global_recall`、`memu_lexicon_propose`、`memu_lexicon_search`、`memu_private_archive`、`memu_private_link`、`memu_private_link_suggest`、`memu_private_list`、`memu_private_recall`、`memu_private_remember`、`memu_private_unpin`、`memu_private_update`、`memu_status`。
-- 插件消息：1 条 `source.kind='plugin:dsh-memu-memory'`、`form='recall'`，正文 `<memory-guide rules="…">`。
-- `turn/end`：`completed`；无 error 事件。
-- mock LLM 记录：首请求 `markers.guide=1`，其余块为 0（空库、默认设置）。
+检查 `request/header` 的 provider、model 与目标工具名；通过唯一消息 id 核对 guide 的投放；以 `turn/end.data.reason.kind === 'completed'` 判断成功。mock 端点只记录标记与计数，不输出会话正文或凭据。
 
-### 5.4 没测的
+### 5.4 结构兼容与未覆盖面
 
-- 桌面壳（Windows 标题栏、原生按钮区）——本插件不写 DOM app-region，但仍未在 0.2.2 桌面上跑过。
-- ~~全局整理（`subagents.startActivation`）与历史会话 fork（`agents.create` + `followup`）只核对了类型/源码，没有在 0.2.2 真机上跑完一整次作业。~~ **1.2.7 实证补记**：这条漏测面被内部真机评测击中——rc.1 的种子校验（`assertAssistantSettlementShape`）要求 `assistant/message.data.stream` 是数组，而插件种子清噪曾直接删除该字段，**0.2.2-rc.1 上每个整理 fork 种子必被拒**（1.2.6 已发布版中招）。已修：种子携带**空 stream 数组**（`lib/private.js` compactSeedEvents），并用 `node scripts/check-seed-compat.mjs --session-pkg <宿主 dsh-session 的 lib/index.js>` 固化为**每个新宿主版本适配检查表的必跑项**（PASS 后再跑完整整理作业）。全局整理（startActivation）仍属源码核对面。
-- 日期唤醒的**真实投递**没有等 5 分钟周期；只核对了 `ctx.schedule` 的 rc.1 类型与单测。
-- 从 0.2.1 升级上来的旧库/旧 state.json：未在 0.2.2 上做迁移回归（数据格式未变，但不宣称已测）。
+- `0.2.2-rc.1` 的 `assertAssistantSettlementShape` 要求 `assistant/message.data.stream` 为数组；种子清理应保留空数组。运行 `node scripts/check-seed-compat.mjs --session-pkg <host-session-lib>` 检查种子结构，再验证完整整理作业。
+- 桌面壳的原生标题栏、全局整理的完整作业、日期唤醒的实际投递，以及旧库迁移需要单独验证；源码或 mock 结果不能代替这些覆盖。
 
 ---
 
-## 5.5 0.2.2-rc.5 / 0.2.3-alpha.1 / 0.2.3-alpha.2 源码核对（2026-11-23 起，逐 tag 复核于 2026-11-26）
+## 5.5 源码核对中的接口差异
 
-逐面结论与 commit 已迁到 `docs/host-versions.md` §13.1–§13.3。这里只留两条**流程层面**的教训：
+`0.2.2-rc.5`、`0.2.3-alpha.1`、`0.2.3-alpha.2` 的逐面结论与 commit 见 `docs/host-versions.md` §13.1–§13.3。
 
-1. **包目录形状要先怀疑自己的搜法**：`@deepseek-ai/dsh-session-query` 的源码目录从 0.2.0 起就是
-   嵌套的（`packages/session-query/session-query/src/**`）。第一轮按单层路径搜不到，就把「包消失」
-   记成了事实。§3.2 的 diff 清单因此改成兼容嵌套的写法。
-2. **「没报错」不等于「守卫还在」**：RPC 入口守卫的两级探测（`requestRejection` →
-   `isTrustedApiRequest`）在 `0.2.3-alpha.1` 之后同时落空——后者是模块级函数，不挂在 service 上。
-   现已补第三级 `connection.admit(request)`（返回 `{peer}` 或 `{rejection}`），并在
-   `tests/webui-auth.test.mjs` 钉住「只有 admit 的宿主仍然被守住」。试过 fail-closed，被 21 个
-   RPC 守卫用例否掉：仓库的语义是「没有守卫就放行 + 留一行 warn」。
-
-**原待办已判定不必做**：「新宿主只暴露 `sessionPersistence.open(id,'read')` 时要补读适配器」——
-`readColdSessionLog` 内部本来就用 read 模式打开会话（`cold-read.ts` 的 `persistence.open(id, 'read')`），
-插件侧的候选探测与 `COLD_LOG_READER_UNAVAILABLE` 降级分支保留即可。
+- `@deepseek-ai/dsh-session-query` 使用嵌套目录 `packages/session-query/session-query/src/**`，检索时需覆盖该层级。
+- `0.2.3-alpha.1` 起通过 `connection.admit(request)` 获取 `{peer}` 或 `{rejection}`；`isTrustedApiRequest` 是模块级函数，不能假定它挂在 service 上。插件按公开方法的存在性探测；无守卫时保留一次性 warn 与既有降级契约。
+- `readColdSessionLog` 内部通过 `persistence.open(id, 'read')` 读取持久日志；插件保留候选模块探测与 `COLD_LOG_READER_UNAVAILABLE` 信号，不重复实现冷读适配器。
 
 ---
 
@@ -314,11 +296,11 @@ headless 会禁用 `deepseek-account`；没有配假模型时会以 `MISSING_CRE
 
 ### 6.2 首启弹窗不是插件故障
 
-宿主会按本地状态弹「预览版说明」「开始使用」。它们都有全屏 mask，会拦截 Playwright 点击。先按文本点「继续」/关闭，再做断言。把这类环境弹窗误判成插件 bug 会浪费一整轮。
+宿主会按本地状态弹「预览版说明」「开始使用」。它们都有全屏 mask，会拦截 Playwright 点击。先按文本点「继续」/关闭，再做断言。将环境弹窗与插件交互问题分别记录。
 
 ### 6.3 zstd 只解第一帧
 
-`zlib.zstdDecompressSync` 一次性调用只返回第一帧；会话日志是多帧拼接。用 `scanZstdFrames`（`scripts/drive-session.mjs`）逐帧解，否则会得到「21 个事件只看到 1 个」的假象。
+`zlib.zstdDecompressSync` 一次性调用只返回第一帧；会话日志是多帧拼接。用 `scanZstdFrames`（`scripts/drive-session.mjs`）逐帧解，否则只能观察到日志的部分事件。
 
 ### 6.4 客户端启动图是组合 URL
 
@@ -340,10 +322,7 @@ headless 会禁用 `deepseek-account`；没有配假模型时会以 `MISSING_CRE
 
 ## 7. 版本记录
 
-**已迁出**：逐构建的核对台账、逐宿主面的形状矩阵、破坏性变更账本统一写在
-`docs/host-versions.md` §13.1–§13.3，本文件不再保存副本（原表断在 `0.2.2-rc.1`，而 §2 的
-「核对结果」列又把 `connection.requestRejection` 说成「未变」——同一事实两处新旧不一，正是迁移的原因）。
-本文只负责**怎么核对**：流程在 §3，真机搭法在 §4，陷阱在 §6。
+逐构建的核对台账、宿主形状矩阵与破坏性变更统一维护在 `docs/host-versions.md` §13.1–§13.3。本文只维护适配流程、隔离环境方法与已知接口约束，不复制执行记录。
 
 ---
 

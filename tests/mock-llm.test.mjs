@@ -9,7 +9,22 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { MARKERS, MARKER_KEYS, startMockLlm, renderReport } from '../scripts/mock-llm.mjs'
+// Inject only the listen result; exercise the actual retry loop without opening ports.
+test('mock closes every rejected listener and errors when safe-port retries are exhausted', async () => {
+  const source = fs.readFileSync(new URL('../scripts/mock-llm.mjs', import.meta.url), 'utf8')
+  const from = source.indexOf('export async function startMockLlm')
+  const to = source.indexOf('/**', from + 10)
+  const servers = [], closed = []
+  const start = new Function('http', 'path', 'DEFAULT_MODEL', 'DEFAULT_REPLY', 'listenOn', 'isFetchSafePort', 'closeServer',
+    'return ' + source.slice(from, to).replace(/^export /, ''))(
+    { createServer: () => { const server = {}; servers.push(server); return server } }, path, 'mock', 'reply',
+    async () => 6000, isFetchSafePort, async server => { closed.push(server) })
+  await assert.rejects(start({ port: 0 }), error => error.code === 'MOCK_LLM_PORT_UNAVAILABLE')
+  assert.equal(servers.length, 8)
+  assert.deepEqual(closed, servers, 'the last rejected listener must be closed too')
+})
+
+import { MARKERS, MARKER_KEYS, startMockLlm, renderReport, isFetchSafePort } from '../scripts/mock-llm.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-mock-llm-'))
 test.after(() => {
@@ -193,6 +208,29 @@ test('mock-llm survives an aborted client and keeps the port usable', async (t) 
   assert.equal(health.status, 200)
   assert.equal((await health.json()).ok, true)
   assert.equal(readRecords(log).length, 1, 'the aborted request is still one measurement round')
+})
+
+test('the mock server never hands out a port that fetch() refuses', async () => {
+  // Fetch 的 bad-port 列表：这些端口 listen 得通，fetch() 却一律抛 bad port。
+  assert.equal(isFetchSafePort(5060), false, 'SIP')
+  assert.equal(isFetchSafePort(5061), false, 'SIP-TLS')
+  assert.equal(isFetchSafePort(6000), false, 'X11')
+  assert.equal(isFetchSafePort(6667), false, 'IRC')
+  assert.equal(isFetchSafePort(0), false, 'an ephemeral request is not a real port')
+  assert.equal(isFetchSafePort(80), true)
+  assert.equal(isFetchSafePort(49152), true)
+
+  // 批量启动时，随机分配的端口必须都能由 fetch 连接。
+  for (let i = 0; i < 20; i += 1) {
+    const instance = await startMockLlm({ port: 0 })
+    try {
+      assert.ok(isFetchSafePort(instance.port), `an unsafe port was handed out: ${instance.port}`)
+      const res = await fetch(instance.url + '/health')
+      assert.equal(res.status, 200)
+    } finally {
+      await instance.close()
+    }
+  }
 })
 
 test('--report computes per-request deltas, zero-injection rounds and rebased rows', async (t) => {

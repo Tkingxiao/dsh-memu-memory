@@ -64,8 +64,8 @@ function assertHostCreateAccepts(spec = {}) {
   }
 }
 
-function host({ live = false, whenIdle = null, parentOptions = { provider: 'test-provider', model: 'test-model' }, requestConfig = null, extraEvents = [], transcriptSize = 0, turnReason = { kind: 'completed' }, emitTurnEnd = true, headerTools = null, childCtxFactory = null, llm = null, cwd = path.join(home, 'proj') } = {}) {
-  const rec = { liveFollowups: [], created: [], forkFollowups: [], disposed: [], sessionHandlers: [], workerToolRegistrations: [], workerToolDisposals: [] }
+function host({ live = false, whenIdle = null, parentOptions = { provider: 'test-provider', model: 'test-model' }, requestConfig = null, extraEvents = [], transcriptSize = 0, turnReason = { kind: 'completed' }, emitTurnEnd = true, headerTools = null, childCtxFactory = null, llm = null, presets = null, cwd = path.join(home, 'proj') } = {}) {
+  const rec = { liveFollowups: [], created: [], forkFollowups: [], disposed: [], sessionHandlers: [], workerToolRegistrations: [], workerToolDisposals: [], mountedPresets: [], forkLogLines: [] }
   // agents.get 返回裸 agent；dispose 注销活句柄，但会话 id 仍在磁盘上占用。
   const childAgents = new Map()
   const tick = String.fromCharCode(96)
@@ -103,7 +103,11 @@ function host({ live = false, whenIdle = null, parentOptions = { provider: 'test
             assertHostCreateAccepts(spec)
             if (childAgents.has(spec.sessionId)) throw new Error('session already exists: ' + spec.sessionId)
             rec.created.push(spec)
-            const childSession = { id: spec.sessionId }
+            const childSession = { id: spec.sessionId, append: (type, data) => rec.forkLogLines.push({ type, data }) }
+            // 宿主在 create 里跑 setup（预设就是在这里被 mount 上去的）。
+            if (presets && typeof spec.setup === 'function') {
+              await spec.setup({ get: (name) => (name === 'agentPresets' ? presets : undefined) }, { session: childSession })
+            }
             const dispose = async () => {
               rec.disposed.push(spec.sessionId)
               childAgents.set(spec.sessionId, null)
@@ -146,6 +150,7 @@ function host({ live = false, whenIdle = null, parentOptions = { provider: 'test
       // 整理 fork 的模型选择（lib/fork-model.js）按需探测的宿主 llm service；
       // 缺省没有 = custom 模式必须降级回 inherit 的宿主形态。
       if (name === 'llm') return llm
+      if (name === 'agentPresets') return presets
       if (name === 'sessionQuery') {
         return {
           readSession: async () => ({
@@ -439,7 +444,7 @@ test('starvation wakes a thin session so it can never be starved', async () => {
 })
 
 test('a large transcript with nothing new since the cursor does not refork', async () => {
-  // 真机会话 5913 条事件、26MB 转录。游标停在末尾附近时，待整理区间只剩几条纯轮询：
+  // 大转录的游标停在末尾附近时，待整理区间可能只剩几条纯轮询：
   // 没有新的真人回合，就没有可整理的证据，不该为此把整段转录重新种进 fork。
   // （桩把填充事件全放在末尾，所以「大会话 + 末尾一句轻话」这种形态表达不出来；
   //   另一侧「从未整理过就必须整理」由下一条用例覆盖。）
@@ -753,7 +758,7 @@ test('an explicit live output limit supersedes a cached header budget only on th
 })
 
 // ---------------------------------------------------------------- PTC 兼容
-// 现场（2026-10-31，yuike-ptc 会话）：PTC 模式下 request/header 的工具表只有 run_code，
+// PTC 模式下 request/header 的工具表只有 run_code，
 // probe 曾据此判 unavailable（worker-tools-ptc-only），PTC 会话永远不被整理。宿主的
 // PTC executor 明确 "only run_code is directly callable"，其余工具走 run_code 程序里的
 // SDK 绑定（tools.schemas(agent, toolSet) 枚举可见面）—— header 名单在 PTC 会话里
@@ -764,7 +769,7 @@ test('an explicit live output limit supersedes a cached header budget only on th
 test('a PTC session (run_code only header) is consolidated and the worker gets write tools on its own scope', async () => {
   const registered = []
   const disposals = []
-  state.ensureSession('fork-ptc', { cwd: path.join(home, 'proj-ptc'), agentPreset: 'yuike-ptc' })
+  state.ensureSession('fork-ptc', { cwd: path.join(home, 'proj-ptc'), agentPreset: 'tool-preset' })
   const ctx = host({
     live: true,
     headerTools: ['run_code'],
@@ -819,7 +824,7 @@ test('a host registry refusing one write tool leaves a structured partial mount 
   // 而不是把 wanted 全量误报成已挂载（旧口径的缺陷）。
   const registered = []
   const disposals = []
-  state.ensureSession('fork-ptc-partial', { cwd: path.join(home, 'proj-ptc-partial'), agentPreset: 'yuike-ptc' })
+  state.ensureSession('fork-ptc-partial', { cwd: path.join(home, 'proj-ptc-partial'), agentPreset: 'tool-preset' })
   const ctx = host({
     live: true,
     headerTools: ['run_code'],
@@ -858,7 +863,7 @@ test('a fork context without a tools service records a null mount, the request a
   // 语义：workerToolsAttached=null = 挂载没有完成（与"挂全了"严格区分）；requested 仍记
   // 完整 wanted；workerToolsPartial=true —— "未证明拿到完整 wanted 集"，一件都没有
   // 是它最极端的形态。若这里标 false，false 会被一眼读成"全量挂载"，元数据又不准了。
-  state.ensureSession('fork-ptc-notools', { cwd: path.join(home, 'proj-ptc-notools'), agentPreset: 'yuike-ptc' })
+  state.ensureSession('fork-ptc-notools', { cwd: path.join(home, 'proj-ptc-notools'), agentPreset: 'tool-preset' })
   const ctx = host({ live: true, headerTools: ['run_code'] })
   const result = await requestPrivateConsolidation(ctx, 'fork-ptc-notools')
   assert.equal(result.ok, true, String(result.error || ''))
@@ -877,7 +882,7 @@ test('a non-PTC header without write tools still refuses to fork', async () => {
   assert.equal(ctx.rec.created.length, 0, 'no fork when the model surface provably lacks the write tools')
 })
 
-// 超时预算（2026-11-15）：下限与封顶齐平为 600 s——预算恒为 600 s（10 分钟），不再随
+// 超时预算下限与封顶齐平为 600 s——预算恒为 600 s（10 分钟），不再随
 // 事件数缩放。慢推理模型（GLM-5.3-Flash）+ 500 事件窗需要完整的 10 分钟余量；卡死的
 // fork 仍会在 10 分钟到点后被收掉。显式 maxWaitMs 调用原样生效（另见 requestHistoricalConsolidation）。
 test('the consolidation wait budget is a flat 600 s for the slow-reasoning window', () => {
@@ -1182,8 +1187,8 @@ test('a replace is dropped when filtering an inner checkpoint reveals a shadowed
 })
 
 
-// 2026-11-15 扫雷守卫：整理思考强度被模型拒绝 → 学习组合 → 清失败连击 → 下次 fork 不带档。
-// 现场：wb/glm-5.3-flash 不支持 medium，fork 回合起点即失败，同快照 2 次后被冻结数天。
+// 思考强度被模型拒绝后，记录该组合、清除失败连击，后续 fork 不再指定该档。
+// 不支持的 medium 档不应导致同一快照反复失败并进入冻结。
 function rejectMedium(spec) {
   const { provider, model, reasoningEffort } = spec.agentOptions
   return reasoningEffort === 'medium'
@@ -1279,8 +1284,8 @@ test('a fresh worker shares the refusal learned by a fork', async (t) => {
   assert.equal(parentOptions.reasoningEffort, 'medium')
 })
 
-// 2026-11-18：学习表持久化。反代服务商签名各异（raccoon/sn-deepseek-v4-1-flash-1017
-// 拒 medium 实测），表只在内存时每次重启后的第一次整理都要再吃一次 fork-turn-failed。
+// 学习表需要持久化，以保留服务商与模型组合拒绝的思考强度。
+// 重启后的首次整理不应重复触发已记录的 fork-turn-failed。
 test('a learned effort refusal survives a restart — it is persisted to the data dir', async (t) => {
   state.updateSettings({ consolidationReasoningEffort: 'medium' })
   state.ensureSession('fork-effort-persist', { cwd: path.join(home, 'proj-effort-persist'), agentPreset: 'coding' })
@@ -1536,4 +1541,46 @@ test('coding seeds keep more tool output and arguments than the default caps', (
   assert.ok(coding.args > 1000, 'coding keeps a longer tool-call argument body')
   assert.ok(plain.result <= 1110, 'the default result cap is unchanged')
   assert.ok(coding.result > 2100 && coding.result < 2300, 'coding keeps 2200 chars of the tool result')
+})
+
+// fork 必须继承会话当前选定的预设。
+// 的味儿。header.agentPreset 是创建事实（deep-frozen），真正的变更在
+// agent-preset/selected 事件里；fork 必须按宿主 agentPreset 投影的口径建。
+test('a fork inherits the preset the session selected, not the one in its header', async () => {
+  const id = 'fork-preset-selected'
+  state.ensureSession(id, { cwd: path.join(home, 'proj-preset'), agentPreset: 'standard' })
+  const presets = {
+    composedPreset: () => undefined,
+    mount: async (childCtx, presetId) => { ctxForPreset.rec.mountedPresets.push(presetId); return { id: presetId } },
+  }
+  const ctxForPreset = host({
+    live: true,
+    cwd: path.join(home, 'proj-preset'),
+    extraEvents: [{ seq: 0, type: 'agent-preset/selected', data: { agentPreset: 'custom-preset' } }],
+    presets,
+  })
+  const ctx = ctxForPreset
+  // 事件顺序：selected 必须在会话开头（宿主在空白期才允许改预设）。
+  ctx.get('sessionQuery').readSession = async () => ({
+    events: [
+      { seq: 0, type: 'agent-preset/selected', data: { agentPreset: 'custom-preset' } },
+      { seq: 1, type: 'turn/start', data: { turn: 1 } },
+      { seq: 2, type: 'step/start', data: { turn: 1, step: 1 } },
+      { seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '今天想聊聊那件事' }] } },
+      { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '嗯，我在听' }] } } },
+      { seq: 5, type: 'step/end', data: { turn: 1, step: 1 } },
+      { seq: 6, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ],
+    session: { cwd: path.join(home, 'proj-preset'), agentPreset: 'standard' },
+  })
+  const result = await requestPrivateConsolidation(ctx, id)
+  assert.equal(result.ok, true)
+  assert.equal(ctx.rec.created.length, 1, 'one scratch fork')
+  // header 只是标签（agent-loop 从不读 meta.agentPreset）；真正的行为在 setup → mount。
+  assert.equal(ctx.rec.created[0].meta.agentPreset, 'custom-preset', 'the header names what the session actually runs')
+  assert.equal(typeof ctx.rec.created[0].setup, 'function', 'the fork must carry a setup hook, or the preset is never mounted')
+  assert.deepEqual(ctx.rec.mountedPresets, ['custom-preset'], 'and that hook has to actually mount the preset')
+  assert.deepEqual(ctx.rec.forkLogLines.filter((line) => line.type === 'agent-preset/selected'),
+    [{ type: 'agent-preset/selected', data: { agentPreset: 'custom-preset' } }],
+    'the fork log records the composition the model saw')
 })

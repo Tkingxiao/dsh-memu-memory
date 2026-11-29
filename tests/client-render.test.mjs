@@ -213,7 +213,7 @@ test('the settings page renders every page instead of a blank panel', async () =
   await new Promise((resolve) => setTimeout(resolve, 0))
   await new Promise((resolve) => setTimeout(resolve, 0))
 
-  // 14 页（含新增的关系图谱 graph:10 与诊断页 diagnostics:14）；help 仍是最后一页，未纳入这轮巡检。
+  // 遍历 14 个设置页；help 页由单独用例覆盖。
   for (let page = 0; page < 14; page++) {
     const { tree } = await renderPage(settings.component, { ctx, t: (key) => key }, page)
     const text = treeText(tree)
@@ -634,8 +634,7 @@ test('the memory browser badges what a memory is allowed to say', async () => {
         visibility: 'secret',
         owner: 'about_user',
         // 相对时间，不写死当天某一刻：短条目一旦过期就变成 inactive，行内编辑器不再渲染，
-        // 这条测试就会在下午闪红（曾经 pin 在 2026-11-01T09:30Z）。它要断言的是「草稿看得到
-        // 自己什么时候死」，所以留出 6 小时余量即可。
+        // 测试断言草稿能看到自己的过期状态，因此留出 6 小时余量。
         expiresAt: new Date(Date.now() + 6 * 3600 * 1000).toISOString(),
       },
       { id: 'mem-loud', title: 'shared fact', content: 'anything', layer: 'long_term', status: 'active', decay: 0.9, disclosure: 'can_tell', visibility: 'shared', owner: 'me' },
@@ -890,7 +889,7 @@ test('the browse search box filters the loaded library in place', async () => {
     // Rows carry their title in an editor input, so counting rendered values beats
     // grepping the flattened tree.
     const snapshot = (node) => {
-      const titles = []
+  const titles = []
       let rows = 0
       walkNodes(node, (n) => {
         if (n.type === 'button' && n.props?.children === 'archive') rows++
@@ -1725,4 +1724,285 @@ test('the memory wall filters by domain and names every card domain', async () =
     RPC_ANSWERS.getSettingsState = originalSettingsState
     delete RPC_ANSWERS.browseWall
   }
+})
+
+// better-sidebar keeps one panel per conversation and stays mounted while the
+// reader switches between them, so "the conversation on screen" is not the
+// conversation a panel belongs to. Deriving the session from that live store let
+// a panel paint one conversation's switches while writing another's: the reader
+// turned private memory off, the panel answered "on" after the next refresh, and
+// the conversation they were actually chatting in kept injecting memory. The tab
+// body has to follow the scope better-sidebar hands it.
+test('the better-sidebar memory tab writes to the conversation its tab belongs to', async () => {
+  const rpcCalls = []
+  let tabComponent = null
+  const better = {
+    registerTab: (descriptor) => {
+      if (descriptor?.id?.endsWith(':memory-better')) tabComponent = descriptor.component
+      return () => {}
+    },
+  }
+  const sidebarRight = {
+    mounted: { subscribe: () => () => {}, getSnapshot: () => 'session-on-screen' },
+  }
+  const ctx = {
+    effect: (fn) => { try { fn() } catch {} },
+    locale: { register: () => () => {}, bind: () => (key) => key, get: () => 'zh' },
+    connection: {
+      rpc: {
+        call: async (path, endpoint, payload) => {
+          rpcCalls.push({ path, endpoint, payload })
+          return { ok: true, value: RPC_ANSWERS[endpoint] ?? {} }
+        },
+      },
+    },
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {}, ids: [] }) } },
+    get: (name) => {
+      if (name === 'betterSidebar') return better
+      if (name === 'sidebarRight') return sidebarRight
+      return undefined
+    },
+    slots: {
+      inject: (_name, callback) => callback(pluginScope),
+      register: () => () => {},
+    },
+    inject: (deps, callback) => {
+      if (Array.isArray(deps) && deps.includes('betterSidebar')) callback(pluginScope)
+    },
+  }
+  // The tab registers through the injected plugin scope, not through ctx itself.
+  const pluginScope = {
+    effect: (fn) => { try { return fn() } catch { return undefined } },
+    register: () => () => {},
+    inject: (_name, callback) => callback(pluginScope),
+    get: (name) => ctx.get(name),
+  }
+
+  globalThis.__dshMemuExports.apply(ctx)
+  assert.ok(tabComponent, 'the better-sidebar tab was not registered')
+
+  // better-sidebar calls the registered component with its own props; follow the
+  // returned element one level so the panel body's hooks actually run.
+  const hostProps = {
+    ctx,
+    t: (key) => key,
+    scope: { sessionId: 'session-of-this-tab', cwd: '/proj/demo' },
+    tab: { id: 'tab-1', type: 'dsh-memu-memory:memory-better' },
+    visible: true,
+  }
+  const element = tabComponent(hostProps)
+  assert.equal(typeof element?.type, 'function', 'the tab body must be a component')
+  assert.equal(element.props?.scope?.sessionId, 'session-of-this-tab', 'the tab scope must reach the panel body')
+  const body = element.type(element.props)
+  assert.equal(typeof body?.type, 'function', 'the tab body must render the memory panel')
+  const rendered = await renderPage(body.type, body.props, undefined, { remount: true })
+  for (const effect of rendered.effects) effect.fn()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  const asked = rpcCalls.filter((call) => call.endpoint === 'getSidebarState').map((call) => call.payload?.sessionId)
+  assert.ok(asked.includes('session-of-this-tab'), 'the panel must read the conversation its tab belongs to')
+  assert.ok(!asked.includes('session-on-screen'), 'the on-screen conversation must not override the tab scope')
+})
+
+// 首帧不许断言：数据还没回来时，`binding` 为 null 既可能是「真的没绑定」也可能是
+// 「还没查」。旧代码在这时画「初始化记忆」卡，读者看到的就是「进去先显示没有记忆，
+// 过一会儿才加载出来」。这条钉住：未加载就只画加载中；数据到了才画真实开关。
+test('the sidebar paints loading before it may claim the conversation has no memory', async () => {
+  const rpcCalls = []
+  let paneComponent = null
+  const pluginScope = {
+    effect: (fn) => { try { return fn() } catch { return undefined } },
+    inject: (_name, callback) => callback(pluginScope),
+    get: () => undefined,
+    sidebarRightTabs: { register: () => () => {} },
+  }
+  const ctx = {
+    effect: (fn) => { try { fn() } catch {} },
+    locale: { register: () => () => {}, bind: () => (key) => key, get: () => 'zh' },
+    connection: {
+      rpc: {
+        call: async (path, endpoint, payload) => {
+          rpcCalls.push({ path, endpoint, payload })
+          return { ok: true, value: RPC_ANSWERS[endpoint] ?? {} }
+        },
+      },
+    },
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {}, ids: [] }) } },
+    get: () => undefined,
+    slots: {
+      inject: (_name, callback) => callback(pluginScope),
+      register: (spec, component) => {
+        if (spec?.name === 'sidebar.right.pane.tab') paneComponent = component
+        return () => {}
+      },
+    },
+    inject: (deps, callback) => {
+      if (Array.isArray(deps) && deps.includes('sidebarRightTabs')) callback(pluginScope)
+    },
+  }
+  globalThis.__dshMemuExports.apply(ctx)
+  assert.ok(paneComponent, 'the native sidebar tab body was not registered')
+
+  const props = { ctx, t: (key) => key, sessionId: 'probe-session' }
+  const hostElement = paneComponent(props)
+  const first = await renderPage(hostElement.type, hostElement.props, undefined, { remount: true })
+  const firstText = treeText(first.tree)
+  assert.match(firstText, /loading/, 'the first frame says it is loading')
+  assert.ok(!firstText.includes('initMemory'), 'and it does not offer to initialise a library it has not looked for yet')
+  assert.ok(!firstText.includes('noPrivate'), 'nor claim the conversation has no memories')
+
+  for (const effect of first.effects) effect.fn()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const second = await renderPage(hostElement.type, hostElement.props)
+  const secondText = treeText(second.tree)
+  assert.ok(secondText.includes('usePrivate'), 'once the data lands the real switches are painted')
+  assert.ok(!secondText.includes('initMemory'), 'a bound conversation never shows the init card')
+})
+
+// 首查失败时不能停在骨架屏：骨架屏唯一的定时通道（useMemoryBeat）在首查成功前不轮询，
+// 失败之后就再没人叫醒它。面板必须落成一张带「重试」的错误卡。
+test('a failed first fetch turns into a retry card, not an endless skeleton', async () => {
+  let paneComponent = null
+  const pluginScope = {
+    effect: (fn) => { try { return fn() } catch { return undefined } },
+    inject: (_name, callback) => callback(pluginScope),
+    get: () => undefined,
+    sidebarRightTabs: { register: () => () => {} },
+  }
+  const ctx = {
+    effect: (fn) => { try { fn() } catch {} },
+    locale: { register: () => () => {}, bind: () => (key) => key, get: () => 'zh' },
+    connection: {
+      rpc: {
+        call: async (_path, endpoint) => {
+          if (endpoint === 'getSidebarState') throw new Error('boom: state unavailable')
+          return { ok: true, value: RPC_ANSWERS[endpoint] ?? {} }
+        },
+      },
+    },
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: {}, ids: [] }) } },
+    get: () => undefined,
+    slots: {
+      inject: (_name, callback) => callback(pluginScope),
+      register: (spec, component) => {
+        if (spec?.name === 'sidebar.right.pane.tab') paneComponent = component
+        return () => {}
+      },
+    },
+    inject: (deps, callback) => {
+      if (Array.isArray(deps) && deps.includes('sidebarRightTabs')) callback(pluginScope)
+    },
+  }
+  globalThis.__dshMemuExports.apply(ctx)
+  assert.ok(paneComponent, 'the native sidebar tab body was not registered')
+
+  const props = { ctx, t: (key) => key, sessionId: 'probe-session' }
+  const hostElement = paneComponent(props)
+  const first = await renderPage(hostElement.type, hostElement.props, undefined, { remount: true })
+  for (const effect of first.effects) effect.fn()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  const text = treeText((await renderPage(hostElement.type, hostElement.props)).tree)
+  assert.ok(text.includes('boom: state unavailable'), 'the failure is named on the panel')
+  assert.ok(text.includes('settingsRetry'), 'and there is a retry control, so it cannot be stuck')
+  assert.ok(!text.includes('initMemory'), 'a failed read must not be reported as "no memory library"')
+})
+
+// offset 分页按 updatedAt 排序：两批之间有人写入/归档时，后一批会重复上一批已经出现
+// 过的条目。首批 60 之后必然要拉第二批，所以去重是必需的不是优化。
+
+// Exercise the real async closures with controlled replies, without mounting unrelated hooks.
+function reviewClientClosure(start, end, dependencies, callback = false) {
+  const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const from = source.lastIndexOf(start)
+  assert.ok(from >= 0, start)
+  const to = source.indexOf(end, from + start.length)
+  assert.ok(to > from, end)
+  return new Function(...Object.keys(dependencies), 'return ' + source.slice(from + start.length, to).trim().replace(/;$/, '') + (callback ? '\n}' : ''))(...Object.values(dependencies))
+}
+
+test('wall pagination consumes raw rows and continues past a fully duplicate page', async () => {
+  const rows = Array.from({ length: 300 }, (_, n) => ({ id: 'review-' + n, libraryId: 'lib-1' }))
+  const tail = { id: 'review-tail', libraryId: 'lib-1' }
+  const calls = [], snapshots = []
+  const pages = new Map([[0, rows.slice(0, 60)], [60, rows], [360, rows], [660, [tail]]])
+  const stream = reviewClientClosure('const stream = ', '        const load = async', {
+    call: async (_method, args) => { calls.push(args); return { total: 661, items: pages.get(args.offset) || [] } },
+    current: () => true, setData: value => snapshots.push(value), setError: () => {}, wallDomain: '',
+  })
+  await stream('lib-1')
+  assert.deepEqual(calls.map(row => row.offset), [0, 60, 360, 660])
+  assert.deepEqual(calls.map(row => row.limit), [60, 300, 300, 300])
+  assert.equal(snapshots.at(-1).items.length, 301)
+  assert.ok(snapshots.at(-1).items.some(row => row.id === tail.id), 'tail after duplicate page must be present')
+  assert.equal(new Set(snapshots.at(-1).items.map(row => row.libraryId + ':' + row.id)).size, 301)
+})
+
+function reviewRefresh(sessionId, overrides = {}) {
+  return reviewClientClosure('const refresh = React.useCallback(', '      }, [call, sessionId])', {
+    sessionId, currentSession: { current: sessionId }, refreshRequest: { current: 0 },
+    call: async () => ({ private: { crossLibrary: true, items: [] } }),
+    setState: () => {}, setPrivateFiles: () => {}, setGlobalFiles: () => {},
+    markerRef: { current: null }, sidebarMarker: () => 'marker', setError: () => {},
+    setLoadFailed: () => {}, setLoadedFor: () => {}, ...overrides,
+  }, true)
+}
+
+test('a late sidebar response cannot publish under a different current conversation', async () => {
+  let release
+  const reply = new Promise(resolve => { release = resolve })
+  const currentSession = { current: 'old' }, refreshRequest = { current: 0 }, writes = []
+  const deps = { currentSession, refreshRequest, setState: value => writes.push(value), setLoadedFor: value => writes.push(value) }
+  const pending = reviewRefresh('old', { ...deps, call: () => reply })()
+  currentSession.current = 'new'
+  await reviewRefresh('new', deps)()
+  const before = writes.slice()
+  release({ private: { crossLibrary: true, items: [] } })
+  await pending
+  assert.deepEqual(writes, before, 'old data and loadedFor must both be ignored')
+  await reviewRefresh('old', { ...deps, call: () => { throw new Error('stale refresh started') } })()
+  assert.deepEqual(writes, before)
+})
+
+function reviewSetScope(overrides = {}) {
+  return reviewClientClosure('const setScope = ', '      const setDomain = ', {
+    sessionId: 'old', currentSession: { current: 'old' }, setBusy: () => {},
+    call: async () => ({ effective: { useLibrary: true } }), refresh: async () => {},
+    setError: () => {}, setNotice: () => {}, t: key => key, ...overrides,
+  })
+}
+
+test('scope read-back mismatch survives the successful refresh and is logged', async () => {
+  let error = '', logged = 0
+  const setScope = reviewSetScope({
+    call: async method => { if (method === 'logClientEvent') { logged++; return {} } return { effective: { useLibrary: true } } },
+    refresh: async () => { error = '' }, setError: value => { error = value },
+  })
+  await setScope('useLibrary', false)
+  assert.match(error, /scopeNotApplied/)
+  assert.equal(logged, 1)
+})
+
+test('a scope write completed after a session switch cannot start an old refresh', async () => {
+  let release, refreshed = 0
+  const reply = new Promise(resolve => { release = resolve })
+  const currentSession = { current: 'old' }
+  const pending = reviewSetScope({ currentSession, call: () => reply, refresh: async () => { refreshed++ } })('useLibrary', false)
+  currentSession.current = 'new'
+  release({ effective: { useLibrary: true } })
+  await pending
+  assert.equal(refreshed, 0)
+})
+
+test('a failed read-back after a scope write keeps the actual read error', async () => {
+  let error = ''
+  const setScope = reviewSetScope({
+    refresh: async () => { error = 'read-back unavailable'; return false },
+    setError: value => { error = value },
+  })
+  await setScope('useLibrary', true)
+  assert.equal(error, 'read-back unavailable')
 })

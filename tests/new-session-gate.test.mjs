@@ -108,7 +108,7 @@ const OPEN_FOLDER = {
 
 function buildCtx(promptState, opts = {}) {
   // The live session/summary state the gate reads through the host stores.
-  // Mutable so a test can walk the exact issue #2 path: 新建会话 → 稍后 → 切走 →
+  // Mutable so a test can walk the exact New Session reuse path: 新建会话 → 稍后 → 切走 →
   // 再新建会话 (the host reuses the same blank session id; see ui-workspace
   // navigation.ts "New Session returns to that blank").
   const runtime = {
@@ -409,7 +409,7 @@ test('the prompt defaults the domain to RP and can switch it to Coding', async (
   assert.equal(calls[2].payload.domain, 'coding', 'the selected Coding domain was not written')
 })
 
-// ---- issue #2: 新会话弹窗在「点稍后 → 再新建会话」后不再出现 ------------------
+// ---- New Session reuse: 新会话弹窗在「点稍后 → 再新建会话」后不再出现 ----
 // The host's New Session reuses the same blank session (ui-workspace
 // navigation.ts), so a 稍后 that answered forever meant the blank conversation
 // could never be asked again — and its first message silently bound RP.
@@ -440,7 +440,7 @@ test('稍后 keeps the blank session askable: stay quiet, then ask again on reop
   lastRuntime.current = 'sess-0'
   await live(element)
 
-  // 再点「新建会话」——宿主复用同一个空白会话 sess-1：必须重新弹窗（issue #2）。
+  // 再点「新建会话」——宿主复用同一个空白会话 sess-1：必须重新弹窗。
   lastRuntime.current = 'sess-1'
   const again = await live(element)
   assert.ok(again, 'the prompt never came back after 稍后 + New Session reuse')

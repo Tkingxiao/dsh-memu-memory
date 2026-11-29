@@ -1,5 +1,5 @@
 #! /usr/bin/env node
-// Read-only binding lifecycle CLI (W9).
+// Read-only binding lifecycle CLI.
 //
 // It prints a diagnostic report and refuses every write: no delete, no unbind, no library
 // creation, no state rewrite, no timestamp bump. The only side effect is stdout/stderr.

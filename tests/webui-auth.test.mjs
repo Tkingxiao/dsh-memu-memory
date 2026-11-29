@@ -857,7 +857,7 @@ test('global lifecycle: scope global follows the global management credential mo
 })
 
 
-// ---- 2026-11-01 现场（Unexpected token "forbidden" / Invalid RPC response: 403）----
+// ---- 403 响应必须保留可解析的错误信封 ----
 // 无 libraryId 的 browseWall（"全部记忆库"视图）曾被硬拒 403：capability 缺席的宿主
 // 上整个记忆墙挂掉。契约：无 libraryId 走同一 capability 模型——缺席回退放行、实现
 // 了回调的宿主由 callback 决定；403 响应必须是 JSON 信封（standalone fetch 会
@@ -887,7 +887,7 @@ test('browseWall all-libraries view: absent capability allows, present callback 
     assert.equal(auth.libraryCalls, 1, 'present capability is consulted for the multi-library read')
 
     // 403 响应体必须是 JSON 信封：standalone fetch 客户端 response.json() 之后再读
-    // error.message——裸 "forbidden" 在客户端抛 SyntaxError（现场事故）。
+    // error.message；裸 "forbidden" 会在客户端触发 SyntaxError。
     assert.equal(denied.res.headers['content-type'] || denied.res.headers['Content-Type'], 'application/json')
     const parsed = JSON.parse(denied.res.text)
     assert.equal(parsed.ok, false)
@@ -898,7 +898,7 @@ test('browseWall all-libraries view: absent capability allows, present callback 
 })
 
 // standalone fetch 包装器：403 信封透传 error.message，而不是只报状态码
-// （现场：Unexpected token "forbidden" → Invalid RPC response: 403，都看不到为什么）。
+// 以保留服务端提供的拒绝原因。
 test('standalone rpc wrapper surfaces the server error message instead of the status code', () => {
   const client = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   assert.match(client, /envelope\.error\?\.message \|\| \('Invalid RPC response: ' \+ response\.status\)/)

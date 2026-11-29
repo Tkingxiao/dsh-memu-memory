@@ -1,16 +1,14 @@
-# 情绪模型改造方案：四项构成与双辅助轴
+# 情绪模型规范：四项构成与双辅助轴
 
-状态：**已实施（P0–P3）**，WebUI 只读展示随 P2 落地  
-版本：v3（2026-10-30）  
 适用范围：私有记忆的本地情绪读取、记忆写入与召回排序；不扩展全局记忆。
 
-> 本文仍是目标契约：实现应与本文一致；不一致时以本文为准并修实现。实施结果与三处已修正的偏差见 §10。
+本文定义当前数据契约、来源规则与兼容边界。修改实现时，应同时核对本地读取、写入、远程解析、后台整理和展示。
 
 ## 1. 目标与边界
 
 ### 1.1 目标
 
-1. 在不调用模型的前提下，把当前单一 valence 扩展为四项情绪构成、arousal 和 dominance。
+1. 在不调用模型的前提下，读取四项情绪构成、arousal 和 dominance。
 2. 保留现有 valence 读写兼容性，并为旧条目提供确定的降级路径。
 3. 让情绪对召回的影响有界、可关闭、可回归测试。
 4. 让后台整理、远程整理和前台写入明确区分情绪来源。
@@ -21,23 +19,21 @@
 - 不把情绪写入注入文本或记忆正文。
 - 不改变 peak、confidence、accuracyOf、negativityBias 的既有语义。
 - 不引入模型调用或真实模型标注作为运行时依赖。
-- 不在本阶段制作 WebUI 编辑控件；读取展示可以在后续阶段加入。
+- WebUI 提供只读展示，不提供情绪编辑控件。
 
-## 2. 当前实现事实
+## 2. 实现边界
 
-在开始实现前，以代码为准的现状是：
-
-| 位置 | 当前行为 |
+| 位置 | 职责 |
 |---|---|
-| lib/mood.js:29-71 | readMood、moodDecay、moodCongruence 只处理 valence/arousal |
-| lib/state.js:893-900 | 会话 mood 只保存 valence/arousal/at |
-| lib/memory.js:1135-1141 | 条目只写入 moodValence/arousal |
-| lib/tools.js:190-193,309-320 | 工具尚无 emotion/dominance 参数 |
-| lib/prompts.js:85-90 | 远程 JSON 契约尚无 emotion 字段 |
-| lib/remote-summary.js:15-40 | 远程解析只保留现有 mood 字段 |
-| lib/rpc.js:87-90 | RPC 只投影 moodValence/arousal |
+| `lib/mood.js` | 四轴读取、归一化、派生 valence、门控与衰减 |
+| `lib/state.js` | 保存会话 mood 的兼容字段与四轴数据 |
+| `lib/memory.js` | 解析写入来源、保存条目情绪并计算召回偏置 |
+| `lib/tools.js` | 暴露工具可表达的参数，区分省略与显式中性 |
+| `lib/prompts.js`、`lib/remote-summary.js` | 远程协议与解析校验 |
+| `lib/private.js` | 后台整理绑定不继承即时 mood |
+| `lib/rpc.js`、`lib/client.js` | 投影字段与只读展示 |
 
-本文中的路径和行号只用于定位现状；实现时应按符号搜索，不依赖固定行号。
+定位实现时按符号搜索，不依赖固定行号。
 
 ## 3. 规范化数据契约
 
@@ -53,7 +49,7 @@
 
 emotion: null 是规范的中性表示。为了兼容工具调用，显式全零对象也接受，但在校验后规范化为 null；它不能被当作四轴全都有少量情绪。
 
-非法输入必须拒绝并在错误中包含 emotion：缺键、非有限数、负数、数组、字符串和非正和都不能静默修复。实现可对极小浮点误差使用固定容差，但不得把负数 clamp 成合法值。
+非法输入必须拒绝并在错误中包含 emotion：缺键、非有限数、负数、数组、字符串以及除显式全零外的非正和都不能静默修复。实现可对极小浮点误差使用固定容差，但不得把负数 clamp 成合法值。
 
 ### 3.2 强度与掌控感
 
@@ -85,11 +81,11 @@ emotionSource 不属于普通用户可编辑字段：model 表示工具参数显
 
 ### 4.1 readMood 返回值
 
-返回值必须继续包含 valence，并追加目标字段：
+返回值保留 valence，并包含四轴与辅助字段：
 
 { valence, emotion, arousal, dominance }
 
-现有否定预处理必须保留。实现建议按句切分，在每句内取各轴的最大命中权重，再按规则合并；不得继续使用会把多个命中平均到接近中性的旧算法。
+现有否定预处理必须保留。读取按句切分，在每句内取各轴的最大命中权重，再按规则合并；不得继续使用会把多个命中平均到接近中性的旧算法。
 
 - 缓和词按所在分句生效：有点、稍微、一点点、a bit、somewhat。
 - 一点都、一点也不、一点也没不属于缓和词。
@@ -98,7 +94,7 @@ emotionSource 不属于普通用户可编辑字段：model 表示工具参数显
 
 ### 4.2 dominance
 
-初始实现采用可解释的词表加构成先验：
+使用可解释的词表加构成先验：
 
 dominance = clamp(lexicalDominance + 0.4 * (anger - fear), -1, 1)
 
@@ -106,12 +102,12 @@ dominance = clamp(lexicalDominance + 0.4 * (anger - fear), -1, 1)
 
 ### 4.3 派生 valence
 
-必须先确定并测试纯轴结果，再实现公式。v3 采用以下固定系数：
+派生 valence 使用以下固定系数：
 
 raw = 0.8 * joy - 0.8 * anger - 0.8 * sorrow - 0.8 * fear
 moodValence = clamp(raw, -1, 1)
 
-这保证四个纯负轴都为负，纯喜为正；emotion 的构成仍由四轴本身表达，valence 只是旧路径的兼容投影。所有纯轴和代表性复合轴都必须有单元测试，不能同时保留与该结论冲突的经验公式。
+这保证纯怒、纯哀和纯惧为负，纯喜为正；emotion 的构成仍由四轴本身表达，valence 只是旧路径的兼容投影。所有纯轴和代表性复合轴都必须有单元测试，不能同时保留与该结论冲突的经验公式。
 
 ### 4.4 衰减
 
@@ -161,11 +157,11 @@ arousal intensity 代理应使用 max(arousal, maxShare(emotion), legacyValenceP
 
 ### 6.1 工具参数
 
-memu_private_remember 和 memu_private_update 使用 emotion: object|null、arousal: number、dominance: number。
+核心写入接口支持 `emotion: object|null`、`arousal: number` 与 `dominance: number`。宿主工具 schema 中 emotion 为对象；需要明确中性时使用全零对象，由核心规范化为 null，不要求工具 schema 接受 null。
 
-工具描述必须说明：emotion 描述记忆所述事件，不是整理时的心情；省略、null、全零的语义分别是继承、明确中性、规范化为 null。对工程事实（owner=about_project）默认使用 null。
+remember 省略 emotion 时按 §6.3 的来源优先级解析；显式 null 或全零对象表示中性。emotion 描述记忆所述事件，而非整理时的心情，工程事实（`owner=about_project`）保持中性。
 
-更新操作单独定义：省略字段表示保留原值；显式 null 清除 emotion 并将来源设为 unknown；显式对象经过同一套校验和归一化。
+update 省略字段时保留原值；核心接口显式 null 清除 emotion 并将来源设为 unknown，显式对象使用相同校验与归一化。
 
 ### 6.2 远程 JSON
 
@@ -181,27 +177,12 @@ visibility 只允许当前代码支持的 shared 或 secret；不得再使用已
 
 写入来源优先级：模型显式 emotion -> model；允许继承且存在 session mood -> session；从该条 content 读取出可靠情绪 -> content；否则 emotion=null、dominance=0、arousal=0.35、source=unknown。工程事实固定使用中性。
 
-## 7. 分期
+## 7. 集成约束
 
-### P0：本地读取，保持旧 API
-
-只改 lib/mood.js 及其单元测试：四轴词表、校验/归一化、dominance、派生 valence、分句和衰减。返回值追加字段但保留 valence。P0 不是零召回行为变化：inject.js 会把读取结果写入 binding，arousal/valence 变化可能影响后续排序；若产品必须零变化，则 P0 必须由 feature flag 隔离新字段。
-
-### P1：召回
-
-在 lib/memory.js 接入 overlap、domBias、三腿门控和 intensity 代理；保留旧路径。补充 property tests、legacy fixtures 和 NaN 防护。
-
-### P2：写入与协议
-
-更新 state.js、memory.js、tools.js、prompts.js、remote-summary.js、rpc.js。完成 remember/list/update/recall 往返测试，确认缺失字段和旧 index 可读取。
-
-### P3：来源与 fork
-
-更新 private.js、整理提示词和来源审计；验证 fork 不继承即时 mood，验证 emotionSource 不可被普通 update 伪造。
-
-### P4：展示与文档
-
-更新 UI 只读展示、文档和 CHANGELOG。全局、图谱、备份和 active-memory A/B 不属于本功能范围。
+- 本地读取保留 valence 返回值，新增字段不得破坏旧会话 mood 的读取。
+- 召回使用 §5 的唯一分流和有界乘数；修改读取结果可能改变排序，需要对应回归用例。
+- 写入、远程协议、RPC 与只读展示使用相同字段名和归一化规则。
+- 后台 fork 的 mood 来源与父会话隔离，emotionSource 由系统解析而非普通更新参数指定。
 
 ## 8. 验收标准
 
@@ -227,7 +208,7 @@ visibility 只允许当前代码支持的 shared 或 secret；不得再使用已
 - fade < 0.35 有离散边界；实现不得私自改变契约。
 - 远程模型可能输出不符合协议的 JSON；严格校验优先于尽量解析。
 
-默认决策：四轴为 joy/anger/sorrow/fear；保留 valence；dominance 参与 P1 召回；门控阈值 0.35；旧路径至少保留一个版本；WebUI 本轮只读；远程和工具统一使用 dominance。
+默认决策：四轴为 joy/anger/sorrow/fear；保留 valence；dominance 作为有界召回辅助轴；门控阈值 0.35；保留旧条目的兼容读取路径；WebUI 只读；远程和工具统一使用 dominance。
 
 ## 附录 A：初始词表与测试样例
 
@@ -250,32 +231,17 @@ visibility 只允许当前代码支持的 shared 或 secret；不得再使用已
 
 验收样例必须把期望写成可计算范围：分别统计主导轴准确率、null precision/recall、arousal 误差和 dominance 误差；复合情绪允许 top-2 轴集合匹配并记录容差。
 
-## 附录 B：实施前检查清单
+## 附录 B：维护检查清单
 
-- [ ] 实现并测试 normalizeEmotion、derivedValence、overlap 和门控真值表。
-- [ ] 决定 P0 是否启用 feature flag；不要同时声称改 mood.js 且零召回变化。
-- [ ] 明确 remember/update 的 omitted/null/zero 语义。
-- [ ] 统一远程字段名和 visibility 枚举。
-- [ ] 为旧 index、旧 binding、后台 fork 增加兼容测试。
-- [ ] 以 npm test 退出码作为门禁，不引用过时的 878/取消测试数字。
-- [x] 实现完成后再更新本文状态、版本和变更日志。
+- normalizeEmotion、derivedValence、overlap 与门控真值表符合本文。
+- remember 与 update 的省略、null、全零对象语义分别校验。
+- 远程字段名与 visibility 枚举一致。
+- 旧 index、旧 binding 与后台 fork 具备兼容用例。
+- 以测试进程退出码和当次报告判断结果，不复制历史通过数量。
 
-## 10. 实施结果（2026-10-30）
+## 10. 兼容不变量
 
-| 阶段 | 落地位置 | 结果 |
-|---|---|---|
-| P0 | `lib/mood.js` 重写：四轴词表、`normalizeEmotion`、`derivedValence`（统一 0.8 系数）、`maxShare`、`overlap`、`dominanceBias`、`emotionActive`、分句读取、`moodDecay` 的 0.35 边界 | 完成 |
-| P1 | `lib/memory.js` 召回：overlap 路径 + 旧 valence 回落、dominance 乘数、三腿门控、`arousalBias` 的强度代理纳入 `maxShare` | 完成；`moodBias` 实测边界 0.7 / 1.3 |
-| P2 | `state.js` / `tools.js` / `prompts.js` / `remote-summary.js` / `rpc.js` / `client.js` | 完成；remember → list → update → recall 往返通过 |
-| P3 | `private.js` fork 显式 `mood: null`；四份整理提示词按回合还原情绪 | 完成 |
-| P4 | 文档与只读展示 | 完成；卡片/抽屉显示 arousal、dominance、emotionSource，编辑控件按 §1.2 不做 |
-
-实现期间发现并修正的三处偏差，记在这里避免重犯：
-
-1. **`derivedValence` 早期草稿把 anger 记成正贡献**，与"四个纯负轴都为负"冲突。统一为 `0.8 * (joy - anger - sorrow - fear)`。
-2. **`emotion: null` 曾在工具层被 `?? null` 与"省略"合并**，导致"明确中性"被会话心情覆盖。现在三态分开：`undefined` = 继承，`null` = 明确中性，全零对象 = 规范化为 null。
-3. **`dominanceBias(null, x)` 曾因 `Number(null) === 0` 返回 1.05**。现在缺失或非法一律返回 1。
-
-验收：`tests/emotion-contract.test.mjs`（17 条，由独立验收者按 §8 编写，不迁就实现）+ 展示侧 `tests/client-render.test.mjs`（卡片/抽屉的 arousal/dominance/emotionSource 行）；全量门禁的实测数字只看 `AGENTS.md` §3 的带日期快照，本文件不复制份数（复制的那份一定会在下个版本过时）。
-
-端到端链路验证覆盖 8 条：读取、写入四态来源、持久化、更新三态、召回、旧条目降级、展示与协议、远程清洗；36 项断言全通过。
+- derivedValence 使用 `0.8 * (joy - anger - sorrow - fear)`。
+- 明确中性不能被省略语义或会话情绪覆盖。
+- dominance 缺失或非法时，dominanceBias 返回 1。
+- 卡片与抽屉只读展示 arousal、dominance、emotionSource。

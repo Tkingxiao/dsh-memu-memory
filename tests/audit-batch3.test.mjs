@@ -42,9 +42,9 @@ function seed(libraryId, entries) {
   return index.entries
 }
 
-// ---------------------------------------------------------------- A-3
+// ----------------------------------------------------------------
 
-test('A-3: injection bookkeeping does not invalidate recall caches', async () => {
+test('injection bookkeeping does not invalidate recall caches', async () => {
   const { exec, libraryId } = world('audit-a3')
   await memory.privateRemember({ exec, title: '缓存键', content: '注入记账不应改变召回缓存键。' })
   const first = await memory.privateRecall({ exec, query: '缓存键', topK: 3, relevanceThreshold: 0 })
@@ -62,9 +62,9 @@ test('A-3: injection bookkeeping does not invalidate recall caches', async () =>
   assert.ok(state.memoryRevision() > before, 'a real content write still bumps the revision')
 })
 
-// ---------------------------------------------------------------- A-4
+// ----------------------------------------------------------------
 
-test('A-4: a date-only match never outranks a document that matched the query text', async () => {
+test('a date-only match never outranks a document that matched the query text', async () => {
   const { exec, libraryId } = world('audit-a4')
   seed(libraryId, {
     'mem-work': {
@@ -86,9 +86,9 @@ test('A-4: a date-only match never outranks a document that matched the query te
     'a date-only match is a tie-breaker, not a leader')
 })
 
-// ---------------------------------------------------------------- A-2
+// ----------------------------------------------------------------
 
-test('A-2: an empty query returns a page, not the whole library', async () => {
+test('an empty query returns a page, not the whole library', async () => {
   const { exec, libraryId } = world('audit-a2')
   const entries = {}
   for (let i = 1; i <= 260; i += 1) entries[`mem-bulk${i}`] = { title: `条目 ${i}`, content: `第 ${i} 条记录。` }
@@ -99,9 +99,9 @@ test('A-2: an empty query returns a page, not the whole library', async () => {
     `an empty query must be capped at the candidate cap, got ${result.files.length}`)
 })
 
-// ---------------------------------------------------------------- A-5
+// ----------------------------------------------------------------
 
-test('A-5: global recall reports a retrieval share in (0,1], not a raw BM25 score', async () => {
+test('global recall reports a retrieval share in (0,1], not a raw BM25 score', async () => {
   const { binding, libraryId } = world('audit-a5', { preset: 'rp' })
   const index = state.loadGlobalIndex()
   const now = new Date().toISOString()
@@ -123,9 +123,9 @@ test('A-5: global recall reports a retrieval share in (0,1], not a raw BM25 scor
   assert.ok(out.files[0].retrieval >= out.files[1].retrieval, 'normalised shares keep the ranking')
 })
 
-// ---------------------------------------------------------------- A-6
+// ----------------------------------------------------------------
 
-test('A-6: a negation in an unrelated clause is not a contradiction', () => {
+test('a negation in an unrelated clause is not a contradiction', () => {
   const entries = {
     'mem-tea': { title: '喝茶', content: '他喜欢喝茶', status: 'active' },
   }
@@ -133,7 +133,7 @@ test('A-6: a negation in an unrelated clause is not a contradiction', () => {
   assert.equal(clash, null, 'a trailing 别忘了 must not turn a restatement into a conflict')
 })
 
-test('A-6: a short claim contained in a long rewrite still detects the contradiction', () => {
+test('a short claim contained in a long rewrite still detects the contradiction', () => {
   // 长度差 0.9 → dice 恒为 0，只有逐字包含探针能把这对待检对送到 negation 判断。
   // 标题必须不同：同标题会先命中 same_title 分支，测不到这里。
   const shortBody = '周五提交这份报告'

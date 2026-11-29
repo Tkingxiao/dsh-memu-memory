@@ -1,6 +1,6 @@
 # 绑定生命周期 — dsh-memu-memory
 
-> 本文对应 W9 只读诊断。实现：`lib/binding-diagnostics.js`；CLI：`scripts/diagnose-bindings.mjs`；测试：`tests/binding-diagnostics.test.mjs`。诊断只读取磁盘上的持久层，不创建、不修复、不删除、不 GC、不写回。
+> 本文说明只读绑定诊断。实现：`lib/binding-diagnostics.js`；CLI：`scripts/diagnose-bindings.mjs`；测试：`tests/binding-diagnostics.test.mjs`。诊断只读取磁盘上的持久层，不创建、不修复、不删除、不 GC、不写回。
 
 ## 12. 绑定生命周期
 
@@ -69,7 +69,7 @@
 
 ### 12.5 自动 GC 必须另行确认
 
-W9 的交付范围是只读诊断，**不包含自动 GC**。将来若要做自动回收，必须作为独立工作包另行获得用户确认，并至少满足：
+诊断仅提供只读报告，不包含自动 GC。若增加自动回收，必须另行获得用户确认，并至少满足：
 
 1. 宿主权威确认目标会话确实已删除，而不是仅凭标题、超时或本地快照推断；
 2. 有可恢复的备份，且备份本身不被同一次清理覆盖；
@@ -94,6 +94,6 @@ node scripts/diagnose-bindings.mjs --state <state.json> [--json] [--redact] [--n
 | 2 | 用法错误（未知参数、非法 `--now`） |
 | 3 | 没有报告：state.json 缺失、损坏或不可读；没有创建目录、没有修复文件 |
 
-CLI 只写 stdout/stderr。它不创建父目录，不创建缺失的 `state.json`，不隔离损坏文件，不更新时间戳；文本报告会打印 `readOnlyProof`。测试覆盖 0/1/2/3 四种退出码、缺失路径不建目录、已有文件字节与 mtime 不变。
+CLI 只写 stdout/stderr。它不创建父目录，不创建缺失的 `state.json`，不隔离损坏文件，不更新时间戳；文本报告会打印 `readOnlyProof`；只读约束包括不创建缺失路径、不改变已有文件字节与 mtime。
 
 `readBindingSnapshot()` 直接 `fs.readFileSync`，不调用会修复文件的 `loadState()`；`diagnoseBindings()` 在分析后再哈希一次并比较 mtime，形成 `readOnlyProof`。缺失或损坏时 `analysis` 为 `null`，报告只说明状态并保持现场。

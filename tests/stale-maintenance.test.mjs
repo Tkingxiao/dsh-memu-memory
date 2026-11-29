@@ -128,4 +128,79 @@ test('the consolidation catalog lists overdue promises so the worker can close t
   assert.ok(text.includes('已逾期 5 天'))
   assert.ok(text.includes('对 主人：陪复习'))
   assert.ok(text.includes('done'), 'the instruction names the closing statuses')
+
+  // The library-wide scan is context-free, so the catalog must pass the binding's
+  // session or context-scoped promises silently drop out of the brief.
+  state.setSessionBinding('stale-catalog', { memoryContext: { characterId: 'stale-catalog' }, scopeKey: 'stale-catalog' })
+  putEntry(binding, 'catalog-scoped', {
+    title: '频道里的约定',
+    context: { characterId: 'stale-catalog' },
+    commitment: { action: '频道约定', due_at: dayKey(-3), status: 'open' },
+  })
+  const scoped = privateMod.memoryCatalogEvent({ ...state.getSessionBinding('stale-catalog'), sessionId: 'stale-catalog' })
+  const scopedText = String(scoped.data?.content?.[0]?.text || '')
+  assert.ok(scopedText.includes('[catalog-scoped]'), 'context-scoped overdue entries stay in the catalog')
+})
+
+test('expired-draft retention never archives another layer or a held business state', () => {
+  const binding = bindingFor('stale-layers', 'proj-layers')
+  const now = Date.parse('2026-11-06T12:00:00Z')
+  for (const [id, patch] of Object.entries({
+    'expired-long': { layer: 'long_term', status: 'expired' },
+    'expired-pin': { layer: 'must_remember', status: 'expired' },
+    'held-short': { layer: 'short_term', status: 'pending_review' },
+    'replaced-short': { layer: 'short_term', status: 'superseded' },
+    'retained-short': { layer: 'short_term', status: 'expired' },
+  })) putEntry(binding, id, { ...patch, expiredAt: '2026-09-01T00:00:00Z', expiresAt: '2026-09-01T00:00:00Z' })
+  const rows = memory.archiveExpiredDrafts({ now }).archived.filter(row => row.libraryId === binding.libraryId)
+  assert.deepEqual(rows.map(row => row.id), ['retained-short'])
+  assert.equal(entryOf(binding, 'retained-short').archivedAt, new Date(now).toISOString())
+  assert.equal(entryOf(binding, 'expired-long').status, 'expired')
+  assert.equal(entryOf(binding, 'expired-pin').status, 'expired')
+  assert.equal(entryOf(binding, 'held-short').status, 'pending_review')
+  assert.equal(entryOf(binding, 'replaced-short').status, 'superseded')
+})
+
+test('maintenance sees expired windows and drafts while recall and protected boundaries remain closed', () => {
+  const now = Date.parse('2026-11-06T12:00:00Z')
+  const entry = { layer: 'short_term', status: 'active', valid_from: '2026-10-01', valid_to: '2026-11-01', expiresAt: '2026-11-02T00:00:00Z' }
+  assert.equal(memory.isMemoryEligible(entry, { now }), false)
+  assert.equal(memory.isMaintenanceEligible(entry, { now }), true)
+  assert.equal(memory.isMaintenanceEligible({ ...entry, status: 'expired' }, { now }), true)
+  assert.equal(memory.isMaintenanceEligible({ ...entry, status: 'fragment' }, { now }), true)
+  for (const patch of [
+    ...['pending_review', 'superseded', 'archived', 'suppressed'].map(status => ({ status })),
+    { status: 'expired', layer: 'long_term' }, { visibility: 'secret' },
+    { disclosure: 'never_say' }, { disclosure: 'only_if_asked' }, { valid_from: '2026-11-07' },
+  ]) assert.equal(memory.isMaintenanceEligible({ ...entry, ...patch }, { now }), false, JSON.stringify(patch))
+  const scoped = { ...entry, context: { characterId: 'someone-else' } }
+  assert.equal(memory.visibleToSession(scoped, null), false, 'context is a separate mandatory caller gate')
+})
+
+test('candidate selectors can exclude reviewed rows before limit and return the complete pool', () => {
+  const binding = bindingFor('stale-fair', 'proj-fair')
+  const now = Date.parse('2026-11-06T12:00:00Z')
+  for (let i = 0; i < 25; i += 1) putEntry(binding, 'candidate-' + String(i).padStart(2, '0'), {
+    commitment: { action: '复查第' + i + '件事', due_at: '2026-10-01', status: 'open' },
+  })
+  putEntry(binding, 'window-ended', { valid_to: '2026-10-01', commitment: { action: '过时窗口', due_at: '2026-10-01', status: 'open' } })
+  putEntry(binding, 'scoped', { context: { characterId: 'elsewhere' }, commitment: { action: '别处的事', due_at: '2026-10-01', status: 'open' } })
+  putEntry(binding, 'private-boundary', { disclosure: 'only_if_asked', commitment: { action: '等待明确询问', due_at: '2026-10-01', status: 'open' } })
+  const opts = { libraryId: binding.libraryId, now, minOverdueDays: 0 }
+  const defaultRows = memory.overdueOpenCommitments(opts)
+  assert.equal(defaultRows.length, 20)
+  assert.equal(memory.overdueOpenCommitments({ ...opts, allCandidates: true }).length, 25)
+  assert.equal(memory.overdueOpenCommitments({ ...opts, limit: Infinity }).length, 25)
+  const reviewed = defaultRows.map(row => row.id)
+  const rest = memory.overdueOpenCommitments({ ...opts, excludeIds: reviewed, limit: 1 })
+  assert.equal(rest.length, 1)
+  assert.equal(reviewed.includes(rest[0].id), false)
+  const maintenance = memory.overdueOpenCommitments({ ...opts, maintenance: true, allCandidates: true })
+  assert.equal(maintenance.length, 26)
+  assert.equal(maintenance.some(row => row.id === 'window-ended'), true)
+  assert.equal(maintenance.some(row => row.id === 'scoped'), false)
+  assert.equal(maintenance.some(row => row.id === 'private-boundary'), false)
+  const due = memory.dueCommitments({ ...opts, allCandidates: true })
+  assert.equal(due.length, 25)
+  assert.equal(memory.dueCommitments({ ...opts, excludeIds: due.slice(0, 24).map(row => row.id), limit: 1 })[0].id, due[24].id)
 })

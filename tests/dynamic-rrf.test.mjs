@@ -124,7 +124,7 @@ test('recency 查询下同分文档共享三路名次，recency 第四路成为�
   const proposal = { track: 'memory', domain: 'general', title: '缓存过期', content: '昨天 缓存过期提醒每日检查' }
   const found = rankPairCandidates({ corpus, proposal, limit: 20 })
   assert.equal(found.length, 2)
-  // A-12：文本全同 → bm25/dice/entity 三路并列，竞赛排名下都取 rank 1（旧实现
+  // 文本全同 → bm25/dice/entity 三路并列，竞赛排名下都取 rank 1（旧实现
   // 用 idAsc 把它们拆成 rank 1/2，凭空制造分差）。recency 是唯一区分通道：
   // b-new updatedAt 更新 → rank 1，a-old rank 2。
   const w = computeRRFWeights(proposal, corpus)
@@ -144,7 +144,7 @@ test('非近期查询下同一 corpus 不受 recency 影响：同分同 rrf，�
   const corpus = recentCorpus()
   const proposal = { track: 'memory', domain: 'general', title: '缓存过期', content: '缓存过期提醒每日检查' }
   const found = rankPairCandidates({ corpus, proposal, limit: 20 })
-  // 文本全同 → 三路并列 rank 1，A-12 后两条 rrf 相等（旧实现是 1/61 与 1/62）。
+  // 文本全同 → 三路并列 rank 1，两条 rrf 相等（旧实现是 1/61 与 1/62）。
   const tied = (RRF_W_BM25 + RRF_W_DICE + RRF_W_ENTITY) / (RRF_K + 1)
   assert.equal(found[0].rrf, tied)
   assert.equal(found[1].rrf, tied)

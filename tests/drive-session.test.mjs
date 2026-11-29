@@ -4,7 +4,7 @@ import http from 'node:http'
 
 // drive-session 之前一条测试都没有，于是它的 RPC envelope 一直是错的：网关按**参数名**包参数，
 // 单参数 remote 必须是 `{ args: { request: … } }`，直接铺请求字段会在到达宿主前被拒
-// （gateway/arguments-invalid: missing "request"）。第一次真机对接才暴露。这里钉住形状。
+// （gateway/arguments-invalid: missing "request"）。测试固定该信封形状。
 const mod = await import('../scripts/drive-session.mjs')
 
 test('the prompt envelope names the remote parameter, as the gateway carrier requires', () => {

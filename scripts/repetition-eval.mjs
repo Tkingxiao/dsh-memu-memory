@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Synthetic assistant-repetition evaluation harness (W8 first step).
+ * Synthetic assistant-repetition evaluation harness.
  *
  * Reads handwritten synthetic dialogue fixtures and computes rule-checkable
  * baseline metrics. It never calls a model, uses the network, or reads a real

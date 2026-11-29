@@ -95,7 +95,7 @@ test('bm25: a corpus-wide high-frequency character is dropped from the query ins
   const corpus = buildCorpus(entries)
   assert.ok(corpus.df.get('的') >= 40, 'the fixture must make 的 a corpus-wide term')
   const doc = corpus.docs.get('freq-1')
-  // A-2：df > dfCap 的 term 整条不参与打分。旧实现给出一个很小的正数，于是
+  // df > dfCap 的 term 整条不参与打分。旧实现给出一个很小的正数，于是
   // 查「的」能把全库都拉进候选池；现在它不产生任何分数。
   assert.equal(bm25(tokenize('的'), doc, corpus), 0)
   // 真正的稀有 term 不受影响——闸门只剔高频词，不改正常词的分值口径。
@@ -269,7 +269,7 @@ test('rankPairCandidates: deterministic — same input, same output', () => {
 
 // —— §4.3 边界带（P0-1 回归修复的守卫）：代理切分 → pairScore 真尺终选 ——
 //
-// 手算秩结构（A-12 之后并列共享名次，fixture 不再靠 id tiebreak 制造分差）：
+// 手算秩结构（并列共享名次，fixture 不再靠 id tiebreak 制造分差）：
 //   cand-a: 与 proposal 文本全同、appliesTo 不相交 → bm1, di1, en2
 //           rrf = 0.5/61 + 0.3/61 + 0.2/62（切点）
 //   cand-b: 文本只多一个词、appliesTo 相同 → bm2, di2, en1
@@ -296,7 +296,7 @@ test('rankPairCandidates: the slice boundary band admits a better-pairScore cand
   assert.ok(found[0].score > loserScore, `band winner ${found[0].score} must beat the displaced candidate ${loserScore}`)
 })
 
-// —— A-12：同分文档共享名次，RRF 贡献相等 ——
+// —— 同分文档共享名次，RRF 贡献相等 ——
 test('rankPairCandidates: two tied documents contribute the same RRF (competition ranking)', () => {
   const text = 'Redis 缓存统一设置 30 秒过期，命中直接返回。'
   const proposal = { title: '缓存过期', content: text, appliesTo: [], track: 'memory', domain: 'general' }

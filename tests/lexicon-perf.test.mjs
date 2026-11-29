@@ -125,7 +125,7 @@ test('matchLexiconHits at N=5000: 50-round CPU batch under the regression bound'
   // 预热：首访触发建索引（一次全量 parse + 派生），其后是 stat 比对 + 缓存命中。
   for (let i = 0; i < 5; i++) lexicon.matchLexiconHits(perfLibrary.id, PERF_MESSAGE, {})
   // 断言用「50 轮 CPU 总量」而非墙钟或单次 CPU：npm test 并行跑十几个文件时机器
-  // 满载，墙钟被调度抖动顶爆（实测 2.15ms 单跑 → 满载 >20ms）；而 Windows 的
+  // 满载，墙钟受到调度抖动影响；而 Windows 的
   // CPU 计时器有 ~16ms 粒度，单次采样会量化成 0/16ms 跳变。批总量把量化误差
   // 摊薄且与并行负载无关（CPU 时间 = 真实计算量）。索引化实现 50 轮 CPU 约几毫秒；
   // 若有人改回全量 parse/全表重建，单轮就要 100ms+，批总量轻松越界。墙钟只打印。

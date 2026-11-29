@@ -1,18 +1,17 @@
 # 宿主事实与 API 速查 — dsh-memu-memory
 
-2026-10-27 实测，DSH 0.2.1-rc.3。2026-11-05 在 DSH 0.2.2-rc.1 上复核了核心面；版本适配流程见 `docs/host-adaptation.md`。
+本文汇总插件使用的宿主接口与能力探测方式。逐构建的核对等级见 `docs/host-versions.md`，适配流程见 `docs/host-adaptation.md`。
 
 > §6.3「取 sessionId 的三种形状」是排错高频项，放在 `docs/troubleshooting.md` 附录 D。
 
-## 6. 宿主事实与 API 速查（2026-10-27 基线；2026-11-05 在 0.2.2-rc.1 复核）
+## 6. 宿主事实与 API 速查
 
 
 ### 6.1 DSH 没有 embedding 能力
 
-`ctx.llm`（`LlmRuntime`）只有 `stream` / providers / model discovery，**没有 `embed`**；`@deepseek-ai` 全 store 里 `embeddings` / `/v1/embeddings` / `createEmbedding` 命中数为 0；DeepSeek provider 只有 chat 模型；`dsh-api-gateway` 是 Typert RPC 复用（就是不许碰的 `/api`），不是 OpenAI 兼容 REST。所以「本地 embedding」**不可能由 DSH 承担**：MemU 自身也只有 doubao/jina/openai/openrouter/voyage 五个远端后端，无 torch/onnx/sentence-transformers/ollama。
+`ctx.llm`（`LlmRuntime`）提供 stream、provider 和模型发现，不提供 embed 接口。宿主的 API gateway 是 RPC 通道，不是 OpenAI 兼容 embedding REST 服务；插件不能将共享 `/api` 用作向量服务。
 
-本地化的唯一真实形态是「指向本机 OpenAI 兼容 embedding 服务」（自起 ollama / text-embeddings-inference），MemU 回落 `/embeddings`，`api_key` 可为空；插件只能预填 baseURL + 空 key，**不能声称离线可用**。宿主凭据 `ctx.credentials.resolve("DEEPSEEK_API_KEY")` 存在但对 embedding 无用；远程模式继续用插件自己的 `~/.memu/config.env`，**不读宿主 keychain**。
-
+本地向量能力由插件配置的受管运行时或独立 OpenAI 兼容 embedding 服务提供，不依赖宿主模型路由。外部服务可以使用单独的 baseURL 与凭据；远程 MemU 配置使用 `~/.memu/config.env`，不读取宿主 keychain。安装与配置见 `docs/env-and-commands.md`。
 
 ### 6.2 工作区注册表在宿主侧可读
 
@@ -93,34 +92,29 @@ ctx.inject([sidebarRightTabs], ...) + ctx.slots.register({ name: sidebar.right.p
 
 ---
 
-### 6.8 预设工具面与 guide 的真机证据边界（2026-10-29）
+### 6.8 预设工具面与 guide 的验证边界
 
-本节只记录**本轮可复核的真机事实**。证据来自本机 DSH Desktop `0.2.1-rc.3`（`resources/app.asar/package.json`）、插件 `1.1.2` 的 v4 会话日志；日志是多个 zstd frame 拼接，必须解完所有 frame 再计数。计数口径是**唯一 plugin 消息 id / `request/header.data.header.tools` 的实际工具名**，不是字符串出现次数，也不读取聊天正文。
+工具注册、模型可见工具表和 guide 投放是三个独立事实，验证时需要分别观察。
 
-#### 已证实：标准会话
+#### 标准会话
 
-- 标准会话 `session-<redacted-standard-a>`（`agentPreset: "standard"`，21 个非 session 事件）：模型请求头 `request/header` 的工具表为 **82 个工具**，首尾两次一致；其中 `memu_*` 共 **10 个**（1.1.2 历史快照；1.2.2 当前为 13 个，新增 `memu_lexicon_search`、`memu_lexicon_propose` 与 `memu_private_link_suggest`）：`memu_private_list`、`memu_private_recall`、`memu_private_remember`、`memu_private_update`、`memu_private_archive`、`memu_private_link`、`memu_private_unpin`、`memu_global_list`、`memu_global_recall`、`memu_status`。同一会话中 `===== memory anchor =====` 出现 1 次，锚点内是真实私有 id。
-- 标准会话 `session-<redacted-standard-b>`（`agentPreset: "standard"`，本轮扫描时 1737 个非 session 事件）：`<memory-guide>` 只对应 **1 个** plugin 消息 id（`<redacted-plugin-message-id>`），锚点 1 次。该 id 在多个快照/工具记录里重复出现是日志回放，不是重复投放。
-- 因此“标准会话的工具表里有 `memu_*`”“标准会话 anchor/guide 只投放一次”是**已证实**。注意这是 2026-10-29 的历史快照：当前版本标准和预设都走 `<memory-guide rules="…">` 插件消息，system prompt 不再有本插件段。
+检查 `request/header.data.header.tools` 中实际发送给模型的工具名，不使用插件注册表代替该字段。guide 与动态记忆均为独立 plugin 消息，不属于 system prompt 段。应以唯一消息 id 统计投放，同一消息在快照中的重复出现不算重复注入。
 
-#### 仅机制 + mock：独立人格预设 `yuike`
+#### 独立预设
 
-- 预设来源：`~/.dsh/.agent-presets/yuike/agent.cordis.yml`，15,645 bytes，mtime `2026-10-20T16:33:05Z`，sha256 `a5a978ab5cf62d24b3061bef5560ba7abfb84a635b73d8500fd893fe0fa1422e`；32 个 `name:` 条目中 **0 处 `memu`**，即该 bundle **没有列入 `dsh-memu-memory`**。
-- 本机 95 个持久会话里 **没有 `agentPreset: "yuike"` 的会话**；报告中的“yuike 会话只有 1 行空壳”也无法作为真实对话证据。另有 3 个 `agentPreset: "yuike-ptc"` 会话（来自另一份 `dsh-yuike-ptc` bundle），13 次带工具表的请求头均无 `memu_*`，且日志中 `<memory-guide>`、`<memory-anchor>`、`<memory-context` 均为 0；这只能说明那个**不同 preset** 的历史状态，不能替代 `yuike` 的真机验证。
-- 结论：`yuike` 的 guide 投放、anchor 送达、最终工具面**均只有 `tests/inject-guide.test.mjs` / `tests/preset-scope.test.mjs` 的 fake agents/fiber 机制证据**，真实会话未验证；不得写成“yuike 已验证有/没有 `memu_*` 工具”。
+最终工具名单由预设 bundle、宿主 scope 与工具限制共同决定；不能根据预设名称推断是否含有 `memu_*`。普通会话的注入监听与后台 fork/worker 的预设挂载、工具限制需要分别验证。验证使用隔离示例预设，不依赖特定用户的预设名称或历史会话。
 
-#### 未验证：显式列入本插件的预设
+#### 适配层与未覆盖范围
 
-- 本机 `~/.dsh/.agent-presets/` 只有 `yuike` 这一份 agent preset；没有任何预设 bundle 显式列入 `dsh-memu-memory`。因此“预设显式列出本插件时工具可用”只有 mock 证据，本机没有可核对的真实会话。
-- `lib/preset-scope.js` 的 `agents.list()` 真机形状本轮未直接采样；代码兼容 `{ agent, owner, ctx }` record、裸 agent、以及 `agents.get(sessionId)?.ctx` 回退，三种形状由 `tests/preset-scope.test.mjs` 的 fake agents 覆盖。真实宿主若只返回裸 agent 且无 `agents.get()` 上下文，仍会走“无 ctx”日志分支，不能当作已适配成功。
+`lib/preset-scope.js` 兼容 `{ agent, owner, ctx }` record、裸 agent 以及 `agents.get(sessionId)?.ctx` 回退。若宿主只返回裸 agent 且无法取得 context，应保留可观察的降级信号；fake agent 的结构用例不能替代宿主运行验证。
 
 #### 不可推断
 
-- **不能从“预设类型”推断工具面。** 最终工具名单由该预设自己的 `cordis.yml` 清单和宿主 scope 决定；本插件只能补注入监听，不能挂载工具，也不修改别人的预设文件。
-- **工具已注册 ≠ 已向当前模型暴露。** 上文的工具名单取自 `request/header.data.header.tools`；没有该字段或只有标题请求的会话，不能拿插件侧注册表冒充模型可见工具。
-- **guide 有 `<memory-guide>` ≠ 有 `memu_*`。** 正文自带“若本会话的工具列表里没有 `memu_*` 工具，请忽略本段”，它只声明规则可用性，不证明工具存在。
+- 工具已注册不代表已向当前模型暴露；缺少 `request/header` 工具表时保留未知状态。
+- guide 消息存在不代表 `memu_*` 工具存在；规则消息的适用条件与工具面分别检查。
+- 后台整理应检查 `restrictWorkerTools` 后的最终工具表，不能只看预设自带工具或 attach 结果。
 
-复核方法：用 `zlib.zstdDecompressSync` 逐 frame 解压 `~/.dsh/sessions/<bucket>/<id>/session.v4.jsonl.zstd`；只统计 `request/header` 的工具名、`session.v4` 消息 id 和 `<memory-guide`/`===== memory anchor =====` 标签。不要打印会话正文，不要把同一消息在快照中的重复出现计成多次投放。
+复核方法：对 `<home>/sessions/<bucket>/<sessionId>/session.v4.jsonl.zstd` 逐 frame 解压，只提取请求工具名、消息 id 和 guide/anchor 标记；不打印会话正文，不将快照中的重复记录计作多次投放。
 
 ### 6.9 宿主版本适配记录
 
@@ -130,7 +124,7 @@ ctx.inject([sidebarRightTabs], ...) + ctx.slots.register({ name: sidebar.right.p
 |---|---|---|
 | `0.2.1-rc.3` | 2026-10-27 | 本文档的基线事实；但 §6.6 当时的 schedule 形状实际属于 `0.2.2`，1.2.6 已更正 |
 | `0.2.2-alpha.3` | 2026-11-03 | vendor（cordis 4.1 / timer 1.2 / include 1.1）与新 schedule API 在这一版定型 |
-| `0.2.2-rc.1` | 2026-11-05 | 真机通过：13 个 `memu_*` 工具、guide 注入 1 次、设置页/侧栏/RPC/新会话弹窗、0 console error；alpha.3→rc.1 在 memu 用到的宿主 `src` 上零改动 |
+| `0.2.2-rc.1` | 2026-11-05 | 已核对模型工具表、首轮 guide、设置页、侧栏、RPC 与新会话弹窗；alpha.3→rc.1 在插件使用的宿主 `src` 上未发现差异 |
 
 当前客户端启动图事实（0.2.2-rc.1 页面实测）：`{"id":"dsh-memu-memory","inject":["@deepseek-ai/dsh-client-store","@deepseek-ai/dsh-client-locale","@deepseek-ai/dsh-client-connection","@deepseek-ai/dsh-client-ui-settings","@deepseek-ai/dsh-client-ui-sidebar-right"],"immediately":true}`；`inject` 里没有启动图行的包会被忽略，不是错误。
 

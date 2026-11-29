@@ -125,7 +125,7 @@ test('recall keeps same-template different-number facts in separate seats', asyn
   assert.deepEqual(recalled.dedup?.collapsed || [], [], 'the pair must not be folded')
 })
 
-test('A-10: similarity thresholds have a single source; compat exports keep their values', () => {
+test('similarity thresholds have a single source; compat exports keep their values', () => {
   assert.deepEqual(similarity.SIMILARITY_THRESHOLDS, {
     duplicateDice: 0.82,
     rejectDice: 0.90,

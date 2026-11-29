@@ -31,7 +31,7 @@ test('an unasked binding follows detectDomain for its domain, and an explicit ch
   const cwd = path.join(home, 'project-domain-default')
   const binding = state.ensureSession('state-domain-default', { cwd, agentPreset: 'coding' })
   assert.equal(binding.domain, 'coding', 'the detected domain stays as metadata')
-  // issue #2: the old hard `rp` fallback silently put every unasked conversation
+  // The old hard `rp` fallback silently put every unasked conversation
   // on the RP track; the fallback now follows the same detectDomain rule as the
   // `domain` metadata, and `domainSource` marks that nobody chose it yet.
   assert.equal(binding.domainOverride, 'coding', 'the unasked fallback follows detectDomain, not a hard rp')

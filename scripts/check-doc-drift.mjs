@@ -181,7 +181,7 @@ export function checkRpcMethodCount(root) {
       'marker: (none)',
       'expected: ' + expected + ' methods (dispatch in ' + RPC_FILE + ')',
       'scanned: ' + (docs.length > 0 ? docs.join(', ') : '(no docs)'),
-      'add the marker with the measured value; doc content is owned by the W2 docs work',
+      'add the marker with the measured RPC method count',
     ])
   }
   const values = [...new Set(markers.map((entry) => entry.value))]

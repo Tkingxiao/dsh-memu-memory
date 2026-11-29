@@ -4,10 +4,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-// §3.24 —— 宿主会把失败的整轮回滚（真机实测：连用户消息都不留在转录里），而插件在"消息交回
-// 决策"之后就记了账。不撤销的话，guide / 锚点 / 当日纪念日 / 复提时钟这类一次性内容就永远
-// 不再投，整段对话只是"记忆像没接上"，一句错都不报。判据是本轮那几条注入消息到底进过转录没有：
-// 进过（请求已经发出去）就保住记账，没进过才撤回。这里把撤与不撤两面都钉住。
+// 宿主可能回滚失败的整轮及用户消息；插件在消息交回决策后已记账。
+// guide / 锚点 / 当日纪念日 / 复提时钟等一次性内容是否保留记账，
+// 取决于相应注入消息是否进入转录：已进入转录则保留，未进入转录才撤销。
+// 测试覆盖这两种情况。
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-rollback-'))
 process.env.DSH_HOME = home
 process.env.DSH_MEMU_HOME = home

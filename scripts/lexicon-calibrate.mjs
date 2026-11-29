@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/lexicon-calibrate.mjs — Dice 阈值标定脚手架（docs/lexicon-design.md §10 P2）
+// scripts/lexicon-calibrate.mjs — Dice 阈值标定工具
 //
 // 内置一组人工标注样本（正例对 ≥15：同词变体/别名命中/例句命中；负例对 ≥15：无关词/
 // 同主题不同词/形近词），对每对跑 matchLexiconHits 的完整流水线（独立临时库，互不干扰），

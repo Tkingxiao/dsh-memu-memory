@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// P2-5 vector generation GC. Dry-run by default. --apply deletes only
+// Vector generation GC. Dry-run by default. --apply deletes only
 // generation files that are not referenced by the active/pending manifest,
 // older than --keep generations, and older than the retention window.
 import { pruneVectorArtifacts } from '../lib/vector-profile.js'

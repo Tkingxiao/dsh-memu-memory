@@ -484,3 +484,46 @@ test('root 必须是显式目录；模型根目录之外的路径被拒绝', asy
   assert.ok(manager.catalogIds.includes('bge-small-zh-v1.5-int8'))
   assert.equal(manager.getStatus('bge-small-zh-v1.5-int8').state, 'absent')
 })
+
+// 深校验需要读取模型文件并计算 sha256，因此按文件指纹缓存结论。
+// 196ms），而设置页每打开一次都会问一次。现在按文件指纹缓存结论——这条用例钉住
+// 「缓存不能把磁盘上的改动藏起来」：同尺寸改写也必须重新判定。
+test('深校验结论按文件指纹缓存，但磁盘被改过就必须重新判定', async () => {
+  const { entry, payloads } = fixtureManifest()
+  const { fetchImpl } = makeFetch(entry, payloads)
+  const { root, manager } = managerFor(entry, fetchImpl)
+  await manager.download(entry.id, { confirmed: true })
+  assert.equal(manager.getStatus(entry.id, { deep: true }).verified, true, 'first deep check passes')
+
+  // 同尺寸改写：readInstall 的 size 检查照样通过，只有 sha256 能看出差别。
+  const target = path.join(root, entry.id, 'onnx', 'tiny.onnx')
+  const original = fs.readFileSync(target)
+  const flipped = Buffer.from(original)
+  flipped[Math.floor(flipped.length / 2)] ^= 0xff
+  fs.writeFileSync(target, flipped)
+  assert.equal(fs.statSync(target).size, original.length, 'same-size tamper on purpose')
+  assert.equal(manager.getStatus(entry.id, { deep: true }).verified, false, 'the cached verdict must not hide a changed file')
+
+  fs.writeFileSync(target, original)
+  assert.equal(manager.getStatus(entry.id, { deep: true }).verified, true, 'restoring the bytes restores the verdict')
+})
+
+test('a transient deep-verification read failure retries without changing model files', async () => {
+  const { entry, payloads } = fixtureManifest()
+  const { fetchImpl } = makeFetch(entry, payloads)
+  const { root, manager } = managerFor(entry, fetchImpl)
+  await manager.download(entry.id, { confirmed: true })
+  const probe = createEmbeddingDownloadManager({ root, catalog: [entry], fetchImpl })
+  const target = path.join(root, entry.id, 'onnx', 'tiny.onnx')
+  const before = fs.statSync(target)
+  const originalRead = fs.readFileSync
+  fs.readFileSync = function (file, ...args) {
+    if (file === target) throw Object.assign(new Error('temporary file contention'), { code: 'EBUSY' })
+    return originalRead.call(this, file, ...args)
+  }
+  try {
+    assert.equal(probe.getStatus(entry.id, { deep: true }).verified, false)
+  } finally { fs.readFileSync = originalRead }
+  assert.equal(probe.getStatus(entry.id, { deep: true }).verified, true, 'an I/O error must not be cached as permanent corruption')
+  assert.equal(fs.statSync(target).mtimeMs, before.mtimeMs, 'recovery does not require touching the files')
+})

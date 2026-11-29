@@ -107,10 +107,12 @@ function host({
   childEvents = [],
   usage = null,
   wrapupThrows = false,
+  parentPreset = undefined,
+  presetMountFails = false,
 } = {}) {
   const rec = {
     liveFollowups: [], created: [], forkFollowups: [], disposed: [], resumed: [],
-    sessionHandlers: [], childEvents: [],
+    sessionHandlers: [], childEvents: [], presetMounts: [], presetSelections: [],
   }
   const headers = new Map()
   const registry = new Map() // 进程内 agent 注册表：agents.get 只查这里
@@ -127,7 +129,7 @@ function host({
   const transcript = [...wrappedTurn(0)]
 
   const makeRecord = (id, agentOptions = null) => {
-    const childSession = { id, header: headers.get(id) || { cwd } } // stable host session identity
+    const childSession = { id, header: headers.get(id) || { cwd }, append: (type, data) => rec.presetSelections.push({ id, type, data }) } // stable host session identity
     let pending = null // 在跑回合：{ promise, finish }
     const emitTurn = () => {
       childTurn += 1
@@ -143,7 +145,7 @@ function host({
       agent: {
         ...(agentOptions ? { options: structuredClone(agentOptions) } : {}),
         session: childSession,
-        ctx: childCtxFactory?.(),
+        ctx: childCtxFactory?.() || {},
         followup: (message) => {
           if (wrapupThrows && message?.source?.summary === '整理收尾提示') throw new Error('wrapup queue rejected')
           rec.forkFollowups.push({ child: id, message })
@@ -168,6 +170,7 @@ function host({
 
   const parentRecord = live
     ? {
+        ctx: {},
         followup: (message) => rec.liveFollowups.push({ message }),
         ...(parentOptions ? { options: { provider: 'test-provider', model: 'test-model' } } : {}),
         ...(headerTools ? { session: { requestHeader: () => ({ tools: headerTools.map((name) => ({ name })) }) } } : {}),
@@ -176,6 +179,7 @@ function host({
 
   const ctx = {
     rec, emit,
+    setPreset: value => { parentPreset = value },
     restart: () => registry.clear(),
     on: (name, handler) => {
       if (name !== 'session/event') return () => {}
@@ -186,9 +190,16 @@ function host({
       }
     },
     get: (name) => {
+      if (name === 'agentPresets') return {
+        composedPreset: scope => scope === parentRecord?.ctx ? parentPreset : undefined,
+        mount: async (scope, id) => {
+          if (presetMountFails) throw new Error('preset unavailable')
+          rec.presetMounts.push({ scope, id })
+        },
+      }
       if (name === 'agents') {
         const agents = {
-          // 保真（bench 实测 bug #1）：真实宿主 get 返回**裸 Agent**（core/agent/src/index.ts:580
+          // 宿主 get 返回裸 Agent（core/agent/src/index.ts:580
           // `store.get(id)?.agent`），create/resume 返回 handle 包装（{agent,...}）。
           // mock 曾让 get 也返回包装——恰好掩盖了复用派发读 handle.agent 崩溃的 bug。
           get: (id) => {
@@ -198,7 +209,7 @@ function host({
           },
           create: async (spec) => {
             assertHostCreateAccepts(spec)
-            // 真实宿主语义：同 id 会话文件已存在时拒绝 create（bench 实测 already exists 连挂）。
+            // 宿主语义：同 id 会话文件已存在时拒绝 create。
             if (registry.has(spec.sessionId)) {
               throw new Error('session "' + spec.sessionId + '" already exists')
             }
@@ -206,6 +217,7 @@ function host({
             headers.set(spec.sessionId, { cwd: spec.meta?.cwd || cwd })
             const record = makeRecord(spec.sessionId, spec.agentOptions)
             registry.set(spec.sessionId, record)
+            await spec.setup?.(record.agent.ctx, record.agent)
             return record
           },
         }
@@ -291,6 +303,16 @@ test('the default runner keeps the seeded per-window fork path unchanged', async
   assert.equal(state.getSessionBinding(spec.sessionId), null, 'disposed fork binding removed')
   assert.equal(state.getSessionBinding(sessionId).lastSleepSeq, 6)
   assert.equal(state.getSessionBinding(sessionId).workerEpoch ?? null, null, 'fork path leaves no epoch behind')
+})
+
+test('a seeded fork uses one live preset decision for metadata and actual setup', async () => {
+  const ctx = host({ parentPreset: 'live-preset' })
+  const id = ctx.bindSession('wl-fork-live-preset')
+  const result = await requestPrivateConsolidation(ctx, id)
+  assert.equal(result.ok, true)
+  assert.equal(ctx.rec.created[0].meta.agentPreset, 'live-preset')
+  assert.deepEqual(ctx.rec.presetMounts.map(row => row.id), ['live-preset'])
+  assert.equal(ctx.rec.presetSelections[0].data.agentPreset, 'live-preset')
 })
 
 // —— 模型路由：host/custom 不探测父会话（避免 resume 把父会话挂成活视图）——————
@@ -474,6 +496,76 @@ test('resume capability revives the same epoch after a host restart', async () =
   assert.deepEqual(ctx.rec.resumed, [forkId])
   assert.equal(ctx.rec.forkFollowups[1].child, forkId, 'the increment goes to the resumed agent')
   assert.equal(state.getSessionBinding(sessionId).workerEpoch?.index, 1, 'epoch accounting is not reset by a restart')
+  assert.deepEqual(ctx.rec.presetMounts.map(row => row.id), ['coding', 'coding'], 'resume explicitly remounts before reuse')
+})
+
+test('preset changes retire workers and setup mounts the same selection as metadata', async () => {
+  const ctx = host({ parentPreset: 'A' })
+  const id = ctx.bindSession('wl-preset-change')
+  const acquire = options => workerPool.acquireWorker(ctx, { ...state.getSessionBinding(id), sessionId: id }, { probe: { hasWrite: true }, ...options })
+  const first = await acquire({ agentPreset: 'stale-log' })
+  assert.equal(first.ok, true)
+  assert.equal(ctx.rec.created[0].meta.agentPreset, 'A')
+  assert.deepEqual(ctx.rec.presetMounts.map(row => row.id), ['A'])
+  assert.equal(first.epoch.mountedPreset.presetId, 'A')
+  assert.equal(first.epoch.mountedPreset.confirmed, true)
+  assert.equal((await acquire({ agentPreset: 'stale-log' })).reused, true)
+  ctx.setPreset('B')
+  const second = await acquire({ agentPreset: 'stale-log' })
+  assert.equal(second.birth, true)
+  assert.deepEqual(second.retired.map(row => row.reason), ['preset-change'])
+  assert.equal(second.handoff, false)
+  assert.equal(ctx.rec.created[1].meta.agentPreset, 'B')
+  assert.deepEqual(ctx.rec.presetMounts.map(row => row.id), ['A', 'B'])
+  ctx.setPreset(null)
+  const cleared = await acquire({ agentPreset: 'B' })
+  assert.equal(cleared.birth, true)
+  assert.equal(ctx.rec.created[2].meta.agentPreset, null)
+  assert.equal(cleared.epoch.mountedPreset.presetId, null)
+  assert.deepEqual(ctx.rec.presetMounts.map(row => row.id), ['A', 'B'], 'explicit null does not mount B again')
+  assert.equal((await acquire({ agentPreset: 'B' })).reused, true)
+})
+
+test('an explicit worker parameter change A to B or null cannot reuse A', async () => {
+  for (const target of ['B', null]) {
+    const ctx = host({})
+    const id = ctx.bindSession('wl-preset-parameter-' + String(target))
+    const acquire = agentPreset => workerPool.acquireWorker(ctx, { ...state.getSessionBinding(id), sessionId: id }, { agentPreset, header: { agentPreset: 'old-header' }, probe: { hasWrite: true } })
+    const first = await acquire('A')
+    const next = await acquire(target)
+    assert.equal(first.ok, true)
+    assert.equal(next.birth, true)
+    assert.notEqual(next.forkId, first.forkId)
+    assert.deepEqual(next.retired.map(row => row.reason), ['preset-change'])
+    assert.equal(ctx.rec.created[1].meta.agentPreset, target)
+    assert.deepEqual(ctx.rec.presetMounts.map(row => row.id), target === null ? ['A'] : ['A', 'B'])
+  }
+})
+
+test('legacy or failed preset provenance retires conservatively and undefined uses the header', async () => {
+  const ctx = host({})
+  const id = ctx.bindSession('wl-preset-legacy')
+  const options = { header: { agentPreset: 'header-preset' }, probe: { hasWrite: true } }
+  const acquire = () => workerPool.acquireWorker(ctx, { ...state.getSessionBinding(id), sessionId: id }, options)
+  const first = await acquire()
+  assert.equal(first.ok, true)
+  assert.equal(ctx.rec.created[0].meta.agentPreset, 'header-preset')
+  assert.deepEqual(ctx.rec.presetMounts.map(row => row.id), ['header-preset'])
+  const legacy = { ...first.epoch }; delete legacy.mountedPreset
+  state.setSessionBinding(id, { workerEpoch: legacy })
+  const next = await acquire()
+  assert.equal(next.birth, true)
+  assert.deepEqual(next.retired.map(row => row.reason), ['preset-unverified'])
+  assert.equal(next.handoff, false)
+
+  const failedCtx = host({ presetMountFails: true })
+  const failedId = failedCtx.bindSession('wl-preset-failed')
+  const failedAcquire = () => workerPool.acquireWorker(failedCtx, { ...state.getSessionBinding(failedId), sessionId: failedId }, options)
+  const failed = await failedAcquire()
+  assert.equal(failed.ok, true, 'mount failures still fail open for this run')
+  assert.equal(failed.epoch.mountedPreset.confirmed, false)
+  assert.deepEqual(failedCtx.rec.presetSelections, [], 'failed mounts never invent selection events')
+  assert.equal((await failedAcquire()).birth, true, 'an unverified ambient fallback is never reused')
 })
 
 test('without resume capability a dead worker cold-starts a new epoch', async () => {
@@ -526,7 +618,7 @@ test('a scope change retires the worker immediately and births without a handoff
   assert.equal(first.ok, true, first.error || '')
   const forkId = ctx.rec.created[0].sessionId
   // 库/域指纹变化（scopeGenerationOf 的口径之一）。该工作区名不含 RP 标记，
-  // issue #2 后未询问会话的兜底领域就是 coding——写 rp 才是真正的领域变化。
+  // 未询问会话的兜底领域为 coding；写 rp 才会实际改变领域。
   state.setSessionBinding(sessionId, { domainOverride: 'rp' })
   ctx.pushTurn(wrappedTurn(10, { user: '换了领域之后的第一回合' }))
   const second = await runWorkerWindow(ctx, sessionId)
@@ -551,7 +643,7 @@ test('char limit, window limit and idle TTL retire the epoch at acquire time', a
 
   const birthed = []
   const runAcquire = async (workerEpoch) => {
-    state.setSessionBinding(sessionId, { workerEpoch: { measurementVersion: 2, ...workerEpoch } })
+    state.setSessionBinding(sessionId, { workerEpoch: { measurementVersion: 2, mountedPreset: { presetId: null, confirmed: true, status: 'none', source: 'snapshot' }, ...workerEpoch } })
     const result = await workerPool.acquireWorker(ctx, { ...state.getSessionBinding(sessionId), sessionId }, {
       incrementChars: 100, settings: state.getSettings(), probe: { ok: true, source: 'unknown', hasWrite: null }, agentOptions: { provider: 'p', model: 'm' },
     })
@@ -814,7 +906,7 @@ test('loadWorkerIncrement rebuilds gaps from host events and falls back to conde
   const clipped = workerPool.loadWorkerIncrement({ sessionId, binding: { lastSleepSeq: 6 }, window: { fromSeq: 10, throughSeq: 16 }, events: wrappedTurn(10) })
   assert.deepEqual(clipped.records.map((row) => row.seq), [[10, 16]])
 
-  // 转录给不出闭合回合 → 现场 condenseEvents 回退，不写日志
+  // 转录没有闭合回合时回退至 condenseEvents，不写日志。
   const openEvents = [
     { seq: 0, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '没有闭合回合的裸转录' }] } },
     { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '好的' }] } } },

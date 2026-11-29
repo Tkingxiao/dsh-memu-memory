@@ -35,7 +35,7 @@ test('a release sorts above its pre-releases', () => {
 })
 
 test('the macOS library-validation dlopen error is recognized for the signing repair', () => {
-  // Verbatim shape from GitHub issue #1 (macOS one-click install failure).
+  // Verbatim shape of a macOS one-click-install library-validation error.
   const issue = "ImportError: dlopen(/Users/best/.dsh/dsh-memu-memory/engine/0.11.0b3/venv.tmp-47668/lib/python3.12/site-packages/pydantic_core/_pydantic_core.cpython-312-darwin.so, 0x0002): code signature in <path> not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs"
   assert.ok(engine.isMacOSLibraryValidationError(issue))
   assert.ok(engine.isMacOSLibraryValidationError('list-files smoke failed: library validation failed to load _pydantic_core'))
@@ -47,7 +47,7 @@ test('the macOS library-validation dlopen error is recognized for the signing re
   assert.equal(engine.isMacOSLibraryValidationError(null), false)
 })
 
-// ---- 中断安装的自愈（2026-11-28：rc.5 home 卡在 installing 两天） ----
+// ---- 中断安装的自愈 ----
 
 function writeEngineState(patch) {
   const dir = path.join(home, 'engine')

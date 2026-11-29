@@ -12,9 +12,8 @@ const args = process.argv.slice(2)
 const apply = args.includes('--apply')
 const daysFlag = args.indexOf('--days')
 const days = daysFlag >= 0 ? Number(args[daysFlag + 1]) : 30
-// 0 used to mean "every log is old enough", which made this a wipe command with a
-// harmless-looking flag. The log is a cache so deletion is recoverable, but the
-// rebuild cost is real — refuse the footgun all the same.
+// Require a positive retention window to avoid deleting every cached log and
+// forcing an unnecessary rebuild.
 if (!Number.isFinite(days) || days <= 0) {
   console.error('prune-turnlogs: --days must be a positive number of days (0 is not "all")')
   process.exit(2)

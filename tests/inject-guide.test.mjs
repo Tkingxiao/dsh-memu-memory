@@ -295,7 +295,7 @@ test('switching the memory domain re-delivers the guide and the domain-scoped on
   const oldKey = guideKey(guideMessages(firstOut.messages)[0])
   assert.equal(state.getSessionBinding(sessionId).injectedDomain, 'coding')
 
-  // 这条记忆是上一轮之后才写下的：切域后锚点重投时必须重新出现。
+  // 切域后新写入的锚点记忆必须重新出现。
   seedPinned(binding, 'mem-domain-switch', '切域之后写下的记忆')
   state.setSessionBinding(sessionId, {
     anniversariesShown: { 'mem-anniv': '2026-11-26' },

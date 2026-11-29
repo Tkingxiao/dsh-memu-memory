@@ -132,7 +132,7 @@ test.after(() => {
 test('fresh defaults disable all vector routes while retaining local as the selected source', () => {
   assert.equal(state.DEFAULT_SETTINGS.memoryBackend, 'agent')
   assert.equal(state.DEFAULT_SETTINGS.vectorSource, 'local')
-  // 2026-10-30：用户要求召回默认 5/5（原来是 3/2）。
+  // 召回默认值为 5/5（原来是 3/2）。
   assert.equal(state.DEFAULT_SETTINGS.privateTopK, 5)
   assert.equal(state.DEFAULT_SETTINGS.globalTopK, 5)
   assert.equal(state.effectiveVectorRoute(state.DEFAULT_SETTINGS), 'lexical')
@@ -161,9 +161,9 @@ test('corrupt managed intent cannot call LLM or legacy API and preserves lexical
   assert.equal(calls.length, 0)
 })
 
-// 2026-11-18：跨库召回扫到没有向量库的库时，缺库降级的诊断只该属于「有内容」的库。
+// 跨库召回遇到没有向量库的库时，缺库诊断只适用于有内容的库。
 // 空库（旧工作区遗留，索引 0 条）local-only 与语义召回的结果都是空——每轮给它刷
-// "向量库未生成" warn 是常驻噪音（group_893418498 空库实测刷满活动日志）。
+// "向量库未生成" warn 会产生重复噪音。
 function vectorDegradeRows(libraryId) {
   return activity.listEvents({ kind: 'vector', limit: 100 })
     .filter(row => row.message === '向量库未生成，召回降级 local-only' && row.detail?.libraryId === libraryId)
@@ -665,7 +665,7 @@ test('a write under an active generation records which vector space it entered',
 })
 
 test('the vector count follows reality: writes stamp, review/import/curator stamp, deletes shrink', async () => {
-  // 现场事故（2026-10-31）：设置页"当前已入向量库 N 条"只数迁移账本 —— 账本在切换
+  // 设置页"当前已入向量库 N 条"不能只数迁移账本：账本在切换
   // 那一刻写完就再也不更新，聊天里新写的记忆永远不进计数。membership = 账本腿（迁移
   // 写入，扣除已删除）+ 戳腿（迁移后写入）。每条迁移后写入路径都必须落戳，否则漏数。
   const vm = await import('../lib/vector-migration.js')
@@ -732,7 +732,7 @@ test('managed curator clean output commits under lease and held output is index-
   assert.equal(Object.keys(vp.activeVectorState().writeGuard.leases).length, 0)
 })
 
-// 现场事故（2026-10-29）：下载完模型、点了选择，但迁移没跑完 —— vector-active 只有
+// 模型已选定但迁移未完成时，vector-active 只有
 // requested，没有 active。写入路径当时直接抛 VECTOR_NOT_ACTIVE，整理 fork 跑完却一条
 // 记忆都没落下，而最后睡眠标记照样前进。写入必须和召回一样降级，不能整体失败。
 test('a requested-but-never-migrated profile degrades writes instead of failing them', async () => {
@@ -829,8 +829,8 @@ test('deleting an active archived library removes its route without tearing late
   assert.equal(vp.activeVectorState().active.databases.libraries[f.libraryId], undefined)
 })
 
-// 2026-11-18 排序修正端到端：RRF 名次归一把词法满分命中压成近平手后，primacy/peakEnd
-// 偏置会把弱相关元记忆顶到第一（运行时实测：lexical 219.5 的完美命中被挤到 #8）。
+// RRF 名次归一把词法满分命中压成近平手后，primacy/peakEnd
+// 偏置可能将弱相关元记忆排在精确命中之前。
 // 修复后巨无霸命中保住 #1，弱竞争者落到相对阈值之外。
 test('a dominant lexical hit cannot be buried by primacy/peak-end biases', async () => {
   state.updateSettings({ memoryBackend: 'api', vectorSource: 'local' })
