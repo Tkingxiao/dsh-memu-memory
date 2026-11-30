@@ -24,11 +24,33 @@ const SAMPLE = {
   freshnessHint: false,
   freshnessDays: 90,
   crossLibraryRecall: true,
+  relevanceThreshold: 0.65,
+  midTurnRecall: false,
+  midTurnMinSteps: 9,
+  midTurnMinUnits: 4,
+  midTurnMinChars: 9000,
+  midTurnMaxPerTurn: 3,
+  midTurnCooldownMs: 90000,
+  midTurnTokens: 650,
+  midTurnFullUnits: 8,
+  midTurnFullChars: 21000,
   salientWake: 'schedule',
   salientWakeHour: '20:30',
   salientWakeTimeZone: 'Asia/Shanghai',
   // 升级自愈的 kill switch：默认 true，这里必须能写成 false 才算「可关」不是空话。
   autoRepairEntityFragments: false,
+  retentionDryRun: false,
+  retentionBoundTurnLogsEnabled: false,
+  retentionBoundTurnLogDays: 45,
+  retentionOrphanTurnLogsEnabled: true,
+  retentionOrphanTurnLogDays: 120,
+  retentionMaintenanceLedgerEnabled: false,
+  retentionMaintenanceLedgerDays: 240,
+  retentionSessionBindingsEnabled: true,
+  retentionSessionBindingDays: 365,
+  retentionVectorPruneEnabled: false,
+  retentionVectorKeepGenerations: 3,
+  retentionVectorDays: 14,
 }
 
 test('each new setting is writable through setSettings', async () => {
@@ -76,4 +98,7 @@ test('the client settings page exposes a control for every new setting', () => {
   for (const key of Object.keys(SAMPLE)) {
     assert.match(source, new RegExp("setSetting\\('" + key + "'"), key + ' has no settings control')
   }
+  assert.match(source, /settingsGroupRetention/)
+  assert.match(source, /retentionDryRun: '保留清理仅预览/)
+  assert.match(source, /retentionDryRun: 'Retention cleanup is preview-only/)
 })

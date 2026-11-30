@@ -14,7 +14,8 @@ process.env.DSH_MEMU_HOME = home
 
 // 只从公开入口取能力：适配器就该这么用，测试顺带证明入口自洽。
 const port = await import('../lib/port-surface.js')
-const { createLibrary, ensureSession, loadPrivateIndex, savePrivateIndex, setWorkspacePolicy } = await import('../lib/state.js')
+const { createLibrary, ensureSession, loadPrivateIndex, savePrivateIndex, setWorkspacePolicy, loadGlobalIndex, saveGlobalIndex, setSessionBinding } = await import('../lib/state.js')
+const { dispatch } = await import('../lib/rpc.js')
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
@@ -116,6 +117,97 @@ test('privateRemember writes with only a libraryId', async () => {
     (listed.files || []).some((file) => (file.entry?.title || file.title) === '无会话写入'),
     'the written memory must be listed from the same library',
   )
+})
+
+test('port omits raw storage and destructive management functions', () => {
+  for (const name of ['loadPrivateIndex', 'loadGlobalIndex', 'privateDelete', 'globalDelete', 'globalSetStatus', 'previewDelete', 'restoreDeleted']) {
+    assert.equal(port[name], undefined, `${name} belongs to the internal management surface`)
+  }
+})
+
+test('session-less private/global reads enforce identity boundaries without weakening browser management', async () => {
+  const lib = createLibrary({ name: 'port-restricted', cwd: path.join(home, 'port-restricted') })
+  const cases = {
+    secret: { visibility: 'secret' },
+    channel: { context: { channelId: 'restricted-channel' } },
+    character: { context: { characterId: 'restricted-character' } },
+    world: { context: { worldId: 'restricted-world' } },
+    branch: { context: { branchId: 'restricted-branch' } },
+    known: { context: { knownBy: ['restricted-knower'] } },
+    archived: { status: 'archived' },
+    pending: { status: 'pending_review' },
+  }
+  const global = loadGlobalIndex()
+  const hiddenIds = []
+  for (const [name, patch] of Object.entries(cases)) {
+    const id = `mem-restricted-${name}`
+    hiddenIds.push(id)
+    seed(lib.id, id, { title: `private hidden ${name}`, content: `restricted needle body ${name}`, ...patch })
+    global.entries[`g${id}`] = { layer: 'long_term', domain: 'general', status: 'active', title: `global hidden ${name}`, content: `restricted needle global ${name}`, ...patch }
+  }
+  saveGlobalIndex(global)
+  seed(lib.id, 'mem-port-visible', {
+    content: 'restricted needle visible content',
+    conflicts_with: hiddenIds[0],
+    links: hiddenIds.map(to => ({ to, kind: 'conflict', note: `hidden edge ${to}` })),
+  })
+  const g = loadGlobalIndex()
+  g.entries['gmem-port-visible'] = {
+    layer: 'long_term', domain: 'general', status: 'active', title: 'global visible', content: 'restricted needle global visible content',
+    absorbedFrom: hiddenIds.map(id => `g${id}`), representativeId: `g${hiddenIds[0]}`,
+    absorbSnapshot: { target: { id: `g${hiddenIds[0]}` }, sources: [{ id: `g${hiddenIds[1]}`, links: [{ to: `g${hiddenIds[2]}` }] }], rewired: [{ entryId: `g${hiddenIds[3]}` }] },
+    pendingAbsorb: { targetId: `g${hiddenIds[0]}`, sourceIds: hiddenIds },
+    maintenanceSnapshot: { hiddenBody: 'internal-maintenance-body', id: hiddenIds[0] },
+    audit: { id: hiddenIds[0] }, vector: { generation: 'internal-vector-generation' },
+  }
+  saveGlobalIndex(g)
+  for (const options of [{}, { restricted: false, admin: true, preferIndex: false }]) {
+    const listed = await port.privateList({ libraryId: lib.id, ...options })
+    assert.deepEqual(listed.files.map(file => file.name), ['mem-port-visible'])
+    const recalled = await port.privateRecall({ libraryId: lib.id, query: 'restricted needle', topK: 20, relevanceThreshold: 0, ...options })
+    assert.ok(recalled.files.some(file => file.name === 'mem-port-visible'))
+    const globalListed = await port.globalList({ domain: 'general', ...options })
+    assert.ok(globalListed.files.some(file => file.name === 'gmem-port-visible'))
+    const globalRecalled = await port.globalRecall({ query: 'restricted needle', topK: 20, relevanceThreshold: 0, ...options })
+    assert.ok(globalRecalled.files.some(file => file.name === 'gmem-port-visible'))
+    for (const result of [listed, recalled, globalListed, globalRecalled]) {
+      const serialized = JSON.stringify(result)
+      for (const id of hiddenIds) assert.ok(!serialized.includes(id), `hidden id must not leak via files, conflict groups, raw or relation placeholders: ${id}`)
+      assert.equal(result.raw, null)
+      assert.ok(!serialized.includes('internal-maintenance-body'))
+      assert.ok(!serialized.includes('internal-vector-generation'))
+    }
+  }
+  const browser = await dispatch({}, 'browseLibrary', { libraryId: lib.id })
+  assert.deepEqual(new Set(browser.files.map(file => file.id)), new Set(['mem-port-visible', ...hiddenIds]), 'management retains archived, review, secret and context-scoped rows')
+  await dispatch({}, 'updateMemory', { libraryId: lib.id, id: hiddenIds[0], patch: { title: 'managed secret' } })
+  assert.equal(loadPrivateIndex(lib.id).entries[hiddenIds[0]].title, 'managed secret')
+  for (const id of hiddenIds) {
+    await assert.rejects(() => port.privateUpdate({ libraryId: lib.id, id, title: 'forbidden' }), /unknown memory/)
+    assert.throws(() => port.privateArchive({ libraryId: lib.id, id }), /unknown memory/)
+  }
+  await port.privateUpdate({ libraryId: lib.id, id: 'mem-port-visible', title: 'updated visible' })
+  assert.equal(loadPrivateIndex(lib.id).entries['mem-port-visible'].title, 'updated visible')
+  const written = await port.privateRemember({ libraryId: lib.id, title: 'new boundary record', content: 'A newly supplied fact owned by another character.', context: { characterId: 'other' } })
+  assert.ok(written.id)
+  assert.equal(written.entry, null, 'permission to supply a scoped record does not grant read identity')
+  const hidden = await port.privateUpdate({ libraryId: lib.id, id: 'mem-port-visible', visibility: 'secret' })
+  assert.equal(hidden.entry, null, 'an edit that hides its result must not return the body')
+})
+
+test('bound port reads honor character identity and keep explicit secret reads', async () => {
+  const cwd = path.join(home, 'port-identity')
+  const binding = ensureSession('port-identity', { cwd })
+  setSessionBinding('port-identity', { memoryContext: { characterId: 'hero' } })
+  seed(binding.libraryId, 'mem-port-hero', { context: { knownBy: ['hero'] }, content: 'identity needle hero fact' })
+  seed(binding.libraryId, 'mem-port-villain', { context: { knownBy: ['villain'] }, content: 'identity needle villain fact' })
+  seed(binding.libraryId, 'mem-port-secret', { visibility: 'secret', content: 'identity needle explicitly readable secret' })
+  const exec = { agent: { session: { header: { id: 'port-identity', cwd } } } }
+  const listed = await port.privateList({ exec })
+  assert.deepEqual(new Set(listed.files.map(file => file.name)), new Set(['mem-port-hero', 'mem-port-secret']))
+  const recalled = await port.privateRecall({ exec, query: 'identity needle', topK: 20, relevanceThreshold: 0 })
+  assert.ok(recalled.files.some(file => file.name === 'mem-port-hero'))
+  assert.ok(!JSON.stringify(recalled).includes('mem-port-villain'))
 })
 
 test('a folder that turned private memory off stays off for session-less callers', async () => {

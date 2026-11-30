@@ -113,7 +113,7 @@ test('a repair that fails is still recorded, with the error', async () => {
   const failed = diag.listDiagnostics({}).items.find(row => row.code === 'MEMU_DIAGNOSTIC_REPAIR_FAILED')
   assert.ok(failed, 'a failed repair must not disappear')
   assert.equal(failed.level, 'error')
-  assert.equal(failed.detail.action, 'not-a-real-action')
+  assert.match(failed.detail.action, /value withheld/, 'unknown caller-supplied actions are not exported as raw text')
 })
 
 test('startup auto-repair only touches the safe list', async () => {
@@ -158,6 +158,56 @@ test('the fragment finding reports, offers a confirmed-only repair, and is idemp
   const again = env.runEnvironmentCheck().items.find((row) => row.id === 'entity-fragments')
   assert.equal(again.ok, true, 'after the repair the finding clears instead of nagging')
   assert.equal(graph.listEntities({ libraryId }).items.length, 1)
+})
+
+test('large entity planning remains visibly deferred in both the check and confirmed manual repair', async (t) => {
+  const state = await import('../lib/state.js')
+  const libraryId = state.createLibrary({ name: 'envcheck-large-fragments', cwd: path.join(home, 'large-fragments') }).id
+  const file = path.join(paths.indexDir(), `${libraryId}.entities.json`)
+  const corpusFile = path.join(paths.indexDir(), `${libraryId}.json`)
+  const entities = Object.fromEntries(Array.from({ length: 257 }, (_, i) => {
+    const id = `ent-env-large-${i}`
+    return [id, { id, name: `Person ${String(i).padStart(4, '0')}`, kind: 'person', status: 'confirmed' }]
+  }))
+  fs.writeFileSync(file, JSON.stringify({ version: 1, entities, relationships: {} }))
+  state.savePrivateIndex(libraryId, { entries: {} })
+  const before = fs.readFileSync(file, 'utf8')
+  const read = fs.readFileSync.bind(fs)
+  let corpusReads = 0
+  t.mock.method(fs, 'readFileSync', (target, ...args) => {
+    if (typeof target === 'string' && path.resolve(target) === path.resolve(corpusFile)) { corpusReads++; assert.fail('large checks must not traverse the corpus') }
+    return read(target, ...args)
+  })
+  try {
+    const finding = env.runEnvironmentCheck().items.find(row => row.id === 'entity-fragments')
+    assert.equal(finding.ok, false)
+    assert.equal(finding.code, 'ENTITY_REPAIR_DEFERRED')
+    assert.equal(finding.partial, true)
+    assert.equal(finding.deferred, true)
+    assert.ok(finding.totalEntities >= 257)
+    assert.equal(finding.entityLimit, 256)
+    assert.match(finding.hint, /图管理/)
+    assert.equal(finding.repair, null, 'a deferred scan must not advertise a bulk-merge fix')
+
+    diag.clearDiagnostics()
+    const outcome = await env.repairEnvironment({ actions: ['merge-entity-fragments'], confirmed: true })
+    assert.equal(outcome.ok, false)
+    assert.equal(outcome.results[0].ok, false)
+    assert.equal(outcome.results[0].code, 'ENTITY_REPAIR_DEFERRED')
+    assert.equal(outcome.results[0].partial, true)
+    assert.equal(outcome.results[0].deferred, true)
+    assert.ok(outcome.results[0].totalEntities >= 257)
+    assert.equal(outcome.results[0].entityLimit, 256)
+    assert.match(outcome.results[0].detail, /未完成/)
+    assert.match(outcome.results[0].detail, /图管理/)
+    const deferred = diag.listDiagnostics().items.find(row => row.code === 'ENTITY_REPAIR_DEFERRED')
+    assert.ok(deferred, 'deferred manual planning must remain observable')
+    assert.match(deferred.hint, /图管理/)
+    assert.ok(!diag.listDiagnostics().items.some(row => row.code === 'MEMU_DIAGNOSTIC_REPAIRED'), 'no false successful-repair event')
+    assert.equal(outcome.after.items.find(row => row.id === 'entity-fragments').partial, true)
+    assert.equal(fs.readFileSync(file, 'utf8'), before)
+    assert.equal(corpusReads, 0)
+  } finally { state.archiveLibrary(libraryId) }
 })
 
 // ---------------------------------------------------------------- 运行时目录发现

@@ -106,6 +106,26 @@ test('the queue snapshot persists, maps existing entities and stays stable acros
   assert.deepEqual(second, first, 'an unchanged library returns the cached snapshot')
 })
 
+test('session candidate reviews use only visible in-domain memories and never persist a shared snapshot', () => {
+  const sessionId = 'cand-scoped-review'
+  const binding = state.ensureSession(sessionId, { cwd: path.join(home, 'ws-scoped-review'), agentPreset: 'rp' })
+  const lib = binding.libraryId
+  state.setSessionBinding(sessionId, { memoryContext: { characterId: 'review-character' }, domain: 'rp' })
+  const rows = {}
+  for (let i = 0; i < 2; i++) rows[`visible-${i}`] = entry(`星港${i}到了`, `星港${i}开始值班。`, { domain: 'rp' })
+  for (let i = 0; i < 2; i++) rows[`secret-${i}`] = entry(`机密云桥${i}到了`, `机密云桥${i}内部内容。`, { domain: 'rp', visibility: 'secret' })
+  for (let i = 0; i < 2; i++) rows[`context-${i}`] = entry(`异界灯塔${i}到了`, `异界灯塔${i}内部内容。`, { domain: 'rp', context: { characterId: 'other-character' } })
+  for (let i = 0; i < 2; i++) rows[`domain-${i}`] = entry(`编程穹顶${i}到了`, `编程穹顶${i}内部内容。`, { domain: 'coding' })
+  state.savePrivateIndex(lib, { version: 1, entries: rows })
+  const hiddenEntity = graph.createEntity({ libraryId: lib, name: 'Secret review entity', aliases: ['review-secret-alias'] })
+  graph.linkEntries({ libraryId: lib, fromId: 'secret-0', toId: hiddenEntity.id, kind: 'person', note: 'Secret review reference.' })
+  const exec = { agent: { session: { header: { id: sessionId } } } }
+  const result = candidates.generateAnchorCandidates({ exec, libraryId: lib, force: true })
+  assert.equal(result.totals.memories, 2)
+  assert.doesNotMatch(JSON.stringify(result), /机密云桥|异界灯塔|编程穹顶|Secret review entity|review-secret-alias/)
+  assert.equal(fs.existsSync(candidates.candidatesFile(lib)), false, 'session-scoped terms must not enter the shared persistent snapshot')
+})
+
 test('RPC confirm flips status and backfills mention edges in one action', async () => {
   const lib = library('confirm-rpc')
   state.savePrivateIndex(lib, { version: 1, entries: {

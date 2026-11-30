@@ -10,6 +10,7 @@
 //     `--apply --include-similar` 会同时执行这些候选，执行前应先查看 dry-run 报告。
 //
 // 从不删除记忆：合并只改指向，条目正文一字不动（硬规则 5）。孤立节点只列出来。
+// 退出码：0 = 完整规划/执行，1 = 运行或执行失败，2 = 规划未完成（不备份、不写入）。
 //
 // 用法：
 //   node scripts/entity-dedupe.mjs                      # 全部库体检（默认 dry-run，零写入）
@@ -39,6 +40,7 @@ async function main() {
   if (options.help) {
     console.log('usage: node scripts/entity-dedupe.mjs [--library <id>] [--apply] [--include-similar]')
     console.log('dry-run by default; --apply takes one graph backup first, then merges the provable groups')
+    console.log('incomplete/deferred plans exit 2 without backup or merges, including with --apply --include-similar')
     return
   }
   const state = await import('../lib/state.js')
@@ -53,14 +55,28 @@ async function main() {
   })
 
   for (const entry of plan.plans) {
-    if (!entry.groups.length && !entry.ambiguous.length) continue
-    console.log(`\n[${entry.libraryId}] — ${entry.scanned} 个实体，${entry.groups.length} 组可证明，${entry.ambiguous.length} 组只是相似`
-      + (entry.partial ? '（正文只扫了最近 3000 条）' : ''))
+    if (!entry.groups.length && !entry.ambiguous.length && !entry.partial && !entry.deferred) continue
+    console.log(`\n[${entry.libraryId}] — ${entry.scanned} 个实体，${entry.groups.length} 组可证明，${entry.ambiguous.length} 组只是相似`)
+    if (entry.partial || entry.deferred) console.log('  progress: ' + JSON.stringify({
+      partial: entry.partial, deferred: entry.deferred, reason: entry.reason,
+      totalEntities: entry.totalEntities, scanned: entry.scanned, entityLimit: entry.entityLimit,
+    }))
     for (const line of repair.summarizePlan({ groups: entry.groups })) console.log('  · ' + line)
     for (const line of repair.summarizePlan({ groups: entry.ambiguous })) console.log('  ? ' + line + '  ← 需人工确认')
   }
   for (const failure of plan.failures) console.log(`  ! [${failure.libraryId}] 规划失败：${failure.error}`)
 
+  if (plan.partial || plan.deferred || plan.failures.length) {
+    console.log('\nENTITY_REPAIR_DEFERRED：规划未完成，已延后；本次未执行合并或备份。')
+    console.log('progress: ' + JSON.stringify({
+      partial: plan.partial, deferred: plan.deferred,
+      totalEntities: plan.totalEntities, totalEntitiesExact: plan.totalEntitiesExact,
+      scanned: plan.scanned, entityLimit: plan.entityLimit, failedLibraries: plan.failures.length,
+    }))
+    console.log('请到图管理逐个核对；scanned 不是完整证明进度，未读库不计入已知实体小计。')
+    process.exitCode = 2
+    return
+  }
   if (!plan.attested && !plan.similar) {
     console.log('\n没有需要处理的实体组。')
     return

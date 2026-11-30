@@ -508,6 +508,50 @@ test('深校验结论按文件指纹缓存，但磁盘被改过就必须重新�
   assert.equal(manager.getStatus(entry.id, { deep: true }).verified, true, 'restoring the bytes restores the verdict')
 })
 
+test('nanosecond fingerprints invalidate success and a failed verdict never masks repair', async () => {
+  const { entry, payloads } = fixtureManifest()
+  const { fetchImpl } = makeFetch(entry, payloads)
+  const { root, manager } = managerFor(entry, fetchImpl)
+  await manager.download(entry.id, { confirmed: true })
+  const target = path.join(root, entry.id, 'onnx', 'tiny.onnx')
+  const original = fs.readFileSync(target)
+  const flipped = Buffer.from(original)
+  flipped[0] ^= 0xff
+  const originalStat = fs.lstatSync
+  const originalRead = fs.readFileSync
+  const fixed = originalStat(target, { bigint: true })
+  let nsOffset = 0n
+  let reads = 0
+  // Deterministic sub-millisecond changes: numeric timestamps remain identical.
+  // Restoring bytes then keeps even the nanosecond fingerprint identical, to
+  // prove that an earlier negative verdict cannot become permanently cached.
+  fs.lstatSync = function (file, options) {
+    const stat = originalStat.call(this, file, options)
+    if (file === target && options?.bigint) return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+      mtimeMs: fixed.mtimeMs, ctimeMs: fixed.ctimeMs, ino: fixed.ino,
+      mtimeNs: fixed.mtimeNs + nsOffset, ctimeNs: fixed.ctimeNs + nsOffset,
+    })
+    return stat
+  }
+  fs.readFileSync = function (file, ...args) {
+    if (file === target) reads += 1
+    return originalRead.call(this, file, ...args)
+  }
+  try {
+    assert.equal(manager.getStatus(entry.id, { deep: true }).verified, true)
+    assert.equal(manager.getStatus(entry.id, { deep: true }).verified, true)
+    assert.equal(reads, 1, 'unchanged successful verdicts reuse the hash')
+    fs.writeFileSync(target, flipped)
+    nsOffset = 1n
+    assert.equal(manager.getStatus(entry.id, { deep: true }).verified, false, 'one nanosecond invalidates a positive cache entry')
+    fs.writeFileSync(target, original)
+    assert.equal(manager.getStatus(entry.id, { deep: true }).verified, true, 'repair retries even when metadata collides with the failed check')
+  } finally {
+    fs.lstatSync = originalStat
+    fs.readFileSync = originalRead
+  }
+})
+
 test('a transient deep-verification read failure retries without changing model files', async () => {
   const { entry, payloads } = fixtureManifest()
   const { fetchImpl } = makeFetch(entry, payloads)

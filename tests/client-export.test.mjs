@@ -369,7 +369,11 @@ test('each browser row action answers with its own success notice', async (t) =>
   const { rpcCalls, rerender, view, findButtons } = await openBrowserPage(t, {
     reload: true,
     answers: {
-      browseLibrary: () => ({ ok: true, value: { source: 'engine', files: structuredClone(files) } }),
+      browseLibrary: payload => {
+        const selected = files.filter(file => !payload.status || file.status === payload.status)
+        return { ok: true, value: { source: 'engine', files: structuredClone(selected.slice(payload.offset, payload.offset + payload.limit)),
+          total: selected.length, offset: payload.offset, snapshotRevision: JSON.stringify(files) } }
+      },
       addMemory: async () => ({ ok: true, value: { id: 'mem-added' } }),
       updateMemory: async (payload) => {
         const row = files.find((file) => file.id === payload.id)
@@ -430,6 +434,12 @@ test('each browser row action answers with its own success notice', async (t) =>
   assert.equal(archivedTab.length, 1)
   archivedTab[0].props.onClick()
   next = await rerender()
+  for (const effect of next.effects) effect.fn()
+  await settle(); await settle()
+  next = await rerender()
+  const archivedRead = rpcCalls.filter(call => call.endpoint === 'browseLibrary').at(-1)
+  assert.equal(archivedRead.payload.status, 'archived', 'the archive pool is fetched from the server')
+  assert.equal(archivedRead.payload.offset, 0, 'changing pools starts a new first page')
   const restoreButtons = next.nodes.filter((node) => typeof node.type === 'function' && node.props?.children === 'restore')
   assert.equal(restoreButtons.length, 2, 'both archived rows offer restore')
   restoreButtons[1].props.onClick()
@@ -503,6 +513,11 @@ test('the memory wall reports save, archive and bulk outcomes through onNotice',
   assert.ok(closeButtons.length >= 1)
   closeButtons[closeButtons.length - 1].props.onClick()
   view = await rerenderAt(9)
+  for (const effect of view.effects) effect.fn()
+  await settle(); await settle()
+  view = await rerenderAt(9)
+  const wallRead = rpcCalls.filter(call => call.endpoint === 'browseWall').at(-1)
+  assert.equal(wallRead.payload.offset, 0, 'a write reloads the wall snapshot before bulk selection')
   const multiButtons = view.nodes.filter((node) => typeof node.type === 'function' && node.props?.children === 'multiSelect')
   assert.equal(multiButtons.length, 1, 'the multi-select entry did not render')
   multiButtons[0].props.onClick()

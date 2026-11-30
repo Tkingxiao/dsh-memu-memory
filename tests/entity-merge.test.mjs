@@ -207,9 +207,10 @@ test('suggestEntityMerges: near-miss spellings within two edits are candidates, 
   assert.equal(first.items.length, 2)
   assert.ok(first.items.every(item => item.reason === 'edit-distance'))
   assert.deepEqual(first.items.find(item => [item.sourceId, item.targetId].includes(kyle.id)),
-    { sourceId: kile.id, targetId: kyle.id, reason: 'edit-distance' }, 'equal length folds into the older id')
+    { sourceId: kile.id, targetId: kyle.id, reason: 'edit-distance', reviewToken: first.items[0].reviewToken }, 'equal length folds into the older id')
   assert.deepEqual(first.items.find(item => [item.sourceId, item.targetId].includes(marcus.id)),
-    { sourceId: marcos.id, targetId: marcus.id, reason: 'edit-distance' })
+    { sourceId: marcos.id, targetId: marcus.id, reason: 'edit-distance', reviewToken: first.items[1].reviewToken })
+  assert.ok(first.items.every(item => /^[a-f0-9]{64}$/.test(item.reviewToken)))
 })
 
 test('suggestEntityMerges: kind mismatch and identical folded names yield no candidates', () => {
@@ -218,7 +219,11 @@ test('suggestEntityMerges: kind mismatch and identical folded names yield no can
   graph.createEntity({ libraryId, name: 'Ariadne', kind: 'place' })
   graph.createEntity({ libraryId, name: 'Mika', kind: 'person' })
   graph.createEntity({ libraryId, name: 'MIKA', kind: 'person' })
-  assert.deepEqual(graph.suggestEntityMerges({ libraryId }), { items: [] })
+  assert.deepEqual(graph.suggestEntityMerges({ libraryId }), {
+    items: [], total: 0, totalExact: true, discoveredTotal: 0, scanComplete: true, nextCursor: null,
+    scanStart: 0, scannedPairs: 6, batchComparisons: 6, pairSpace: 6,
+    truncated: false, rejectedItems: [], rejectedTotal: 0, rejectedTruncated: false, limit: 20,
+  })
 })
 
 test('suggestEntityMerges: unrelated names yield an empty list', () => {
@@ -259,6 +264,8 @@ test('suggestEntityMerges caps the list at 20 and never writes', () => {
   assert.equal(fs.readFileSync(file, 'utf8'), before, 'suggesting is a pure read')
   assert.deepEqual(second, first)
   assert.equal(first.items.length, 20)
+  assert.ok(first.total > first.items.length)
+  assert.equal(first.truncated, true)
   assert.ok(first.items.every(item => item.sourceId && item.targetId && item.sourceId !== item.targetId))
   assert.ok(first.items.every(item => item.reason === 'containment' || item.reason === 'edit-distance'))
 })
@@ -269,7 +276,8 @@ test('the RPC cases take exactly the payload the graph panel sends', async () =>
   const source = graph.createEntity({ libraryId, name: '林眠', kind: 'person' })
   const rpc = await import('../lib/rpc.js')
   const suggested = await rpc.dispatch({}, 'suggestEntityMerges', { libraryId })
-  assert.deepEqual(suggested.items, [{ sourceId: source.id, targetId: target.id, reason: 'containment' }])
+  assert.deepEqual(suggested.items, [{ sourceId: source.id, targetId: target.id, reason: 'containment', reviewToken: suggested.items[0].reviewToken }])
+  assert.match(suggested.items[0].reviewToken, /^[a-f0-9]{64}$/)
   // 面板一次只确认一对：sourceIds 是数组，但 UI 传的就是单个来源。
   const merged = await rpc.dispatch({}, 'mergeEntities', { libraryId, targetId: target.id, sourceIds: [source.id] })
   assert.equal(merged.targetId, target.id)

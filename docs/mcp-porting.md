@@ -28,12 +28,12 @@
 const {
   collectToolSpecs, toInputSchema,          // 工具声明
   privateRecall, privateList, privateRemember, privateUpdate, privateArchive,
-  privateDelete, globalRecall, globalList,   // 记忆读写
-  listLibraries, getLibrary, loadPrivateIndex, // 库与索引
+  globalRecall, globalList,                 // 受限的记忆读写
+  listLibraries, getLibrary,                // 库元数据
 } = await import('dsh-memu-memory/port')
 ```
 
-`lib/port-surface.js` 只做 re-export 加一个纯函数，不含状态逻辑。**适配器只依赖它，不要 import `lib/index.js`**——那是宿主插件入口，注册的是 ctx 服务、注入钩子和 RPC。
+`lib/port-surface.js` 提供受限读取包装、写入目标检查和 schema 转换。**适配器只依赖它，不要 import `lib/index.js`**——那是宿主插件入口，注册的是 ctx 服务、注入钩子和 RPC。原始索引加载器、永久删除、删除预览、删除恢复与全局状态写入不在 port 导出面；这些能力留在需确认和备份的宿主管理入口。
 
 ### 工具声明怎么拿
 
@@ -93,14 +93,16 @@ async function runWithoutHost(name, args) {
 **① 无会话的 `privateRecall` 只读显式指定的那一个库。**
 跨库聚合、情绪衰减、场景时间全部退回中性值。要跨库请自己按库循环——别指望它替你扫全部库。
 
-**② 带边界标记的记忆对无会话调用方不可见。**
-`contextVisible` 在没有 `memoryContext` 时会拒绝有 `channelId` / `characterId` / `worldId` 边界的条目。这是**安全默认**：没有身份就不给看跨角色隐私。要走通就得让适配器自己提供等价的身份维度（目前没有公开入口）。
+**② 无会话读取统一受限。**
+`privateRecall`、`privateList`、`globalRecall`、`globalList` 都拒绝 `secret`，并通过 `contextVisible` 拒绝有 `channelId` / `characterId` / `worldId` / `branchId` / `knownBy` 边界的条目；归档与待复核等不具备读取资格的条目也不返回。port 包装层强制受限列表，传 `restricted: false`、`admin: true` 或更改列表后端均不能放宽。已有宿主会话仍按其身份读取，显式私有召回保留原有 secret 规则。
+
+port 返回的是可见记忆文件与已通过权限检查的关联端点；不返回原始引擎文本、完整候选诊断、冲突组内部引用、不可见关系占位或原始图记录。新增/更新带作用域的条目不授予读取身份：结果条目若不可见，`entry` 为 `null`。更新和归档的目标必须已可见；歧义前缀也只枚举可见 id。内部 WebUI/RPC 的管理列表不经 port，仍可管理 secret、归档、待复核和带 context 的条目。
 
 **③ `spec.execute(args, {})` 不会抛错，而是返回一段错误文本。**
 因为 `toolBase` 统一做了 fail-open 包装，无会话错误可能返回 `"dsh-memu-memory error: no bound session"`。适配器**不要**把 `spec.execute` 直接当 MCP handler，否则每个调用都会"成功"返回一句错误。handler 请走 §3 那种显式库函数。
 
 **④ 无会话不做会话级授权，但库级约束仍然生效。**
-`libraryId` 必须真实存在（否则 `unknown library`），且该库所属文件夹在设置里被关掉时会拒绝读写（`private memory is disabled for this folder`）。换句话说：能拿到 `libraryId` 就能操作那一个库，但**不会**因为「调用方没有会话」而绕开用户关掉的开关。这是刻意的——适配器不该替用户重新打开他关掉的记忆。
+`libraryId` 必须真实存在（否则 `unknown library`），且该库所属文件夹在设置里被关掉时会拒绝读写（`private memory is disabled for this folder`）。换句话说：`libraryId` 只定位那一个库，不授予额外的读取或管理权限；调用方没有会话也不能绕开用户关掉的开关。这是刻意的——适配器不该替用户重新打开他关掉的记忆。
 
 ---
 

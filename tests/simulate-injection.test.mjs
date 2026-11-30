@@ -63,8 +63,22 @@ test('a zero cue chance is the reproducible default and --cue can restore the sh
   assert.equal(summary.deltaTotals.cue, 0)
 })
 
+test('long tool rounds keep title cards intact and share the turn token budget', () => {
+  const summary = JSON.parse(run(['--turns', '5', '--tool-steps', '9', '--json', '--out', path.join(home, 'run-long'), '--home', path.join(home, 'home-long')]))
+  assert.equal(summary.toolSteps, 9)
+  assert.ok(summary.midTurnInjections > 0)
+  assert.equal(summary.tokenBudget.violations, 0)
+  assert.ok(summary.tokenBudget.maximumTurnEstimated <= summary.tokenBudget.limit)
+  assert.equal(summary.tokenBudget.actual, 'unverified')
+  assert.equal(summary.titleCardBodyLineMax, 0)
+  assert.equal(summary.warnCount, 0)
+  const rows = JSON.parse(fs.readFileSync(summary.tokenBudget.path, 'utf8')).turnBudgets
+  assert.equal(rows.length, 5)
+  assert.ok(rows.every(row => row.estimated <= row.limit && row.memoryActual === null))
+})
+
 test('usage errors exit 2 and never write a library', () => {
-  for (const args of [['--turns', '0'], ['--turns', '501'], ['--cue', '2'], ['--nope']]) {
+  for (const args of [['--turns', '0'], ['--turns', '501'], ['--cue', '2'], ['--tool-steps', '-1'], ['--tool-steps', '41'], ['--nope']]) {
     let code = 0
     try {
       execFileSync(process.execPath, [SCRIPT, ...args], { cwd: REPO, stdio: 'pipe' })

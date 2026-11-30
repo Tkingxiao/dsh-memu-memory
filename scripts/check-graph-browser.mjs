@@ -4,6 +4,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { chromium } from 'playwright'
 
+// A self-contained stress path needs no running host or preview server.
+if (process.argv.includes('--scale')) {
+  await import('./graph-scale-bench.mjs')
+  process.exit(process.exitCode || 0)
+}
+
 // Run against scripts/preview.mjs. All stress data is intercepted in this browser;
 // no memories or relationships are written to the running server.
 // 关系图谱使用独立工作台路由（#/settings/graph）。

@@ -7,6 +7,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import path from 'node:path'
+import { buildGraphOverview, selectGraphOverview } from '../lib/graph-overview.js'
 
 const registrations = []
 
@@ -231,6 +233,16 @@ test('the settings page renders every page instead of a blank panel', async () =
   }
 })
 
+test('entity reviews live on MemU memories, not diagnostics, and graph entry stays available', () => {
+  const src = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const memories = src.slice(src.indexOf('const memoriesBlock ='), src.indexOf('const graphBlock ='))
+  const graph = src.slice(src.indexOf('const graphBlock ='), src.indexOf('const lexiconBlock ='))
+  const diagnostics = src.slice(src.indexOf('const diagRuntimeSection ='), src.indexOf('const pageBlocks ='))
+  assert.match(memories, /EntityMergeReviewPanel/)
+  assert.doesNotMatch(diagnostics, /diagMerge|entityMergeCandidates|data-entity-merge-candidate/)
+  assert.match(graph, /openGraphStudio/)
+})
+
 async function graphStudioHarness(call, libraries) {
   const ctx = fakeCtx()
   globalThis.__dshMemuExports.apply(ctx)
@@ -288,6 +300,7 @@ test('graph studio pages all libraries and filters custom domains without mergin
       id: i ? 'mem-' + i : 'mem-shared', title: payload.libraryId + '-memory-' + i, kind: 'memory', domain,
     }))
     const nodes = payload.domain && payload.domain !== domain ? [] : [...memories, { id: 'ent-shared', title: payload.libraryId + '-person', kind: 'person' }]
+    if (Object.hasOwn(payload, 'includeOrphans')) return selectGraphOverview(buildGraphOverview({ nodes, edges: [] }, { revision: 'r1' }), payload)
     const offset = payload.offset || 0, next = offset + 200
     return { nodes: nodes.slice(offset, next), edges: !offset && nodes.length ? [{ from: 'mem-shared', to: 'ent-shared', kind: 'person' }] : [],
       nextOffset: next < nodes.length ? next : null, domains: ['coding', 'project:travel'] }
@@ -313,7 +326,11 @@ test('graph studio pages all libraries and filters custom domains without mergin
     tree = await view.render(true)
     assert.equal(canvas().nodes.length, 2, 'equivalent domain input must not clear the graph')
     view.pick(tree, node => node.type === 'button' && node.props.children === 'gsManage')[0].props.onClick()
-    tree = await view.render()
+    tree = await view.render(true)
+    assert.equal(view.pick(tree, node => String(node.props?.className || '').split(' ').includes('dshm-gs-mgr-row')).length, 2,
+      'merged management opens all libraries with the same domain filter')
+    view.pick(tree, node => node.type === 'select' && node.props['aria-label'] === 'gsManagerScope')[0].props.onChange({ target: { value: 'lib-b' } })
+    tree = await view.render(true)
     const rows = view.pick(tree, node => String(node.props?.className || '').split(' ').includes('dshm-gs-mgr-row'))
     assert.equal(rows.length, 2, 'management uses the same domain filter')
     rows.find(row => treeText(row).includes('lib-b-memory-0')).props.onClick()
@@ -503,6 +520,43 @@ test('the sidebar tab renders with the two-layer header', async () => {
   assert.match(text, /dmCoding/, 'domain picker did not render its options')
 })
 
+test('sidebar folder labels and tooltips omit full paths on either platform', async () => {
+  const scopes = ['C:\\Users\\PortOwner\\private\\ProjectLeaf', 'c:/users/PORTOWNER/private/ProjectLeaf', '/home/PortOwner/private/ProjectLeaf', '\\\\server\\PortOwner\\private\\ProjectLeaf']
+  for (const scopeKey of scopes) {
+    const answer = structuredClone(RPC_ANSWERS.getSidebarState)
+    answer.binding.scopeKey = scopeKey
+    answer.folder.scopeKey = scopeKey
+    answer.effective.folder.scopeKey = scopeKey
+    const ctx = fakeCtx({ answers: { getSidebarState: answer } })
+    globalThis.__dshMemuExports.apply(ctx)
+    const tab = registrations.filter(item => item.slot === 'sidebar.right.pane.tab').at(-1)
+    const wrapper = tab.component({ ctx, t: key => key, sessionId: 'probe-session' })
+    const first = await renderPage(wrapper.type, wrapper.props, undefined, { remount: true })
+    for (const effect of first.effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const { tree } = await renderPage(wrapper.type, wrapper.props)
+    const displayed = [], titles = []
+    const visit = node => {
+      if (node === null || node === undefined || typeof node === 'boolean') return
+      if (typeof node === 'string' || typeof node === 'number') { displayed.push(String(node)); return }
+      if (Array.isArray(node)) { node.forEach(visit); return }
+      if (typeof node.type === 'function') { visit(node.type(node.props)); return }
+      if (typeof node.props?.title === 'string') titles.push(node.props.title)
+      visit(node.props?.children)
+    }
+    visit(tree)
+    assert.ok(displayed.includes('ProjectLeaf'), 'the real sidebar renders the folder basename, not a loading placeholder')
+    assert.ok(titles.length > 0, 'the test traverses tooltip titles as well as visible text')
+    for (const value of [...displayed, ...titles]) {
+      const normalized = value.replaceAll('\\', '/').toLowerCase()
+      assert.ok(!normalized.includes('portowner'), `parent directory leaked for ${scopeKey}: ${value}`)
+      assert.ok(!normalized.includes(scopeKey.replaceAll('\\', '/').toLowerCase()), `full scope leaked: ${value}`)
+      assert.ok(!path.win32.isAbsolute(value) && !path.posix.isAbsolute(value), `absolute display path: ${value}`)
+    }
+  }
+})
+
 test('the sidebar context-scope card cannot be flex-shrunk and keeps a two-column field grid', () => {
   const src = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   assert.match(src, /className: 'dshm-tab-body'/, 'the sidebar body needs its non-shrinking class')
@@ -557,9 +611,51 @@ test('consolidation alerts keep identity separate from actions when expanded', a
   assert.ok(!treeText(tree).includes('consolidateStarted'))
 })
 
-test('consolidation alert columns wrap before their controls must be clipped', () => {
+test('sidebar entity reminder opens the selected library memory page and can be snoozed', async () => {
+  const rpcCalls = [], opened = []
+  const savedOpen = globalThis.window.open
+  globalThis.window.location = { href: 'http://host/app' }
+  globalThis.window.open = url => { opened.push(String(url)); return { focus() {} } }
+  const ctx = fakeCtx({ rpcCalls, answers: {
+    listEntityMergeReviews: payload => ({ ok: true, value: {
+      items: [{ sourceId: 'entity-a', targetId: 'entity-b', reviewToken: 'a'.repeat(64) }],
+      total: 8, totalExact: false,
+    } }),
+  } })
+  try {
+    globalThis.__dshMemuExports.apply(ctx)
+    const tab = registrations.filter(row => row.slot === 'sidebar.right.pane.tab').at(-1)
+    const element = tab.component({ ctx, t: key => key, sessionId: 'probe-session' })
+    const first = await renderPage(element.type, element.props, undefined, { remount: true })
+    for (const effect of first.effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    let tree = (await renderPage(element.type, element.props)).tree
+    const buttons = () => {
+      const found = []
+      walkNodes(tree, node => { if (node.type === 'button') found.push(node) })
+      return found
+    }
+    const review = rpcCalls.find(row => row.endpoint === 'listEntityMergeReviews')
+    assert.deepEqual(review.payload, { libraryId: 'lib-1', sessionId: 'probe-session', limit: 1, reviewState: 'human' })
+    assert.ok(treeText(tree).includes('entityReviewSidebarTitle'), 'the unresolved-candidate reminder is visible')
+    buttons().find(node => node.props.children === 'entityReviewSidebarOpen').props.onClick()
+    assert.equal(opened.length, 1)
+    assert.ok(opened[0].includes('libraryId=lib-1') && opened[0].endsWith('#/settings/memories'),
+      'the reminder opens the WebUI memory page for the bound library, not diagnostics')
+    buttons().find(node => node.props.children === 'entityReviewSidebarLater').props.onClick()
+    tree = (await renderPage(element.type, element.props)).tree
+    assert.ok(!treeText(tree).includes('entityReviewSidebarTitle'), 'Later hides this unchanged candidate set')
+  } finally {
+    globalThis.window.open = savedOpen
+  }
+})
+
+test('consolidation alert keeps two columns and wraps its controls', () => {
   const src = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  assert.match(src, /\.dshm-consolidation-columns\{[^}]*grid-template-columns:repeat\(auto-fit,minmax\(min\(100%,240px\),1fr\)\)/)
+  // 契约：侧栏里始终是失败/成功两列（用户明确要求两列更好扫读）。
+  // 早先用 auto-fit+minmax(240px) 在窄侧栏里会退化成单列，那正是被投诉的“并成一列”。
+  assert.match(src, /\.dshm-consolidation-columns\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/)
   assert.match(src, /\.dshm-consolidation-meta\{[^}]*flex-wrap:wrap/)
   assert.match(src, /\.dshm-consolidation-column-head\{[^}]*flex-wrap:wrap/)
   assert.match(src, /\.dshm-consolidation-label\{[^}]*text-overflow:ellipsis/)
@@ -750,6 +846,9 @@ test('the memory browser decides pending reviews in place', async () => {
     assert.equal(reviewTab.length, 1, 'the review pool tab did not render')
     reviewTab[0].props.onClick()
     tree = (await renderPage(settings.component, { ctx, t: (key) => key }, 5)).tree
+    for (const effect of effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = (await renderPage(settings.component, { ctx, t: (key) => key }, 5)).tree
     const buttons = []
     walkNodes(tree, (node) => {
       if (typeof node.type === 'function' && (node.props?.children === 'accept' || node.props?.children === 'reject')) buttons.push(node)
@@ -814,6 +913,10 @@ test('the memory wall drawer decides pending reviews without leaving the wall', 
     assert.equal(poolTab.length, 1, 'the wall review pool tab did not render')
     poolTab[0].props.onClick()
     tree = (await renderPage(settings.component, { ctx, t: (key) => key }, 9)).tree
+    treeText(tree)
+    for (const effect of effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    tree = (await renderPage(settings.component, { ctx, t: (key) => key }, 9)).tree
     const cards = []
     walkNodes(tree, (node) => {
       if (node.type === 'button' && String(node.props?.className || '').includes('dshm-wall-item')) cards.push(node)
@@ -846,9 +949,8 @@ test('the memory wall drawer decides pending reviews without leaving the wall', 
   }
 })
 
-test('the browse search box filters the loaded library in place', async () => {
-  // 搜索是纯前端的：它只过滤已经拉回来的那一页，不新发 RPC。库一切换就清空，
-  // 否则上一个库的关键词会把当前库筛成「空库」。
+test('the browse search box asks the server after debounce and labels loaded counts', async () => {
+  // 搜索必须覆盖未加载的正文；服务端负责筛选，清空查询也要开启新的快照。
   const originalGetState = RPC_ANSWERS.getState
   const originalSettingsState = RPC_ANSWERS.getSettingsState
   const loaded = { ...EMPTY_STATE, libraries: [{ id: 'lib-1', name: 'demo', scopeKey: '/proj/demo', privateCount: 2 }] }
@@ -863,7 +965,10 @@ test('the browse search box filters the loaded library in place', async () => {
   }
   try {
     const rpcCalls = []
-    const ctx = fakeCtx({ rpcCalls })
+    const ctx = fakeCtx({ rpcCalls, answers: { browseLibrary: payload => {
+      const files = RPC_ANSWERS.browseLibrary.files.filter(file => !payload.query || file.title.includes(payload.query))
+      return { ok: true, value: { source: 'index', files, total: files.length, snapshotRevision: payload.query || 'all' } }
+    } } })
     globalThis.__dshMemuExports.apply(ctx)
     const settings = registrations.filter((r) => r.slot === 'settings.section').pop()
     const props = { ctx, t: (key) => key }
@@ -905,17 +1010,30 @@ test('the browse search box filters the loaded library in place', async () => {
     walkNodes(tree, (node) => { if (node.type === 'input' && node.props?.placeholder === 'browseSearchPlaceholder') box.push(node) })
     assert.equal(box.length, 1, 'no search box under 当前记忆库')
     box[0].props.onChange({ target: { value: 'attic' } })
+    await render(5)
+    for (const effect of effects) effect.fn()
+    assert.equal(rpcCalls.filter(call => call.endpoint === 'browseLibrary').length, 0, 'typing waits for trailing debounce')
+    await new Promise(resolve => setTimeout(resolve, 280))
+    await render(5)
+    for (const effect of effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
     const filteredTree = (await render(5)).tree
     assert.deepEqual(snapshot(filteredTree), { rows: 1, titles: ['the attic'] }, 'the filter keeps only the matching row')
-    assert.match(treeText(filteredTree), /1 \/ 2/, 'the counter says how much of the library the filter kept')
-    assert.match(treeText(filteredTree), /browseActiveTab \(1\)/, 'the tab counts follow the filter, not the whole library')
-    assert.deepEqual(rpcCalls, [], 'filtering an already loaded library must not re-fetch it')
+    assert.match(treeText((await render(5)).tree), /memoryLoaded 1 \/ 1/, 'the counter names loaded rows and server query total')
+    assert.match(treeText((await render(5)).tree), /browseActiveTab \(memoryLoaded 1\)/, 'tab counts explicitly describe the loaded subset')
+    assert.equal(rpcCalls.filter(call => call.endpoint === 'browseLibrary').at(-1).payload.query, 'attic')
     box[0].props.onChange({ target: { value: 'no-such-memory' } })
-    assert.match(treeText((await render(5)).tree), /browseActiveTab \(0\)/, 'a query that matches nothing empties the tab counts')
+    assert.match(treeText((await render(5)).tree), /browseActiveTab \(memoryLoaded 0\)/, 'an unsettled query cannot display an old query count')
     const clear = []
     walkNodes((await render(5)).tree, (node) => { if (node.type === 'button' && node.props?.children === 'browseSearchClear') clear.push(node) })
     assert.equal(clear.length, 1, 'no way to clear the query')
     clear[0].props.onClick()
+    await render(5)
+    for (const effect of effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 280))
+    await render(5)
+    for (const effect of effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
     assert.deepEqual(snapshot((await render(5)).tree), before, 'clearing the query brings the library back')
   } finally {
     RPC_ANSWERS.getState = originalGetState
@@ -971,6 +1089,42 @@ test('the WebUI buttons open a new tab and never navigate this one', async () =>
     globalThis.window.open = originalWindow.open
     globalThis.window.location = originalWindow.location
   }
+})
+
+test('the browser relations entry routes the chosen library without mounting legacy graph management', async () => {
+  const rpcCalls = [], opened = [], savedOpen = globalThis.window.open
+  const ctx = fakeCtx({ rpcCalls, answers: { getSettingsState: { ...EMPTY_STATE, libraries: [{ id: 'lib-a', name: 'A' }, { id: 'lib-b', name: 'B' }] } } })
+  try {
+    globalThis.__dshMemuExports.apply(ctx)
+    const settings = registrations.filter(row => row.slot === 'settings.section').pop()
+    const props = { ctx, t: key => key }
+    const first = await renderPage(settings.component, props, undefined, { remount: true })
+    collectPageHook()
+    for (const effect of first.effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const pickers = [], tabs = []
+    walkNodes((await renderPage(settings.component, props, 5)).tree, node => {
+      if (node.type === 'select' && node.props.value === 'lib-a') pickers.push(node)
+      if (node.props?.role === 'tab' && node.props.children === 'relations') tabs.push(node)
+    })
+    pickers[0].props.onChange({ target: { value: 'lib-b' } })
+    tabs[0].props.onClick()
+    const legacy = [], buttons = []
+    const pass = await renderPage(settings.component, props, 5)
+    walkNodes(pass.tree, node => {
+      if (node.type?.name === 'GraphPanel') { legacy.push(node); return false }
+      if (node.type === 'button' && node.props.children === 'openGraphStudio') buttons.push(node)
+    })
+    for (const effect of pass.effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(legacy.length, 0)
+    assert.equal(buttons.length, 1)
+    assert.ok(!rpcCalls.some(row => ['listEntities', 'suggestEntityMerges', 'getAnchorCandidates', 'mergeEntities'].includes(row.endpoint)))
+    globalThis.window.open = url => { opened.push(url); return { focus() {} } }
+    buttons[0].props.onClick()
+    assert.match(opened[0], /[?&]libraryId=lib-b(?:&|#)/)
+    assert.ok(opened[0].endsWith('#/settings/graph'))
+  } finally { globalThis.window.open = savedOpen }
 })
 
 test('the sidebar and the settings page hand out the same WebUI button', async () => {
@@ -1623,6 +1777,9 @@ test('the memory wall global block bulk-archives and the drawer deletes global e
     const archivedTab = view.tabs.find((node) => String(node.props?.children || '').startsWith('browseArchivedTab'))
     archivedTab.props.onClick()
     view = collect((await renderPage(settings.component, props, 9)).tree)
+    for (const effect of effects) effect.fn()
+    await tick(); await tick()
+    view = collect((await renderPage(settings.component, props, 9)).tree)
     assert.equal(view.cards.length, 1)
     view.cards[0].props.onClick()
     await tick(); await tick()
@@ -1911,8 +2068,7 @@ test('a failed first fetch turns into a retry card, not an endless skeleton', as
   assert.ok(!text.includes('initMemory'), 'a failed read must not be reported as "no memory library"')
 })
 
-// offset 分页按 updatedAt 排序：两批之间有人写入/归档时，后一批会重复上一批已经出现
-// 过的条目。首批 60 之后必然要拉第二批，所以去重是必需的不是优化。
+// Snapshot-change, duplicate-page and observer behavior lives in client-pagination.test.mjs.
 
 // Exercise the real async closures with controlled replies, without mounting unrelated hooks.
 function reviewClientClosure(start, end, dependencies, callback = false) {
@@ -1924,21 +2080,12 @@ function reviewClientClosure(start, end, dependencies, callback = false) {
   return new Function(...Object.keys(dependencies), 'return ' + source.slice(from + start.length, to).trim().replace(/;$/, '') + (callback ? '\n}' : ''))(...Object.values(dependencies))
 }
 
-test('wall pagination consumes raw rows and continues past a fully duplicate page', async () => {
-  const rows = Array.from({ length: 300 }, (_, n) => ({ id: 'review-' + n, libraryId: 'lib-1' }))
-  const tail = { id: 'review-tail', libraryId: 'lib-1' }
-  const calls = [], snapshots = []
-  const pages = new Map([[0, rows.slice(0, 60)], [60, rows], [360, rows], [660, [tail]]])
-  const stream = reviewClientClosure('const stream = ', '        const load = async', {
-    call: async (_method, args) => { calls.push(args); return { total: 661, items: pages.get(args.offset) || [] } },
-    current: () => true, setData: value => snapshots.push(value), setError: () => {}, wallDomain: '',
-  })
-  await stream('lib-1')
-  assert.deepEqual(calls.map(row => row.offset), [0, 60, 360, 660])
-  assert.deepEqual(calls.map(row => row.limit), [60, 300, 300, 300])
-  assert.equal(snapshots.at(-1).items.length, 301)
-  assert.ok(snapshots.at(-1).items.some(row => row.id === tail.id), 'tail after duplicate page must be present')
-  assert.equal(new Set(snapshots.at(-1).items.map(row => row.libraryId + ':' + row.id)).size, 301)
+test('wall paging uses shared snapshot controls instead of draining a background stream', () => {
+  const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const wall = source.slice(source.indexOf('    function MemoryWallPanel('), source.indexOf('    function LexiconPanel('))
+  assert.match(wall, /useMemoryPages\(\{ call, method: 'browseWall'/)
+  assert.match(wall, /h\(MemoryPageMore, \{ pager, loaded: items.length, t \}\)/)
+  assert.ok(!wall.includes('const stream ='), 'the wall cannot loop through all pages on mount')
 })
 
 function reviewRefresh(sessionId, overrides = {}) {
@@ -1950,6 +2097,54 @@ function reviewRefresh(sessionId, overrides = {}) {
     setLoadFailed: () => {}, setLoadedFor: () => {}, ...overrides,
   }, true)
 }
+
+function curationSubmit(overrides = {}) {
+  const owner = overrides.curationOwner || { key: 'selection-a' }
+  return reviewClientClosure('const startSelectedCuration = ', '      const setSetting = ', {
+    curationOwner: owner, curationSelection: { current: owner }, curationPending: { current: false },
+    curationParent: '', sessions: [{ id: 'first-live', live: true }, { id: 'chosen-live', live: true }, { id: 'cold', live: false }],
+    selected: ['source-only'], setBusy() {}, setError() {}, setJob() {}, setSelected() {}, refresh: async () => {},
+    t: key => key, call: async () => ({ id: 'job', status: 'running' }), ...overrides,
+  })
+}
+
+test('global curation requires an explicitly selected live executor separate from its sources', async () => {
+  const calls = [], errors = []
+  const deps = { call: async (method, payload) => { calls.push({ method, payload }); return { id: 'job' } }, setError: error => errors.push(error) }
+  await curationSubmit(deps)()
+  await curationSubmit({ ...deps, curationParent: 'cold' })()
+  assert.equal(calls.length, 0, 'neither an empty nor an offline executor falls back to the first live session')
+  assert.deepEqual(errors, ['curationExecutorPick', 'curationExecutorPick'])
+  await curationSubmit({ ...deps, curationParent: 'chosen-live' })()
+  assert.deepEqual(calls, [{ method: 'generateGlobal', payload: { sessionId: 'chosen-live', sessionIds: ['source-only'] } }])
+})
+
+test('queued global curation captures executor and sources and cannot clear a later selection', async () => {
+  let release
+  const reply = new Promise(resolve => { release = resolve }), calls = [], published = []
+  const owner = { key: 'selection-a' }, selection = { current: owner }, pending = { current: false }, sources = ['source-only']
+  const submit = curationSubmit({ curationParent: 'chosen-live', selected: sources, curationOwner: owner, curationSelection: selection, curationPending: pending,
+    call: (method, payload) => { calls.push({ method, payload }); return reply }, setJob: value => published.push(value),
+    setSelected: value => published.push(value), refresh: async () => published.push('refresh') })
+  const saving = submit()
+  await submit()
+  sources.push('later-source'); selection.current = { key: 'selection-a' }
+  release({ id: 'old-job' }); await saving
+  assert.deepEqual(calls, [{ method: 'generateGlobal', payload: { sessionId: 'chosen-live', sessionIds: ['source-only'] } }])
+  assert.deepEqual(published, [], 'the previous executor completion does not overwrite the new source draft or job')
+  assert.equal(pending.current, false)
+})
+
+test('a stale curation submit or error cannot address a newly selected executor', async () => {
+  let reject
+  const owner = { key: 'selection-a' }, reply = new Promise((_resolve, no) => { reject = no }), selection = { current: owner }, errors = [], calls = []
+  const submit = curationSubmit({ curationParent: 'chosen-live', curationOwner: owner, curationSelection: selection,
+    call: (_method, payload) => { calls.push(payload); return reply }, setError: value => errors.push(value) })
+  const saving = submit(); selection.current = { key: 'selection-b' }; reject(new Error('old executor failure')); await saving
+  await submit()
+  assert.equal(calls.length, 1)
+  assert.deepEqual(errors, [])
+})
 
 test('a late sidebar response cannot publish under a different current conversation', async () => {
   let release

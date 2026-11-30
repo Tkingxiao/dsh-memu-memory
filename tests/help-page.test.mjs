@@ -1,4 +1,4 @@
-// 帮助页与首次安装引导 + 实体孤立分组的渲染断言。
+// 帮助页与首次安装引导，以及统一关系管理入口的渲染断言。
 // 沿用 client-render.test.mjs 的最小 React 运行时：一个在渲染期 throw 的页面块就是
 // 白屏，必须在构建期失败而不是静默白板。每一页都渲染，因为块只在选中该页时挂载。
 import test from 'node:test'
@@ -108,7 +108,7 @@ function fakeCtx(answers = {}) {
       rpc: {
         call: async (path, endpoint, payload) => {
           rpcCalls.push({ endpoint, payload })
-          return { ok: true, value: merged[endpoint] ?? {} }
+          return { ok: true, value: typeof merged[endpoint] === 'function' ? await merged[endpoint](payload) : merged[endpoint] ?? {} }
         },
       },
     },
@@ -193,7 +193,7 @@ function settingsComponent() {
   return registration.component
 }
 
-test('all thirteen settings pages render, and the nav carries the help entry', async () => {
+test('all fifteen settings pages render, and the nav carries help and diagnostics', async () => {
   const ctx = fakeCtx()
   globalThis.__dshMemuHelpExports.apply(ctx)
   const component = settingsComponent()
@@ -202,8 +202,8 @@ test('all thirteen settings pages render, and the nav carries the help entry', a
   await mountAndSettle(component, props)
   collectPageHook()
 
-  const NAV = ['pageOverview', 'pageConnection', 'pageSettings', 'pageFolders', 'pageLibraries', 'pageBrowser', 'pageGlobal', 'pagePrompts', 'pageStats', 'pageMemories', 'pageLogs', 'pageLexicon', 'pageHelp']
-  for (let page = 0; page < 13; page++) {
+  const NAV = ['pageOverview', 'pageConnection', 'pageSettings', 'pageFolders', 'pageLibraries', 'pageBrowser', 'pageGlobal', 'pagePrompts', 'pageStats', 'pageMemories', 'pageGraph', 'pageLogs', 'pageLexicon', 'pageHelp', 'pageDiagnostics']
+  for (let page = 0; page < 15; page++) {
     const { tree } = renderAt(component, props, page)
     const text = treeText(tree)
     assert.match(String(tree.props?.className), /dshm-root/, `page ${page} did not render the shell`)
@@ -232,7 +232,7 @@ test('the deep link #/settings/help lands on the help page when standalone', asy
   window.location.hash = ''
 })
 
-test('the help page shows five steps, eleven FAQ details and the feedback actions', async () => {
+test('the help page shows seven tutorial steps, eleven FAQ details and the feedback actions', async () => {
   const component = settingsComponent()
   const props = { ctx: fakeCtx(), t: (key) => key }
   await mountAndSettle(component, props)
@@ -240,7 +240,8 @@ test('the help page shows five steps, eleven FAQ details and the feedback action
 
   const { tree } = renderAt(component, props, 13)
   const text = treeText(tree)
-  for (const step of [1, 2, 3, 4, 5]) assert.ok(text.includes(`helpStep${step}`), `quick start step ${step} is missing`)
+  for (const step of [1, 2, 3, 4, 5, 6, 7]) assert.ok(text.includes(`helpStep${step}Title`), `tutorial step ${step} is missing`)
+  for (const key of ['helpStep1Expected', 'helpStep1Trouble', 'helpTutorialNext', 'helpTutorialDiagnose']) assert.ok(text.includes(key), `tutorial guidance ${key} is missing`)
   for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
     assert.ok(text.includes(`helpFaq${n}`), `FAQ item ${n} is missing`)
     assert.ok(text.includes(`helpFaq${n}A`), `FAQ answer ${n} is missing`)
@@ -249,21 +250,111 @@ test('the help page shows five steps, eleven FAQ details and the feedback action
   assert.ok(text.includes('helpOpenIssue'), 'the issue button is missing')
   assert.ok(text.includes('helpCopyDiagnostics'), 'the copy-diagnostics button is missing')
   assert.ok(text.includes('helpDocs'), 'the docs link is missing')
-  // FAQ 用 11 个 <details> 折叠；quick start 的每一步都带「前往 →」跳转按钮
-  //（第 2 步是会话侧动作，只给文案，不带跳转 → 4 个按钮）。
+  // Only the selected lesson is expanded; the reference FAQ stays available.
   const details = []
   walkNodes(tree, (node) => {
     if (node.type === 'details') details.push(node)
   })
   assert.equal(details.length, 11, `expected eleven FAQ details, found ${details.length}`)
-  assert.equal((text.match(/helpGoTo/g) || []).length, 4, 'four of the five steps jump, the bind step cannot')
-  // 不新增 RPC：复制诊断只序列化 getSettingsState 的既有快照（state 优先，缺了才补拉）。
+  assert.equal((text.match(/helpGoTo/g) || []).length, 1, 'only the selected lesson has its task navigation button')
   const src = clientSource
   assert.ok(src.includes('https://github.com/Tkingxiao/dsh-memu-memory/issues/new'), 'the issue URL is wired')
   assert.ok(src.includes('https://github.com/Tkingxiao/dsh-memu-memory#readme'), 'the docs URL is wired')
-  assert.match(src, /const snapshot = state \|\| await call\('getSettingsState', \{\}\)/, 'diagnostics reuse getSettingsState instead of a new RPC')
+  assert.match(src, /call\('getDiagnosticReport', \{ limit: 100 \}\)/, 'help and diagnostics use the bounded server-redacted report')
+  const copy = src.slice(src.indexOf('const copyDiagnostics ='), src.indexOf('// 教程状态'))
+  assert.ok(!/snapshot\.settings|snapshot\.libraries|getSettingsState/.test(copy), 'support export cannot serialize raw settings or library paths')
   assert.match(src, /helpStep1[\s\S]*PAGE\.libraries[\s\S]*helpStep3[\s\S]*PAGE\.settings[\s\S]*helpStep4[\s\S]*PAGE\.memories[\s\S]*helpStep5[\s\S]*PAGE\.lexicon/, 'the steps point at the documented pages')
   assert.match(src, /\{ key: 'helpStep2', to: null \}/, 'the bind step stays a text-only step')
+})
+
+test('diagnostics show version evidence, layers and complete bounded errors; support copy uses the redacted report', async () => {
+  const component = settingsComponent()
+  const stack = '    at readIndex (lib/state.js:12:3)\n'.repeat(60) + 'stack-end-sentinel'
+  const report = {
+    schemaVersion: 1, redacted: true, generatedAt: '2026-11-30T10:00:00.000Z',
+    runtime: { host: { version: '0.2.2-rc.5', source: 'running-entry/package.json' }, plugin: { version: '1.4.4' }, node: { version: 'v24.15.0', modules: '137' }, os: { platform: 'win32', arch: 'x64', release: '10.0.1' } },
+    components: Object.fromEntries(['host', 'plugin', 'engine', 'vector', 'state', 'rpc', 'workers'].map(key => [key, { status: key === 'engine' ? 'error' : key === 'workers' ? 'unknown' : 'observed', source: key, evidence: { numericCount: 12 }, code: key === 'engine' ? 'ENGINE_FIXTURE' : null, action: 'Inspect evidence first' }])),
+    health: { limitations: ['metadata is not an execution test'] },
+    text: '{"schemaVersion":1,"redacted":true,"technicalOnly":true}',
+  }
+  const failure = { id: 'diag-fixture', level: 'error', scope: 'storage', layer: 'state', code: 'INDEX_FIXTURE', message: 'failed to read index', operation: 'read-index', correlationId: 'rpc-fixture-1',
+    error: { code: 'EACCES', stack, causes: [{ code: 'EPERM' }] }, context: { attempt: 2 }, detail: { bytes: 64 }, retry: { retryable: true, afterMs: 30000 }, action: 'Inspect file permissions' }
+  const props = { ctx: fakeCtx({
+    getSettingsState: { ...EMPTY_STATE, settings: { apiKey: 'must-never-export' } },
+    getDiagnostics: { items: [failure], stats: { total: 1, counts: { error: 1 } } },
+    getDiagnosticReport: report, runEnvironmentCheck: { items: [], autoRepairs: [] },
+  }), t: key => key }
+  await mountAndSettle(component, props)
+  collectPageHook()
+  assert.equal(rpcCalls.filter(row => row.endpoint === 'getDiagnosticReport').length, 0, 'unrelated pages do not fetch the diagnostic snapshot')
+  const first = renderAt(component, props, 14)
+  for (const effect of first.effects) effect.fn()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const { tree } = renderAt(component, props, 14)
+  const nodes = []
+  walkNodes(tree, node => { nodes.push(node) })
+  const text = treeText(tree)
+  for (const evidence of ['0.2.2-rc.5', '1.4.4', 'v24.15.0', 'win32', 'running-entry/package.json', 'stack-end-sentinel', 'EACCES', 'EPERM', 'rpc-fixture-1', 'read-index', '30000']) assert.ok(text.includes(evidence), `missing diagnostic evidence ${evidence}`)
+  assert.deepEqual(nodes.filter(node => node.props?.['data-diag-layer']).map(node => node.props['data-diag-layer']), ['host', 'plugin', 'engine', 'vector', 'state', 'rpc', 'workers'])
+  assert.ok(text.includes('diagStatusUnknown'), 'unknown workers must not appear healthy')
+  assert.ok(!text.includes('must-never-export'))
+  let copied = null
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async value => { copied = value } } } })
+  try {
+    await nodes.find(node => node.type === 'button' && node.props.children === 'diagCopyAll').props.onClick()
+    assert.equal(copied, report.text)
+    const before = rpcCalls.filter(row => row.endpoint === 'clearDiagnostics').length
+    await nodes.find(node => node.type === 'button' && node.props.children === 'diagClear').props.onClick()
+    assert.equal(rpcCalls.filter(row => row.endpoint === 'clearDiagnostics').length, before, 'diagnostic evidence removal requires a second click')
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'navigator', previous)
+    else delete globalThis.navigator
+  }
+})
+
+test('tutorial navigation changes lessons, preserves scope, and routes each action to its real page', async () => {
+  const component = settingsComponent()
+  const props = { ctx: fakeCtx(), t: key => key }
+  await mountAndSettle(component, props)
+  collectPageHook()
+  const before = rpcCalls.length
+  const collect = tree => {
+    const nodes = []
+    walkNodes(tree, node => { nodes.push(node) })
+    return nodes
+  }
+  const render = () => {
+    const { tree } = renderAt(component, props, 13)
+    return { tree, nodes: collect(tree) }
+  }
+  let view = render()
+  const button = (label, current = view) => current.nodes.find(node => node.type === 'button' && node.props.children === label)
+  assert.equal(button('helpTutorialPrevious').props.disabled, true)
+  for (let index = 1; index <= 7; index++) {
+    assert.equal(view.nodes.find(node => node.props?.['aria-current'] === 'step').props.title, `helpStep${index}Title`)
+    const lesson = view.nodes.find(node => node.props?.['data-help-action'])
+    assert.equal(lesson.props['data-help-action'], `helpStep${index}`)
+    assert.equal(button('helpGoTo') !== undefined, index !== 2, 'binding remains a host conversation action')
+    assert.match(treeText(view.tree), new RegExp(`helpStep${index}Expected[\\s\\S]*helpStep${index}Trouble`))
+    assert.equal(button('helpTutorialNext').props.disabled, index === 7)
+    if (index < 7) { button('helpTutorialNext').props.onClick(); view = render() }
+  }
+  button('helpTutorialPrevious').props.onClick()
+  view = render()
+  assert.equal(view.nodes.find(node => node.props?.['aria-current'] === 'step').props.title, 'helpStep6Title')
+  const switches = view.nodes.filter(node => node.type === 'button' && node.props?.['aria-controls'] === 'dshm-help-lesson')
+  switches[1].props.onClick()
+  view = render()
+  assert.equal(button('helpGoTo'), undefined)
+  switches[6].props.onClick()
+  view = render()
+  button('helpGoTo').props.onClick()
+  assert.equal(hooks[pageHookIndex], 10, 'the graph lesson opens the graph page')
+  view = render()
+  button('helpTutorialDiagnose').props.onClick()
+  assert.equal(hooks[pageHookIndex], 14, 'troubleshooting opens diagnostics')
+  assert.equal(rpcCalls.length, before, 'reading lessons and navigating does not mutate library, scope or settings')
 })
 
 test('the detailed help sections and label table render between quick start and FAQ', async () => {
@@ -336,16 +427,14 @@ test('the first-run card shows only when no library exists yet', async () => {
   assert.ok(!treeText(loadedRun.tree).includes('firstRunTitle'), 'the first-run card must disappear once a library exists')
 })
 
-// GraphPanel 只在 browserBlock 的 relations 视图挂载，而嵌套组件只在树被展开时
-// 执行：先渲染并展开（初始化面板 hooks + 收集它的 fetch effects），跑完 effects
-// 落定后再渲染展开一次。注意最终树只能展开一次——walkNodes 和 treeText 各展开
-// 一遍会让第二次跑在错位的 hook 游标上，读出空状态。
+// Expand the current relations entry once: running nested components twice
+// would consume this minimal renderer's shared hook cursor twice.
 function walkAndText(node, sink, depth = 0) {
   if (node === null || node === undefined || depth > 400) return ''
   if (typeof node === 'string' || typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map((child) => walkAndText(child, sink, depth + 1)).join(' ')
   if (typeof node.type === 'function') return walkAndText(node.type(node.props), sink, depth + 1)
-  if (node.type === 'details' && String(node.props?.className || '').includes('dshm-graph-orphans')) sink.push(node)
+  sink.push(node)
   return `${node.props?.className || ''} ${walkAndText(node.props?.children, sink, depth + 1)}`
 }
 
@@ -364,53 +453,38 @@ async function relationsTree(component, props, pageHook, viewIndex) {
   cursor = 0
   forcedList = forced
   const tree = component(props)
-  const orphanDetails = []
-  const text = walkAndText(tree, orphanDetails)
-  return { text, orphanDetails }
+  const controls = []
+  const text = walkAndText(tree, controls)
+  return { text, controls }
 }
 
-test('orphan entities collapse into one details block; linked rows stay in the main list', async () => {
+test('relations routes to the unified studio without mounting the legacy full entity panel', async t => {
+  const previousHash = window.location.hash
+  t.after(() => { window.location.hash = previousHash })
+  window.location.hash = '#/settings/engine'
   const loaded = { ...EMPTY_STATE, libraries: [{ id: 'lib-1', name: 'demo', scopeKey: '/proj/demo', privateCount: 0 }] }
   const component = settingsComponent()
-  const props = { ctx: fakeCtx({
+  const props = { standalone: true, ctx: fakeCtx({
     getState: loaded,
     getSettingsState: loaded,
-    listEntities: {
-      items: [
-        { id: 'ent-linked', name: 'Linked', kind: 'person', aliases: [], linked: true },
-        { id: 'ent-ghost', name: 'Ghost', kind: 'person', aliases: [], linked: false },
-      ],
-      total: 2,
-    },
+    listEntities: () => { throw new Error('the relations entry must not load every entity') },
   }), t: (key) => key }
 
+  rpcCalls.length = 0
   await mountAndSettle(component, props)
   collectPageHook()
   const activeIndexes = hooks.map((value, index) => (value === 'active' ? index : -1)).filter((index) => index >= 0)
   assert.equal(activeIndexes.length, 1, 'expected exactly one "active" state (the browser view)')
-  const { text, orphanDetails } = await relationsTree(component, props, pageHookIndex, activeIndexes[0])
-  assert.equal(orphanDetails.length, 1, 'exactly one collapsed orphan group')
-  const summary = treeText(orphanDetails[0])
-  assert.match(summary, /orphanEntities/, 'the summary must carry the orphan label')
-  assert.match(summary, /orphanPruneHint/, 'the group must note the startup prune')
-  assert.match(summary, /entityDelete/, 'the orphan keeps its delete button inside the group')
-  assert.match(text, /Linked/, 'the linked entity is rendered by name')
-  assert.match(text, /Ghost/, 'the orphan entity is rendered by name')
-
-  // 没有孤立实体：不渲染折叠区；没有实体：给出 entityEmpty 空态。
-  const cleanProps = { ctx: fakeCtx({ getState: loaded, getSettingsState: loaded, listEntities: { items: [{ id: 'ent-ok', name: 'Ok', kind: 'person', aliases: [], linked: true }], total: 1 } }), t: (key) => key }
-  await mountAndSettle(component, cleanProps)
-  collectPageHook()
-  const cleanIndexes = hooks.map((value, index) => (value === 'active' ? index : -1)).filter((index) => index >= 0)
-  assert.equal(cleanIndexes.length, 1)
-  const clean = await relationsTree(component, cleanProps, pageHookIndex, cleanIndexes[0])
-  assert.equal(clean.orphanDetails.length, 0, 'no orphan group may render when every entity is linked')
-
-  const noneProps = { ctx: fakeCtx({ getState: loaded, getSettingsState: loaded, listEntities: { items: [], total: 0 } }), t: (key) => key }
-  await mountAndSettle(component, noneProps)
-  collectPageHook()
-  const noneIndexes = hooks.map((value, index) => (value === 'active' ? index : -1)).filter((index) => index >= 0)
-  assert.equal(noneIndexes.length, 1)
-  const none = await relationsTree(component, noneProps, pageHookIndex, noneIndexes[0])
-  assert.match(none.text, /entityEmpty/, 'an empty entity list shows the empty state')
+  const { text, controls } = await relationsTree(component, props, pageHookIndex, activeIndexes[0])
+  assert.match(text, /openGraphStudio/, 'the unified management entry is visible')
+  assert.match(text, /demo/, 'the selected library is named before navigation')
+  assert.doesNotMatch(text, /dshm-graph-orphans|entityDelete|entityEmpty/, 'legacy full entity forms must not remain reachable')
+  assert.deepEqual(rpcCalls.filter(row => ['listEntities', 'getAnchorCandidates', 'suggestEntityMerges', 'getGraph'].includes(row.endpoint)), [],
+    'merely opening relations must not start entity, candidate, anchor or graph scans')
+  const open = controls.find(node => node.type === 'button' && node.props?.title === 'openGraphStudioHint')
+  assert.ok(open && !open.props.disabled, 'the graph navigation action is enabled')
+  open.props.onClick()
+  assert.equal(hooks[pageHookIndex], 10, 'standalone navigation selects the actual graph page')
+  // Discovery and confirmed deletion of unlinked entities are covered through
+  // the reachable bounded GraphStudio manager in client-pagination.test.mjs.
 })

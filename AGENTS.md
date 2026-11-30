@@ -15,7 +15,7 @@
 1. **不改 DSH 源码**，只用插件、公开 service、RPC、slot；只用公开扩展点。宿主差异用能力探测（方法/字段存在性），不写版本号比较；宁可降级并留一行日志，也不 fail closed（→ `docs/host-adaptation.md`）。
 2. **不让主 agent 写全局记忆**：全局只由 curator 写，主 agent 只读。
 3. **记忆规则与动态记忆都走 plugin 消息**：当前版本不再注册 system prompt 段；静态 guide 在回合首步以 `<memory-guide rules="…">` 投放（`rulesKey` 处理切域/改稿/压缩丢失），动态记忆走独立 plugin 消息，保护 KV cache 并让注入可折叠。
-4. **不每步注入**：普通回合首步注入，记忆块紧跟人类消息之后；长工具回合只在出现尚未处理的真实人类消息批次时追加一次，另有受控的「回合中途补充召回」（默认每回合 ≤2 次、独立预算，见 `docs/memory-semantics.md` §8.4）。工具日志、心跳不算人类消息。
+4. **不每步注入**：普通回合首步注入，记忆块紧跟人类消息之后；长工具回合只在出现尚未处理的真实人类消息批次时追加一次，另有受控的「回合中途补充召回」（默认每回合 ≤2 次、独立子上限并服从同 turn 总额，见 `docs/memory-semantics.md` §8.4）。工具日志、心跳不算人类消息。
 5. **不自动删除记忆**：永久记忆移出 = 边缘化；删库必须显式确认；删会话默认只解绑。
 6. **Python 不装进系统解释器 / 用户 site-packages**，只装 `engine/<version>/venv`，且 venv 里不留 pip（`--without-pip` 建，再用基础 Python 的 `pip --python` 指进去装）。
 7. **不自动追最新 MemU**：只装声明版本，升级走新 venv + smoke + 切换 + 保留旧版。
@@ -89,6 +89,8 @@ npm run check                        # node --check + i18n + package.json + 文�
 | `docs/host-adaptation.md` | 宿主版本适配手册：事实来源、memu 的宿主面清单、新版本检查流程、隔离宿主验证方法与兼容注意事项 |
 | `docs/host-versions.md` | §13 跨版本事实台账：逐构建核对表（commit/证据等级/判定/结构指纹）、宿主面 × 版本矩阵、破坏性变更账本、装载与门禁、运行时指纹口径 |
 | `docs/pending-work.md` | §14 推迟项台账：有效限制、未验证边界及其前置条件 |
+| `docs/scale-performance.md` | P1 只读索引、派生缓存/回退、规模脚本与 1k–100k 测量证据及未达标边界 |
+| `docs/token-budget.md` | 同 turn 共享注入预算、整请求 usage 与记忆块估算边界、worker 域内系数及验证 |
 | `docs/client-conventions.md` | §7：两个壳一份实现、颜色 token、控件纪律、数据与刷新、文案与结构、图谱工作台（§7.6）、合成负载（§7.7） |
 | `docs/memory-semantics.md` | §8：三层、写入规则、全局记忆、注入（含预设会话首步 `<memory-guide>` 一次性投放）、提示词管理 |
 | `docs/env-and-commands.md` | §9：Windows 命令环境、CRLF 规范、本地 link、引擎安装与回滚、本地向量受管运行时的安装/状态命令（§9.5）、MemU CLI 事实 |

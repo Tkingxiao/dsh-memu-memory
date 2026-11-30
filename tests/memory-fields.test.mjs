@@ -61,7 +61,7 @@ test('context.occurredAt overrides sceneTime for the same write', async () => {
 test('month-end and unresolved relative wording are marked, not guessed', async () => {
   const { exec } = session('fields-precision')
   const monthEnd = await memory.privateRemember({ exec, title: '月底对账', content: '月底前把账对完。' })
-  assert.equal(monthEnd.entry.absolute_date, '2026-11-30')
+  assert.equal(monthEnd.entry.absolute_date, undefined)
   assert.equal(monthEnd.entry.date_precision, 'month')
 
   const fuzzy = await memory.privateRemember({ exec, title: '下周再说', content: '下周再讨论排期。' })
@@ -89,24 +89,36 @@ test('an explicit absolute_date overrides prose and an impossible date is refuse
 
 test('valid_from / valid_to hide an entry outside its window and never hide old entries without them', async () => {
   const { exec, sessionId } = session('fields-validity')
+  // Windows are relative to the day the suite runs: absolute 2026-xx literals made
+  // this test expire as soon as the wall clock left that month.
+  const day = (offset) => {
+    const date = new Date()
+    date.setHours(12, 0, 0, 0)
+    date.setDate(date.getDate() + offset)
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+  }
+  const expiredDay = day(-40)
+  const currentStart = day(-5)
+  const currentEnd = day(1)
+  const upcomingDay = day(2)
+  const now = Date.now()
   const expired = await memory.privateRemember({
-    exec, title: '旧地址', content: '她住在旧公寓。', absoluteDate: '2026-10-01', validTo: '2026-10-31',
+    exec, title: '旧地址', content: '她住在旧公寓。', absoluteDate: day(-60), validTo: expiredDay,
   })
   const upcoming = await memory.privateRemember({
-    exec, title: '新地址', content: '她下个月搬去新公寓。', absoluteDate: '2026-12-01', validFrom: '2026-12-01',
+    exec, title: '新地址', content: '她下个月搬去新公寓。', absoluteDate: upcomingDay, validFrom: upcomingDay,
   })
   const current = await memory.privateRemember({
-    exec, title: '当前住处', content: '她现在住在河边的房子。', absoluteDate: '2026-11-01', validFrom: '2026-11-01', validTo: '2026-11-30',
+    exec, title: '当前住处', content: '她现在住在河边的房子。', absoluteDate: currentStart, validFrom: currentStart, validTo: currentEnd,
   })
   const legacy = await memory.privateRemember({ exec, title: '没有日期的旧条目', content: '窗户是朝东的。' })
-  assert.equal(expired.entry.valid_to, '2026-10-31')
-  assert.equal(upcoming.entry.valid_from, '2026-12-01')
+  assert.equal(expired.entry.valid_to, expiredDay)
+  assert.equal(upcoming.entry.valid_from, upcomingDay)
 
-  const currentEligible = memory.isMemoryEligible(current.entry, { now: Date.parse('2026-11-06T12:00:00+08:00') })
-  assert.equal(currentEligible, true)
-  assert.equal(memory.isMemoryEligible(expired.entry, { now: Date.parse('2026-11-06T12:00:00+08:00') }), false)
-  assert.equal(memory.isMemoryEligible(upcoming.entry, { now: Date.parse('2026-11-06T12:00:00+08:00') }), false)
-  assert.equal(memory.isMemoryEligible(legacy.entry, { now: Date.parse('2026-11-06T12:00:00+08:00') }), true)
+  assert.equal(memory.isMemoryEligible(current.entry, { now }), true)
+  assert.equal(memory.isMemoryEligible(expired.entry, { now }), false)
+  assert.equal(memory.isMemoryEligible(upcoming.entry, { now }), false)
+  assert.equal(memory.isMemoryEligible(legacy.entry, { now }), true)
 
   const recalled = await memory.privateRecall({ exec, query: '公寓 住处 窗户', topK: 10, relevanceThreshold: 0 })
   const ids = recalled.files.map((file) => file.name)
@@ -114,7 +126,7 @@ test('valid_from / valid_to hide an entry outside its window and never hide old 
   assert.ok(ids.includes(legacy.id), 'an entry without a window is not filtered')
   assert.ok(!ids.includes(expired.id), 'a past valid_to is filtered')
   assert.ok(!ids.includes(upcoming.id), 'a future valid_from is filtered')
-  assert.equal(index(sessionId).entries[expired.id].valid_to, '2026-10-31', 'filtering is read-only')
+  assert.equal(index(sessionId).entries[expired.id].valid_to, expiredDay, 'filtering is read-only')
 })
 
 test('rewriting the text re-derives the date; the query resolves relative words too', async () => {

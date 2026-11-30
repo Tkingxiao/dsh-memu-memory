@@ -100,7 +100,7 @@ test('wrap 的 promise 去重：并发两次同 key，producer 只执行一次',
   const producer = async () => { runs += 1; await gate; return { n: runs } }
   const first = cache.wrap('k', producer)
   const joined = cache.wrap('k', producer)
-  assert.equal(first, joined, '同 key 在途合并复用同一个 promise')
+  assert.notEqual(first, joined, '同 key 合并计算，每个等待者使用独立的 promise')
   assert.equal(cache.stats().inflight, 1)
   release()
   const [x, y] = await Promise.all([first, joined])
@@ -110,6 +110,57 @@ test('wrap 的 promise 去重：并发两次同 key，producer 只执行一次',
   const stats = cache.stats()
   assert.equal(stats.misses, 1)
   assert.equal(stats.hits, 1, '在途合并计为一次命中')
+})
+
+test('在途合并为各等待者深拷贝，嵌套变异不污染彼此或缓存', async () => {
+  const cache = createRecallCache()
+  let release
+  let runs = 0
+  const gate = new Promise(resolve => { release = resolve })
+  const producer = async () => { runs += 1; await gate; return { files: [{ id: 'original', tags: ['kept'] }] } }
+  const first = cache.wrap('isolated', producer)
+  const second = cache.wrap('isolated', producer)
+  const third = cache.wrap('isolated', producer)
+  release()
+  const [a, b, c] = await Promise.all([first, second, third])
+  assert.equal(runs, 1)
+  assert.notEqual(a.files[0], b.files[0])
+  assert.notEqual(b.files[0], c.files[0])
+  a.files[0].id = 'changed-first'
+  b.files[0].tags.push('changed-second')
+  assert.equal(c.files[0].id, 'original')
+  assert.deepEqual(c.files[0].tags, ['kept'])
+  assert.deepEqual(cache.get('isolated'), { files: [{ id: 'original', tags: ['kept'] }] })
+})
+
+test('首个消费者同步修改结果也不能抢先污染在途等待者', async () => {
+  const cache = createRecallCache()
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const first = cache.wrap('immediate-mutation', async () => { await gate; return { nested: { value: 'original' } } })
+  const mutated = first.then(value => { value.nested.value = 'changed'; return value })
+  const joined = cache.wrap('immediate-mutation', () => assert.fail('must share producer'))
+  release()
+  assert.equal((await mutated).nested.value, 'changed')
+  assert.equal((await joined).nested.value, 'original')
+  assert.equal(cache.get('immediate-mutation').nested.value, 'original')
+})
+
+test('在途 producer 拒绝时所有等待者收到原错误，并允许重试', async () => {
+  const cache = createRecallCache()
+  let reject
+  const failure = new Error('shared producer failure')
+  const first = cache.wrap('failed', () => new Promise((resolve, no) => { reject = no }))
+  const joined = cache.wrap('failed', () => assert.fail('producer must be merged'))
+  const outcomes = Promise.allSettled([first, joined])
+  reject(failure)
+  for (const outcome of await outcomes) {
+    assert.equal(outcome.status, 'rejected')
+    assert.equal(outcome.reason, failure)
+  }
+  assert.equal(cache.stats().inflight, 0)
+  assert.equal(cache.stats().errors, 0)
+  assert.deepEqual(await cache.wrap('failed', () => ({ retried: true })), { retried: true })
 })
 
 test('producer 抛错：不缓存、原样透传，下次重新执行', async () => {
@@ -178,8 +229,10 @@ test('模块级单例存在且具备全部公开方法', () => {
     assert.equal(typeof recallCache[method], 'function', method)
   }
   assert.deepEqual(Object.keys(recallCache.stats()).sort(),
-    ['errors', 'evictions', 'generations', 'hits', 'inflight', 'lastError', 'misses', 'size', 'staleSkipped'])
-  assert.deepEqual(recallCacheStats(), recallCache.stats(), 'the stats reader is a snapshot of the singleton')
+    ['byteAccounting', 'bytes', 'errors', 'evictions', 'expirations', 'generations', 'hits', 'inflight', 'lastError', 'maxBytes', 'maxEntries', 'misses', 'oversized', 'size', 'staleSkipped', 'ttlMs'])
+  const { caches, ...own } = recallCacheStats()
+  assert.deepEqual(own, recallCache.stats(), 'the stats reader is a snapshot of the singleton')
+  assert.ok(caches.recall.maxBytes > 0, 'existing diagnostics expose shared bounded cache limits')
 })
 
 // ---------------------------------------------------------------- 接线部分

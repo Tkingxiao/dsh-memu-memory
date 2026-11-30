@@ -55,8 +55,35 @@ const silence = () => {
   return { lines, logger: { info: record('info'), warn: record('warn'), error: record('error'), log: record('info') } }
 }
 
+// WHATWG Fetch bad ports: an OS-assigned ephemeral port can still be refused by
+// Undici before any request reaches the healthy worker. Reserve/filter before
+// model startup so retries neither repeat adapter smoke calls nor hide HTTP errors.
+const FETCH_BAD_PORTS = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+  101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+  389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601,
+  636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+  6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+])
+const unusedPort = () => new Promise((resolve, reject) => {
+  const server = http.createServer()
+  server.once('error', reject)
+  server.listen(0, '127.0.0.1', () => {
+    const port = server.address().port
+    server.close(error => error ? reject(error) : resolve(port))
+  })
+})
+async function fetchPort(allocate = unusedPort) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const port = await allocate()
+    if (!FETCH_BAD_PORTS.has(port)) return port
+  }
+  throw new Error('no fetch-compatible test port after 8 attempts')
+}
+
 async function fixture({ adapter = fakeAdapter(), logger = silence().logger, ...overrides } = {}) {
   const worker = await startEmbeddingWorker({
+    port: overrides.port ?? await fetchPort(),
     modelDir,
     manifest: manifest(),
     runtimeDir: modelDir,
@@ -91,6 +118,17 @@ const rawCall = (baseUrl, { path: route = '/v1/embeddings', method = 'POST', hea
   request.on('error', reject)
   if (body !== null) request.write(body)
   request.end()
+})
+
+test('test port allocation skips Fetch bad ports, bounds retries and propagates socket errors', async () => {
+  const ports = [4190, 6000, 6667, 6679, 10080, 49152]
+  assert.equal(await fetchPort(async () => ports.shift()), 49152)
+  assert.equal(ports.length, 0)
+  let attempts = 0
+  await assert.rejects(fetchPort(async () => { attempts++; return 6000 }), /after 8 attempts/)
+  assert.equal(attempts, 8)
+  const denied = Object.assign(new Error('socket allocation denied'), { code: 'EACCES' })
+  await assert.rejects(fetchPort(async () => { throw denied }), error => error === denied)
 })
 
 test('a verified manifest is required; pending, unverified and missing directories are refused', async () => {

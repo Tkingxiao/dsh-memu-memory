@@ -17,6 +17,7 @@ process.env.DSH_MEMU_HOME = home
 const state = await import('../lib/state.js')
 const { registerRpc } = await import('../lib/rpc.js')
 const { standaloneHtml, standaloneAsset } = await import('../lib/webui.js')
+const graph = await import('../lib/graph.js')
 
 test.after(() => { state.flushState(); fs.rmSync(home, { recursive: true, force: true }) })
 
@@ -169,7 +170,8 @@ const RPC_IMPORT_SENTINEL = 'RPC-IMPORT-SENTINEL-4c8e11'
 
 const library = state.createLibrary({ name: 'auth-matrix', cwd: path.join(home, 'auth-matrix') })
 const sessionId = 'auth-session'
-state.setSessionBinding(sessionId, { libraryId: library.id, useLibrary: true, scopeKey: library.scopeKey })
+state.setSessionBinding(sessionId, { libraryId: library.id, useLibrary: true, useGlobal: true, scopeKey: library.scopeKey,
+  memoryContext: { characterId: 'auth-character' } })
 state.updatePrivateIndex(library.id, (index) => {
   index.entries['mem-auth-sentinel'] = {
     title: 'auth sentinel', content: SENTINEL, status: 'active', layer: 'long_term',
@@ -178,6 +180,58 @@ state.updatePrivateIndex(library.id, (index) => {
   }
 })
 state.flushState()
+
+test('graph entity RPCs preserve session scope and filter secret/context-only references over HTTP', async () => {
+  const now = new Date().toISOString()
+  const seed = (id, visibility, context = undefined) => {
+    state.updatePrivateIndex(library.id, index => {
+      index.entries[id] = { title: id, content: 'graph authorization fixture', status: 'active', layer: 'long_term',
+        visibility, disclosure: 'can_tell', source: 'user_said', ...(context ? { context } : {}),
+        createdAt: now, updatedAt: now }
+    })
+  }
+  seed('mem-graph-auth-visible', 'shared')
+  seed('mem-graph-auth-secret', 'secret')
+  seed('mem-graph-auth-context', 'shared', { characterId: 'other-character' })
+  const visible = graph.createEntity({ libraryId: library.id, name: 'Visible graph entity', aliases: ['visible-alias'], status: 'confirmed' })
+  const secret = graph.createEntity({ libraryId: library.id, name: 'Secret-only graph entity', aliases: ['secret-alias'], status: 'confirmed' })
+  const hidden = graph.createEntity({ libraryId: library.id, name: 'Context-only graph entity', aliases: ['context-alias'], status: 'confirmed' })
+  for (const [memoryId, entity] of [['mem-graph-auth-visible', visible], ['mem-graph-auth-secret', secret], ['mem-graph-auth-context', hidden]]) {
+    graph.linkEntries({ libraryId: library.id, fromId: memoryId, toId: entity.id, kind: 'person', note: 'Authorization fixture edge.' })
+  }
+
+  for (const prefix of prefixes) {
+    const post = payload => send(prefix.route, prefix.base + '/listEntities', {
+      method: 'POST', body: envelope('listEntities', payload),
+    })
+    const authorized = await post({ libraryId: library.id, sessionId, entityId: secret.id })
+    assert.equal(authorized.res.status, 200)
+    const result = JSON.parse(authorized.res.text).result
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.value.items, [], `${prefix.name}: exact reads must not reveal entities referenced only by secret memory`)
+
+    const contextHidden = await post({ libraryId: library.id, sessionId, entityId: hidden.id })
+    assert.equal(JSON.parse(contextHidden.res.text).result.value.items.length, 0,
+      `${prefix.name}: exact reads must honor the bound conversation context`)
+
+    const allowed = await post({ libraryId: library.id, sessionId, entityId: visible.id })
+    const visibleItems = JSON.parse(allowed.res.text).result.value.items
+    assert.equal(visibleItems.length, 1)
+    assert.equal(visibleItems[0].id, visible.id)
+    assert.deepEqual(visibleItems[0].aliases, ['visible-alias'])
+
+    state.setSessionBinding(sessionId, { useLibrary: false })
+    const disabled = await post({ libraryId: library.id, sessionId, entityId: visible.id })
+    state.setSessionBinding(sessionId, { useLibrary: true })
+    const disabledResult = JSON.parse(disabled.res.text).result
+    assert.equal(disabledResult.ok, false, `${prefix.name}: private-memory off cannot degrade to unscoped management`)
+    assert.match(disabledResult.error.message, /disabled|off|enable|private|memory/i)
+
+    // Explicit session-less management remains a separate capability-authorized path.
+    const managed = await post({ libraryId: library.id, entityId: secret.id })
+    assert.deepEqual(JSON.parse(managed.res.text).result.value.items.map(row => row.id), [secret.id])
+  }
+})
 
 test('UI and assets: both registered prefixes authorize, and 401/403 never serve or read', async () => {
   const cases = [
@@ -525,7 +579,9 @@ const matrixRows = [
   // 工单 F：实体合并的读写面。合并矩阵只验证路由授权：不存在的实体在 200
   // 业务信封里报 unknown entity，403 必须在 dispatch 之前发生。
   { endpoint: 'suggestEntityMerges', operation: 'read', payload: (lib) => ({ libraryId: lib.id }) },
+  { endpoint: 'listEntityMergeReviews', operation: 'read', payload: (lib) => ({ libraryId: lib.id, limit: 20 }) },
   { endpoint: 'mergeEntities', operation: 'write', payload: (lib) => ({ libraryId: lib.id, targetId: 'ent-matrix-target', sourceIds: ['ent-matrix-source'] }) },
+  { endpoint: 'setEntityMergeRejection', operation: 'write', payload: (lib) => ({ libraryId: lib.id, sourceId: 'ent-matrix-source', targetId: 'ent-matrix-target', rejected: true, confirmed: true }) },
   { endpoint: 'addMemory', operation: 'write', payload: (lib) => ({ libraryId: lib.id, content: 'matrix write body' }) },
   { endpoint: 'updateMemory', operation: 'write', payload: (lib) => ({ libraryId: lib.id, id: 'mem-matrix-scratch', patch: { title: 'matrix retitled' } }) },
   { endpoint: 'archiveMemory', operation: 'archive', payload: (lib) => ({ libraryId: lib.id, id: 'mem-matrix-scratch' }) },

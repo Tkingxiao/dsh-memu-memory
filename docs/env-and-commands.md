@@ -49,7 +49,15 @@ node scripts/rebuild-auto-links.mjs --include-archived    # 连归档库一起�
 
 **Python 解析顺序**：① `engine/current.json` 指向的 venv ② `DSH_MEMU_PYTHON` ③ `py -3.13` / `-3.12` / `-3.11` ④ DSH 自带 Python⑤ `python3` / `python` ⑥ `py -3.14`（最后，wheel 可能滞后）。
 
-**镜像顺序**：用户配置 → `https://pypi.tuna.tsinghua.edu.cn/simple` → `https://mirrors.aliyun.com/pypi/simple/` → `https://pypi.org/simple`。报错先看这三处：镜像顺序、venv 里是否残留 pip、`downloads/` 失败后是否被清。
+**镜像顺序**：用户配置 → `https://pypi.tuna.tsinghua.edu.cn/simple` → `https://mirrors.aliyun.com/pypi/simple/` → `https://pypi.org/simple`。设置页的「引擎下载源」选 `official` 时，内置三项反转为 pypi.org 优先；用户配置仍在前。报错先看这三处：镜像顺序、venv 里是否残留 pip、`downloads/` 失败后是否被清。
+
+**引擎下载源（2026-12）**：`uv` 二进制与受管 CPython 不只是 GitHub 一条路。源顺序由 `lib/engine-sources.js` 按 `engineSource`（设置页「引擎下载源」）/ `DSH_MEMU_ENGINE_SOURCE` 生成：`auto` / `mirror` / `custom` 是「自定义 → USTC `github-release/astral-sh/*` → GitHub」；`official` 是「自定义 → GitHub → USTC」。平台按 `process.platform/arch` 自动选资产：`win32-x64/arm64`（msvc zip）、`darwin-x64/arm64`、`linux-x64/arm64`（glibc），Linux musl 走 `-musl` 构建——探测顺序 `DSH_MEMU_LIBC` → glibc 运行时报告 → `/etc/alpine-release`。不支持的架构（linux-riscv64 等）在下载前直接报错，并提示 `DSH_MEMU_PYTHON`。
+
+**两种校验策略**：默认 `pinned` 只装 `UV_VERSION=0.13.6` / `MANAGED_PYTHON=3.12.14`，用本文件钉死的 sha256 校验；镜像没有该版本就跳到下一个源。开启「允许镜像提供最新版本」（`engineAllowUnpinned` / `DSH_MEMU_ALLOW_UNPINNED=1`）后，滚动镜像可提供它自己的最新 tag（USTC 只保留最新一版），校验改用镜像同目录的 `sha256.sum`；受管 CPython 跟随镜像的 3.12.x 最新版（uv 版本不是 pin 时不让旧元数据去装新/旧错配的 Python）。GitHub 不可达时这是唯一能装上的路径。落盘：pinned uv 在 `engine/runtime/uv-<version>/`，unpinned 在 `engine/runtime/uv/`；CPython 在 `engine/runtime/python/`。
+
+**相关环境变量**：`DSH_MEMU_UV_MIRROR`、`DSH_MEMU_CPYTHON_MIRROR` 是自定义基地址（请求 `<base>/<version>/<file>`，文件需与 GitHub release 同名同内容；CPython 那个会作为 uv 的 `UV_PYTHON_INSTALL_MIRROR`）；`DSH_MEMU_ALLOW_UNPINNED`、`DSH_MEMU_LIBC`；`DSH_MEMU_PYTHON` 仍可直指 3.11+ 带 pip 的解释器，完全跳过 uv 下载。失败信息会逐源列出 `HTTP 404` / `fetch failed (ECONNRESET)` 这类真实 cause，不再只有一句 `fetch failed`。
+
+每个CPython来源都显式覆盖 `UV_PYTHON_INSTALL_MIRROR`，包括官方回退，防止继承进程中失效的旧镜像；某个来源的安装或查找命令抛异常时也继续尝试其余来源。自定义基地址不能带账号密码、query或fragment，非法URL在保存/解析时拒绝且不回显其中内容。`DSH_MEMU_LIBC` 使用传入的环境对象探测。合成用例验证这些分支，不代表已完成所有平台的真实安装。
 
 **Lean venv**：`python -m venv --without-pip <venv>` + 基础 Python 的 `pip --python <venv python> install -r requirements.lock`，带 `--no-cache-dir`、`--only-binary=:all:`、`--disable-pip-version-check`。成功删 `downloads/`；失败删失败版本目录与 downloads。
 

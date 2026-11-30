@@ -185,6 +185,25 @@ test('normal first-step input is acknowledged and not replayed as an external ba
   assert.deepEqual((await continueStep(f)).messages, [])
 })
 
+test('native admission compares canonical attachment fields while rejecting a changed body', () => {
+  const f = fixture('canonical-native')
+  const human = { id: 'canonical-image', role: 'user', source: { kind: 'user' }, content: [
+    { type: 'text', text: '部署脚本截图' },
+    { type: 'image', attachment: { name: 'screenshot', height: 8, bytes: 20, width: 8, mediaType: 'image/png', attachmentId: 'image-ref' } },
+  ] }
+  inbound.ingestInboundBatch({ sessionId: f.id, batch: { type: inbound.INBOUND_TYPE, version: 1,
+    producer: 'host.user', batchId: 'canonical-batch', messages: [inbound.nativeInboundMessage(human)] } })
+  const changed = structuredClone(human)
+  changed.content[0].text = 'another message'
+  assert.equal(inbound.selectRecallableInbound(state.getSessionBinding(f.id), [changed]).length, 0)
+  assert.equal(inbound.selectRecallableInbound(state.getSessionBinding(f.id), [human]).length, 1)
+  inbound.noteNativeUserMessages(f.id, [changed], { admitted: true })
+  assert.equal(state.getSessionBinding(f.id).inbound.pending[0].nativeAdmitted, undefined)
+  inbound.noteNativeUserMessages(f.id, [human], { admitted: true })
+  assert.equal(state.getSessionBinding(f.id).inbound.pending[0].nativeAdmitted, true)
+  assert.equal(inbound.selectRecallableInbound(state.getSessionBinding(f.id)).length, 1)
+})
+
 test('continuation image references are saved and disclosed before the next model step without fabricating a user event', async () => {
   const f = fixture('image')
   const data = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#48996e' } }).png().toBuffer()

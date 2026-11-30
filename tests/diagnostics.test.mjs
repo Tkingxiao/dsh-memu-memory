@@ -95,6 +95,33 @@ test('alerts only carry unacknowledged error/warn rows and stop after acknowledg
 
 // ---------------------------------------------------------------- 修复记账
 
+test('acknowledgement covers the cumulative count across separate fault events', () => {
+  for (let i = 0; i < 21; i++) {
+    const event = diag.recordDiagnostic({ scope: 'vector', code: 'LOCAL_VECTOR_RUNTIME_ABSENT', message: 'runtime missing' })
+    event.lastAtMs = 0
+  }
+  const alert = diag.diagnosticAlerts().alerts[0]
+  assert.equal(alert.count, 21)
+  assert.equal(diag.acknowledgeDiagnostics({ keys: [alert.key] }).remaining, 0)
+  assert.equal(diag.listDiagnostics().total, 21, 'acknowledging must preserve diagnostic evidence')
+  diag.recordDiagnostic({ scope: 'vector', code: 'LOCAL_VECTOR_RUNTIME_ABSENT', message: 'runtime missing' })
+  assert.equal(diag.diagnosticAlerts().alerts[0].count, 22, 'a new failure after recovery must alert again')
+})
+
+test('a successful probe only clears failures observed before that probe started', () => {
+  const startedAt = new Date().toISOString()
+  const old = diag.recordDiagnostic({ scope: 'vector', code: 'LOCAL_VECTOR_RUNTIME_ABSENT', message: 'runtime missing' })
+  old.lastAt = new Date(Date.parse(startedAt) - 1000).toISOString()
+  old.lastAtMs = 0
+  const newer = diag.recordDiagnostic({ scope: 'vector', code: 'LOCAL_VECTOR_RUNTIME_ABSENT', message: 'runtime missing' })
+  newer.lastAt = new Date(Date.parse(startedAt) + 1000).toISOString()
+  diag.recordDiagnostic({ scope: 'vector', code: 'LOCAL_VECTOR_HEALTH_FAILED', message: 'worker failed' })
+  diag.acknowledgeDiagnostics({ codes: ['LOCAL_VECTOR_RUNTIME_ABSENT'], before: startedAt })
+  const alerts = diag.diagnosticAlerts().alerts
+  assert.equal(alerts.length, 2, 'new absence failures and unrelated worker failures remain visible')
+  assert.equal(alerts.find(alert => alert.code === 'LOCAL_VECTOR_RUNTIME_ABSENT').acknowledged, 1)
+})
+
 test('repair outcomes are recorded either way, so a failed repair is still diagnosable', () => {
   diag.recordRepair({ action: 'release-stale-locks', ok: true, detail: { released: 2 } })
   diag.recordRepair({ action: 'reinstall-engine', ok: false, detail: { stage: 'download' } })

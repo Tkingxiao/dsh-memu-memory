@@ -22,6 +22,10 @@
 - 正当的 unpin 只有两种：想起它本身正在伤人；它已经不再是我的一部分。不正当的：inconvenient、不想面对、用户这轮没提、永久记忆快满了。**这个区别要写进提示词。**
 - 矛盾检测：同库同题改写或说法相反 → 新条挂 `pending_review` + `reviewReason` + `conflictingWith`，**不进注入不进召回**，等 `listReviews` / `resolveReview` 裁决（§3.9）。写入方显式用 `conflicts_with`（或同一显式 `fact_key` 再次写入）声明“同一事实的两个版本”时是例外：两条都保持 active、互指并成对召回，注入为冲突卡（§8.17）；明确取代用 `supersedes`。
 
+**反馈（P7.1）。** `memu_private_feedback({id, verdict, reason})` 只写当前会话绑定私库中可访问的条目，沿用 context/knownBy 边界；`reason` 必须说明已观察到的明确反馈，不能从沉默或召回命中推测认可。`confirm` / `deny` 累计计数并影响强度，`irrelevant` 只记录本次判定，不增加认可或否认计数。累计两次 `deny` 仅设置 `marginalized`，不删除、不改正文、不取消永久层级；后续 `confirm` 不会自动解除边缘化。反馈表达认可/否认，已有 `link kind=supersede` 表达新事实取代旧事实，两者分工不同。
+
+**拒写稿（P7.3）。** update 或 review accept 因重复/冲突被拒时，`holdRejectedDraft` 先持久保存独立的 `pending_review` 提案，再返回带 `pendingId` 的拒写信号；原条正文保持原状，提案不进召回或注入。同一来源、操作与标题/正文的重试复用已有草稿；写入在锁内比较原条修订，review accept 还比较冲突目标，CAS 失败须重读重试，不能覆盖并发改稿。草稿不继承原向量、关系或反馈，隐藏重复不泄露目标 ID；日期从草稿正文重新提取。
+
 ### 8.3 全局记忆
 
 只有 curator 写，主 agent 只读。domain：`universal / coding / rp / project:<name> / tooling / personal`，**RP 与 coding 冲突分域存，不合并**。RP 剧情事实、关系进度、临时情绪**不写全局**；每条必须有 `evidence` + `confidence`。
@@ -40,9 +44,11 @@
 
 ### 8.4 注入
 
+原生首步与 inbound 共享同一条人类输入的接纳状态：pre-step 决策本身不是人类消息进入历史的证据。原生 pending 只有被宿主确认，或与当前决策中的原生人类消息 id 和规范化内容完全匹配时才能启动召回。记忆消息先被接纳时，在该条 pending 保存 `memoryAdmission`（时钟和结果，不存记忆正文）；它跨回合、跨重启抑制重复文本召回，并在迟到的人类消息到达后按本条凭据清账，不依赖可能被新批次覆盖的 `lastInboundOutcome`。预算省略的媒体仍可单独补投；未接纳提案不写这份凭据，原始输入重新出现时可重试。词典匹配使用同一准入口径，旧原生队列不能成为新回合的文本源。图片引用先规范化字段，再比较内容，字段顺序不影响接纳。
+
 - 静态 guide 与动态记忆都走 plugin 消息；当前版本不再注册本插件的 system prompt 段。所有会话（含 `persona` `complete: true`）统一由 `lib/inject.js` 的 `ensureUnifiedGuide` 在**回合首步**投放一条 `<memory-guide rules="…">` 插件消息；`rulesKey` 由协议版本、domain 和实际渲染正文计算，domain/覆盖/默认稿变化或压缩丢失（`guideLost`）时在下一个合法首步替换，同一规则不逐回合重复。旧 binding 只有 `guideMessageAt`、没有 `guideRulesKey` 时视为旧版，补投一次；失败 fail-open，不写新版本。**规则消息本身带工具分工**：查（`memu_private_recall` / `memu_global_recall`）、写（`memu_private_remember`，多条走 `memu_private_remember_batch`）、补（`memu_private_update`：合并/纠正/补窗口/给承诺结案）、看（`memu_private_list` / `memu_status`）各在什么时机用，以及归档/取消置顶（`memu_private_archive` / `memu_private_unpin`）只在用户明确要求时、`memu_private_link*` 与 `memu_lexicon_*` 不在对话里主动调。四个领域变体（`general` 用基础稿，`rp` / `coding` / `mixed` 用变体，其余无变体的 `project:*` 领域回退基础稿）都覆盖这张表，`tests/prompts.test.mjs` 逐域钉住。**同名新会话**：通道（如 dsh-channel 的 `qq-dm-<uid>`）重启后会用同一个 id 重建空转录，binding 却还是上一代的，稳态判据会把 guide 与锚点永久跳过（真机 24 回合无规则消息）。`syncSessionIncarnation` 因此记录宿主会话身份（`session.createdAt`；宿主不暴露时用「回合号回到 1 + 首条消息 id」兜底），身份变化时清掉 `guideRulesKey`/`anchorPushed`/`lastInjectedUserMessageId` 并置 `reinjectPending`；guide 的投放也不再位于召回异常之内，召回故障不连带吞掉规则消息。**切域同理**：绑定上记 `injectedDomain`，与 `domainOf(binding)` 不一致时清 `guideRulesKey`/`guideMessageAt`/`anchorPushed`/`anniversariesShown`/`openLoopRemindedAt`/`textureKey` 并置 `reinjectPending`——这些一次性提醒都按领域过滤，切到新领域后必须重新投，guide 即使两个领域回退到同一份基础稿也照样重投。
 - 首轮锚点 + 每用户回合最多一次；记忆块**紧跟在人类消息之后**（`index + 1`），不再前插到用户消息之前——通道驱动（`channel-*`）的回合也走同一落点。此前它们退到 inbound 路径被追加到批次末尾，于是锚点落在工具调用之后，读起来就像"回复完才拿到上下文"。长工具回合仅有新的真实人类消息批次时追加一次，普通工具步骤不触发。**短句也召回**：召回门槛下限是 2 字（`minUserChars` 仍可调高），否则 QQ 里常见的「摸摸」「现在有点饿」会让首步一条记忆都没有——这正是"锚点总在下一条模型消息之后"的成因。人类消息按来源判定：`channel-*` 算；插件消息、`runtime-context` / `skill-catalog` / `time-context` / `progress-rules` / `agent-instructions` / `user-approval` 与 `tool*` 不算。
-- **回合中途补充召回（受控）**：位置不变式在工具步不成立（那一步的批次里没有人类消息），所以它单独成一类：带 `[回合中途补充 · 这不是用户新说的话]` 标记、追加在批次末尾、独立预算 `midTurnTokens`（默认 400）、每回合最多 `midTurnMaxPerTurn`（默认 2）次、冷却 `midTurnCooldownMs`（默认 60s）。触发用**增量**证据并复用 `active-memory` 计分口径（去重后的工具单元 + 单条封顶字符 + 步数）：默认 `midTurnMinSteps=4` 且（`midTurnMinUnits=3` 或 `midTurnMinChars=6000`）；刚过线只投一行提示卡（让模型自己调 `memu_private_recall`），明显过线（`midTurnFullUnits=6` 且 `midTurnFullChars=15000`）才投正文召回；连续两次空召回停止本回合。`midTurnRecall: false` 关闭。
+- **回合中途补充召回（受控）**：位置不变式在工具步不成立（那一步的批次里没有人类消息），所以它单独成一类：带 `[回合中途补充 · 这不是用户新说的话]` 标记、追加在批次末尾、独立子上限 `midTurnTokens`（默认 400），服从同 turn 的 `injectionTotalTokens` 总额、每回合最多 `midTurnMaxPerTurn`（默认 2）次、冷却 `midTurnCooldownMs`（默认 60s）。触发用**增量**证据并复用 `active-memory` 计分口径（去重后的工具单元 + 单条封顶字符 + 步数）：默认 `midTurnMinSteps=4` 且（`midTurnMinUnits=3` 或 `midTurnMinChars=6000`）；刚过线只投一行提示卡（让模型自己调 `memu_private_recall`），明显过线（`midTurnFullUnits=6` 且 `midTurnFullChars=15000`）才投正文召回；连续两次空召回停止本回合。`midTurnRecall: false` 关闭。首步动态块、guide、inbound 与中途补充共用本回合新投放额度，提示卡也计入；余量不足整卡省略，不截断语义标签。预留在宿主接纳后保留扣额，未接纳回合结束则释放；同 turn 的切域、压缩和已接纳重试不补满预算。估算、整请求 usage 与实际记忆块用量的边界见 `docs/token-budget.md`。
 - **待接纳提案有落盘凭据**：`injectionAdmissions` 是进程内 Map，宿主重启或「同一 home 由另一个进程观察」时提案会凭空消失，接纳永远不发生（qq-dm 实测：333 个回合里 `acceptedMemoryMessages` 一次都没出现，同库 qq-group 正常）。现在提案同时写一份最小凭据到 binding 的 `pendingInjections`（按消息内容 digest 匹配，最多 8 条），观察端换进程也能补完接纳；迟到的接纳会把时钟抬到 `max(当时时钟, lastInjectedTurn, inbound.clock)`，否则 `markInjectedRefs` 会按「时钟必须前进」拒掉全部 effects。回合一收立即作废这份凭据（`finishInjectionTurn`），避免迟到的同内容消息复活已丢弃的提案。接纳失败一律落一条 warn 记录（`注入消息未被接纳 · <reason>`，同会话同原因 60 秒合并），原因取 `proposal-missing` / `proposal-<status>` / `digest-mismatch` / `snapshot-stale`——硬规则 10 的观测信号。
 - **「投过」的记账不再只押宿主接纳回调**：`anchorPushed` / `lastInjectedUserMessageId` / `pendingMedia` 原先只在 `markInjectedRefs`（宿主把插件消息追加进转录后的回调）里清账。宿主长期不回调时这些幂等全部失效——实测单回合重复注入 22 次媒体块、单会话 5 次锚点。现在加一层进程内兜底（`anchorSeen` / `servedHumans` / `servedMedia` / `servedInbound`，键含 turn 或人类消息 id），压缩与回合失败（`error` / `aborted`）时清空；不落盘，重启后最多重发一次。
 - **锚点和本回合召回只放标题卡**（1.2.2）：`formatPrivateTitle` / `formatGlobalTitle` 输出 `[id]`、标题、`source`、owner、layer、日期/年龄、marginalized/open_loop、accuracy/uncertainty/disclosure 与附件计数，**不输出正文与附件 caption**。记忆抽屉与浏览器显示全文；`memu_private_recall` / `memu_global_recall` 按标题关键词搜索短片段，精确 id 默认读取正文页。正文先脱敏，再按 Unicode code point 分页（默认 2000，上限 8000）；`offset>0` 必须带首屏 `revision`，更新时返回 `MEMORY_CHANGED`，不拼接不同版本。标题为空时回退正文前 40 字；`imagined` 等语义标签不能因为标题化而丢失。`never_say` 不进入自动注入面，`only_if_asked` 只在 boundary 查询里自动放行（§8.17）；私有显式读取仍可读两者，全局维持原有自动/领域资格。跨库召回开启时（§8.15），private 标题卡可能来自其它同领域库；工具搜索结果的 ref 保留 `libraryId`，精确读取可指定允许的来源库以消除同 id 歧义，写入仍只落在当前库。
@@ -50,7 +56,7 @@
 - **rule 是前言，不是页脚**：`buildAnchor` 先输出锚点头与 `[rule]`，再输出 private/global/short_term 各段；inbound 路径的锚点之后直接衔接 `<memory-context>`，中间不再隔一条规则。
 - **`injectedIds` 只能记真正进入文本的条目**，否则从未展示的记忆被白白压制 8 轮。
 - 锚点分段预算 pin 40% / core 30% / global 30%；pin 装不下时末尾明示「另有 N 条未展开」，**不静默丢弃**。1.2.2 移除了 core≤5 / global≤8 的预先切片：标题卡比正文短，条数应由预算打包器决定，而不是固定上限；`anchorTokens` / `turnTokens` / `injectionTotalTokens` 默认值不变，inbound 的 `floor(turnBudget/2)` 保留。
-- 预算单位是**模型 token**不是字符：中文 ≈1 字符/token、英文 ≈3.4，一律走 `lib/budget.js`，**不要再用 `tokens * 3`**（英文口径，中文超支约 3 倍）。
+- 预算单位是**模型 token 的文本估算**而非字符数或 provider 精确实耗：中文 ≈1 字符/token、英文 ≈3.4，一律走 `lib/budget.js`，**不要再用 `tokens * 3`**（英文口径，中文超支约 3 倍）。
 - 压缩后下一条用户消息重注入锚点；子代理不注入。文件夹两开关都关 → 不注入（看 clamp 后生效值，不是 binding 原始值）。召回为空必须留信号（§1.10）。
 - **召回排序的准确口径**：`privateWeighted` 只服务**私有召回流水线**（`privateRecall` 调用它）；全局召回（`globalRecall`）走 `localRecall`，不经过它。cue 会经 `cueRecall` **间接**调用 `privateRecall`，所以**不能**概括成「cue 不走私有排序」。排序里的心境项默认关闭——`privateWeighted` 自己的缺省上下文就是 `moodEnabled: false`，真正打开它的是 `privateRecall`，条件是 `|valence| ≥ MOOD_MIN_STRENGTH` 或 `|arousal − BASE_AROUSAL| ≥ 0.1`（`BASE_AROUSAL` 来自 `lib/mood.js`）；平缓对话里两项乘数恒为 1。`privateRecall` 的 topK 兜底是「传入 topK → `settings.privateTopK`（默认 5）→ 5」，显式搜索限制为 1–20 行；日期/实体等意图只扩大候选池。自动调用以设置值作为事实组数上限，冲突版本占一组，意图只扩候选；相关度门槛保留，近期已接纳且内容未变的组在 MMR 前排除，未见强候选可补位。冲突卡必须保留全部版本标识和未定状态，预算不足整组省略，不退普通单版。候选数量、显式返回行数和自动事实组数不能混为一谈。
 - **情绪模型（v3）**：一条记忆的情绪由四项构成 `joy / anger / sorrow / fear`（归一后和为 1）、强度 `arousal` 与掌控感 `dominance` 组成，`moodValence` 只是四轴在旧路径上的兼容投影。门控是三条**独立**条件的 OR：主导项 share ≥ 0.35、`|arousal − 0.35| ≥ 0.1`、`|dominance| ≥ 0.25`——「没有情绪构成」只关掉第一条，高唤起或明确的掌控感仍会打开排序项。双方都有合法 emotion 时用 overlap（各轴取较小值再求和）算一致性，任一侧缺失就回落到旧的 valence 路径；旧条目不从 valence 反推四轴。情绪只影响排序权重，不写进注入文本，也不进记忆正文。
@@ -178,11 +184,21 @@
 
 ### 8.14 日期联动、到点唤醒与实体合并（1.2.3）
 
+**候选裁决。** 整理 worker 优先结合当前任务中可见的记忆与关系证据处理候选：只有证据足以确认是同一实体时才合并；只有证据足以确认是不同实体时才排除。名称相似本身不足以合并，兄妹等亲属关系本身也不足以证明同一身份。RP 记忆允许一般细节有误，但若合并可能造成严重的人物/物件身份错配，或现有可见证据不足以裁决，必须 `hold`，留给用户复核。空闲周期还自动补处理未裁决候选，复用既有 `fork` / `worker` 整理执行器，并强制继承所属会话的模型与思考配置，不受普通整理另设的模型覆盖；不按单条候选创建会话，也不向用户对话追加待发任务。候选扫描与记忆/关系证据必须服从当前库和会话可见范围，不能以不可见内容作判断依据。
+
+自动补处理服从 `sleepConsolidation`，跳过运行中、近期活跃、已归档、关闭私有记忆或租约繁忙的会话；每轮最多扫描20个会话、启动2个任务，每任务最多4对。实体任务共享会话互斥租约，但使用独立任务类型，不推进正常整理的日志游标、不覆盖其待办与失败账本。模型结束后逐对检查持久裁决；空返回不算成功，失败按2至60分钟退避。`hold` 在 `mergeHolds` 中保存实体身份及可见语义证据签名；召回计数、访问时间变化不会重复唤起模型，正文、关系证据或实体身份变化才重开。会话看不到原证据时不泄露对应人工保留理由。
+
+**人工复核入口。** `hold` 候选进入 MemU WebUI 的记忆页待处理区，并由 DSH 侧边栏显眼提醒；候选裁决队列不放在诊断页。人工确认不是同一实体时，`setEntityMergeRejection({libraryId,sourceId,targetId,reviewToken,rejected:true,confirmed:true})` 在实体文件锁内记录本库裁决；`rejected:false` 恢复候选。人工合并或排除均需二次确认，并透传读取该候选时取得的 `reviewToken`。写锁内核对库、实体 ID、类型和规范名；候选已变化则以 `ENTITY_MERGE_CANDIDATE_CHANGED` 拒绝旧确认并刷新，不替用户裁决尚未看过的新名称。名称/类型变化或实体被删后旧排除失效，不会永久掩盖新情况。有效裁决最多1000对，达到上限明确拒绝新增，不自动淘汰用户裁决。数据在现有 `index/<lib>.entities.json` 的 `mergeRejections` 字段中；整库备份保留，便携记忆包不带本库裁决偏好。
+
+**候选扫描预算。** `suggestEntityMerges({libraryId,cursor?})` 每次最多比较4096对；大库发现20对尚未排除候选即返回后续游标，避免“只回20条但先阻塞数十秒全扫”。`items` 为本批候选，`discoveredTotal` 为本批发现数；`scanStart/scannedPairs/batchComparisons/pairSpace` 说明比较进度，`scanComplete/nextCursor` 表示是否到末尾。只有从头一次完成时 `totalExact=true` 且 `total` 为全库精确数；其余批次 `total=null`，即使0条也不能当作全库无候选。批次内按原规则排序，不宣称分页是全局排序的第21–40名。小库完整扫描保留原排序及top20口径；大库游标不跳过未输出候选。库、规范名/类型/ID或有效排除变化会使旧游标以 `ENTITY_MERGE_SCAN_STALE` 失效，写后从头检查。`rejectedTotal` 始终是有效本库排除对数，`rejectedItems` 最多20对。读取、JSON解析和规范化仍为O(N)，完整遍历最坏仍O(N²)，没有把分批谎称成完整分析常数化。
+
+**自动修复的证明预算。** `entity-repair` 不能把一部分正文或候选当成全库证据。单库超过256个实体、候选扫描未完整、正文超过3000条，或名称重建超过8个组员/4096步时，返回 `partial/deferred` 和明确原因。任一库未完整规划，整轮启动或手动修复都不备份、不合并、不写 `entityRepairVersion` 完成标记，诊断保留 `ENTITY_REPAIR_DEFERRED`，交由图管理分批核对。`scanned` 是已进入规划的实体行数，不是证明完成进度。CLI 同样遵守此门禁，不完整退出码为2，不能把空 groups 显示成库已干净。
+
 **未完事项与纪念日联动。** `[open loop]` 的常规腿不变：无日期的 `openLoop` 条目要静置满 `OPEN_LOOP_DAYS`（3 天）才提，且**提过一次就永久静默**（走 `injectedIds`）。新增的是过期日期腿：`salientDate` 是已过去的 `YYYY-MM-DD`、条目仍 `openLoop` 且 active 时，**不看 3 天门槛**直接进入候选，文案带上 `date=… 已经过了`，让模型能说清晚了多久而不是编时间。这条腿不受「提过即静默」约束，只受自己的提醒节奏约束：binding 记 `openLoopRemindedAt`（`entryId → ISO 时间戳`，判定时才换算成本地日历日比较），同一条每隔 `openLoopRemindDays`（默认 7，`[1,365]`）复提一次，同日不二提；90 天没再命中的记录会被清掉。每回合仍最多 1 条，优先级是「过期日期 → 常规」。同回合里纪念日块（`<memory-anniversary>` / `<memory-due>`）已经点过名的条目，作为 `excludeIds` 从两条腿都剔掉——且**只有 anniversary 文本真的进入消息才剔**，预算装不下时不该把未了之事一起沉默。到期当天的措辞升级（「今天就是日子」）在 `<memory-due>` 里完成，不新开块。结案须有明确用户源证据；独立维护流程按证据和版本校验应用结果，不能仅凭日期或助手转述关闭。
 
 **纪念日到点唤醒（工单 E，默认关闭）。** `settings.salientWake === 'schedule'` 时，整理周期里的 `runSalientWakePass` 会按**投递时区**（`salientWakeTimeZone`，留空跟随系统）扫描今天/明天命中的 salient date，给每个绑定会话通过宿主公开的 `ctx.schedule` 建一条一次性任务：标题 `memu:due:<sessionId>:<YYYY-MM-DD>`，`timing: { kind:'at', at:{date,time,time_zone} }`（时刻取 `salientWakeHour`，默认 `09:00`；时区留空跟随系统，非空必须是有效 IANA 区），`target: { kind:'session', sessionId }`。**日历日与「这一刻过去了吗」都按投递时区算**（`dayInZone` / `instantInZone`，用 `Intl` 取该时区墙上钟再换算绝对瞬间）：按机器墙钟算会在配置时区与系统时区不一致时排错一天，或把那个时区里还没到的时刻当成已过而静默不排。幂等靠 `schedule.list` 对账而不是往 binding 写任务 id：同名 active 任务跳过、paused 不动、ended 删除、已过时刻的当天槽位不补建。投递是 `agent.followup`，**会新开一整回合**，而本插件的注入管线只认 `source.kind==='user'` 的真实用户消息——所以那条回合拿不到锚点、召回和纪念日块，**唤醒 prompt 必须自带正文**（日期、升级措辞、`memu_private_recall` 指引、「已说过不要重复」）。宿主没有 schedule 服务、subagent 会话（`subagent_session`）、已归档会话（`invalid_rule`）都只记 `kind:'wake'` 的活动日志并跳过，不能让整个周期失败。边界：宿主进程必须活着；at-least-once 可能重复投递；用户手删任务下一轮会重建；任务在宿主的定时任务界面可见。真机验证前默认 `off`。
 
-**实体主节点合并（工单 F）。** 同一记忆库里写法不同的实体（`林眠` / `林眠儿`）可以由用户合并到主节点。`suggestEntityMerges({libraryId})` 是纯读：同 `kind` 且「归一化后短方（≥2 字）被包含」或「短方 ≥3 字且编辑距离 ≤2」时给出 `{sourceId(短), targetId(长), reason}`，稳定排序、上限 20，**永不自动合并**。`mergeEntities({libraryId,targetId,sourceIds})` 在实体文件锁内一次完成：别名取并集（含来源实体的名字）并 cap 30（超出部分在返回值 `droppedAliases` 里报告，不静默丢）；私有索引里所有 `links[].to === sourceId` 改指 target，同 `(to, kind)` 冲突按既有替换规则去重；关系快照按端点对重键，与主节点侧冲突时**保留主节点侧**并计入 `relationships.conflicts`；来源实体删除后再 `pruneOrphanEntities` 兜底（主节点受保护）。合并**不删除任何记忆**，只改指向；活动日志记 `kind:'write' op:'entity-merge'`，失败留 warn。kind 不同的合并请求直接拒绝。WebUI 节点图页给出候选、两次点击确认、合并后回执（改指多少条链接、并入多少别名、丢了多少别名与冲突快照）。跨库、全局↔私有归并不做。
+**实体主节点合并（工单 F）。** 同一记忆库里写法不同的实体（例如 `林眠` / `林眠儿`）可以合并到主节点。`suggestEntityMerges({libraryId})` 是纯读：同 `kind` 且「归一化后短方（≥2 字）被包含」或「短方 ≥3 字且编辑距离 ≤2」时给出 `{sourceId(短), targetId(长), reason}`，稳定排序、上限20；这些只是供整理 worker 和用户复核的候选，不代表实体同一。裁决遵循上面的证据规则。`mergeEntities({libraryId,targetId,sourceIds})` 在实体文件锁内一次完成：别名取并集（含来源实体的名字）并 cap 30（超出部分在返回值 `droppedAliases` 里报告，不静默丢）；私有索引里所有 `links[].to === sourceId` 改指 target，同 `(to, kind)` 冲突按既有替换规则去重；关系快照按端点对重键，与主节点侧冲突时**保留主节点侧**并计入 `relationships.conflicts`；来源实体删除后再 `pruneOrphanEntities` 兜底（主节点受保护）。合并**不删除任何记忆**，只改指向；活动日志记 `kind:'write' op:'entity-merge'`，失败留 warn。kind 不同的合并请求直接拒绝。WebUI 记忆页呈现 `hold` 队列，DSH 侧边栏提醒用户处理，图谱管理保留候选核对及人工操作；诊断页只报告故障，不承担候选裁决。人工合并、排除使用二次确认并给出操作回执。跨库、全局↔私有归并不做。
 
 ### 8.15 跨库召回（默认关闭）
 
@@ -228,6 +244,8 @@
 
 **时间**：写入时按这一轮的逻辑时间解析相对日期，落在 `event_time` / `observed_at`（ISO）、`absolute_date`（YYYY-MM-DD）、`date_precision`（`day|month|year|unknown`）、`date_source`（`explicit|relative`）。逻辑时间优先 `context.occurredAt`，其次会话 `sceneTime`，最后才是墙上时钟；解析失败不猜，只有确实出现相对时间词时才标 `date_precision=unknown`。原文保留在 `content`，不改写用户原话。`valid_from` / `valid_to` 是可选的有效窗口（`valid_from <= 今天 <= valid_to`），缺字段的旧条目照常召回；旧复核路径写的 `validFrom/validTo` 也会被识别。召回查询里的“明天/下周三/月底”同样先解析成绝对日期再检索，时间题注入按 `absolute_date` 最近优先排序。
 
+**日期精度与无效输入（P7.2）。** 只知道年份或月份时，解析器返回 `year` / `month` 与 `datePrefix`，条目保存对应 `date_precision`，不制造月初或年初的 `absolute_date`；有时间提示但无法解析时保留 `unknown`，并留下 temporal 诊断。无效日期不能滚动成另一有效日期，也不触发提醒。短 `MM-DD` 允许 `02-29`，拒绝 `02-30` / `04-31`；闰日周年只在真实的 2 月 29 日触发，平年不平移，周年 `daysAhead` 仍为 `null`。一次性日期保留实际年份与既有提前一天/当天窗口，`2027-02-29` 等非法输入在距离计算和触发判断中都无效；被动注入与定时唤醒共用这一口径。
+
 **版本与冲突**：每条新记忆都有 `fact_key`（显式传入或由 `owner + 标题` 归一化）与 `version`。显式 `conflicts_with` 或“同一显式 fact_key 的再次写入”会让新旧两条都保持 `active`、互指 `conflicts_with`，召回命中一侧时另一侧成对带回，注入成一张 200 字内的冲突卡（“未确认哪版为准”）。显式 `supersedes` 才是取代：旧条 `status=superseded`、`valid_to` 落日期、正文与标题不删不改。兼容补充仍走 `memu_private_update`，保留原 id，不增加版本。旧的无关系字段的冲突仍按原路径进入 `pending_review`，行为不变。
 
 **来源**：新增 `speaker_id`、`source_kind`（`user_said|assistant_said|told|imagined|inferred|tool`）、`quote_span`（`{seq, turn, textHash}`）、`storyline_id`、`branch_id`、`known_by`。`speaker_id` 显式 > `context.speakerId` > 按 `source_kind` 的 `user/assistant/tool/unknown`；不猜。助手自己的承诺、计划、事实用 `assistant_said`，不能记成用户说的。查询“我说过/你说过/他说的”时按说话人过滤：只排除明确属于别人的条目，缺 speaker 的旧条目保留。注入标题卡会显示非默认的 `speaker=`。
@@ -266,6 +284,20 @@
 
 open_loop不派生commitment，事件日期不回填due；更新commitment采用patch，null明确清除，模型工具以clear_commitment_due/clear_commitment桥接宿主不支持联合类型的限制。ISO截止按瞬时，date-only按日历。
 
+**保留期边界（P6）。** 周期 retention 只回收超期已结案台账、废弃派生制品，以及用户显式开启的孤儿日志/绑定，不删除记忆条目。默认 `retentionDryRun=true`；孤儿 turnlog 含原始对话，另需 `retentionOrphanTurnLogsEnabled=true`，默认关闭、保留期 90 天，会话绑定回收也单独默认关闭。`applyIntent`、活租约、无可靠 `settledAt` 的台账保留；归档库仍算存在，注册表读失败不当成空名单。向量与 memory RT 共用派生制品开关和天数，词典 RT 暂保留；本 pass 不回收附件 blob。开关、锁内复验、journal 与备份恢复契约见 `docs/retention.md`。
+
 媒体byte pool按sha去重，消息occurrence按来源身份幂等，展示按同sha同描述合并。这三者不可互相替代。两注入入口共用完整行打包器，只消费host admission真正表示的occurrence IDs；跨进程最小凭据必须带media effect。失败/预算省略/并发新到不误消费，已接纳receipt可作为同scope附件写入授权。旧无来源pending不自动认领，原用户图片不改写。
 
 数据流与故障恢复实现见 lib/maintenance-ledger.js、lib/maintenance-runner.js；回归覆盖见 tests/maintenance.test.mjs 与 tests/media-injection.test.mjs。
+
+### 8.20 无会话 port 读取与兼容记账窗口
+
+无宿主身份的 port 调用采用受限读取：列表与召回都只返回具备读取资格、非 secret、且不受 context/knownBy 限制的记忆；不附带隐藏关系占位、冲突组内部引用或原始引擎结果。宿主内部管理列表维持原有管理范围。port 更新/归档只能选择当前可读目标，新写入的带边界条目不因写入授权而变成可读；完整契约见 `docs/mcp-porting.md` §4。
+
+普通与 typed refs 注入入口的兼容字段 injectedAt 均跟随 injectedIds 的最近 400 项窗口，锚点仅由 anchorPushed 表示。裁剪只影响重复注入记账，不删除记忆正文。召回缓存在途请求共享 producer 计算，所有消费者分别克隆结果，避免某个回合修改嵌套结果污染其它等待者。
+
+### 8.21 只读索引与派生缓存（P1）
+
+纯读链路显式使用共享冻结视图，公开结果只复制返回部分；写入仍取可变快照并保留锁内逐条乐观并发校验。旧 visibility 规范化只改视图，单纯读取不落盘。`DSH_MEMU_INDEX_COW=0` 可回退；完整调用审计、容量/TTL、诊断与规模日志见 `docs/scale-performance.md`。
+
+词法正文修订在冷载/成功写入计算，热读不全量 hash；BM25 只接收已通过资格过滤的条目，缓存区分 binding/context/sceneTime/来源与资格参数。衰减分数按条目修订与小时桶缓存，无事实改写；expiresAt 毫秒资格与 valid_from/valid_to 日历资格仍独立即时执行。有界缓存估算字节不等于 RSS；单项超预算不缓存，随后可能反复冷载。全量 JSON 同步持久化仍为 O(N)，不承诺常数写入延迟。

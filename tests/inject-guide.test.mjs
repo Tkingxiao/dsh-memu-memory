@@ -17,6 +17,7 @@ const state = await import('../lib/state.js')
 const inject = await import('../lib/inject.js')
 const prompts = await import('../lib/prompts.js')
 const budget = await import('../lib/budget.js')
+const diagnostics = await import('../lib/diagnostics.js')
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
@@ -247,6 +248,7 @@ test('without a host createdAt, a first turn on a reused id resets one-shots exa
 })
 
 test('a recall failure cannot swallow the rules message', async () => {
+  diagnostics.clearDiagnostics()
   const sessionId = 'guide-failopen'
   const cwd = path.join(home, 'project-guide-failopen')
   state.ensureSession(sessionId, { cwd, agentPreset: 'coding' })
@@ -259,6 +261,13 @@ test('a recall failure cannot swallow the rules message', async () => {
   assert.equal(guideMessages(out.messages).length, 1, 'guide 与召回解耦，召回故障时仍然投放')
   assert.ok(mounted.logger.warnings.some((message) => message.includes('pre-step injection failed')))
   assert.match(String(state.getSessionBinding(sessionId).lastRecallError || ''), /inject boom/)
+  const entry = diagnostics.listDiagnostics().items.find(row => row.code === 'INJECTION_PRE_STEP_FAILED')
+  assert.ok(entry, 'fail-open must also leave a structured diagnostic')
+  assert.equal(entry.operation, 'pre-step')
+  assert.equal(entry.alert, false)
+  assert.match(entry.error.stack, /inject-guide\.test\.mjs:\d+:\d+/)
+  assert.ok(!JSON.stringify(entry).includes('inject boom'), 'foreign exception prose is withheld')
+  assert.ok(!JSON.stringify(entry).includes(sessionId), 'session identity uses a diagnostic reference')
 })
 
 test('a domain change replaces the old guide with exactly one current version', async () => {

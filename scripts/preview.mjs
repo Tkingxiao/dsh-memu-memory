@@ -8,6 +8,7 @@ import sharp from 'sharp'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-preview-'))
 process.env.DSH_MEMU_HOME = home
+process.env.DSH_MEMU_MEMORY_HOME = home
 process.env.MEMU_CONFIG = path.join(home, 'config.env')
 const state = await import('../lib/state.js')
 const memory = await import('../lib/memory.js')

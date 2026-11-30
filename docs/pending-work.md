@@ -23,13 +23,15 @@
 | 宿主运行验证 | `0.2.2-rc.5` 与 `0.2.3-alpha.*` 的运行覆盖以宿主台账为准，不把源码核对升级为运行验证 | 对应宿主环境；参见 `docs/host-versions.md` §13.1 |
 | worker 实体确认 | `allowWorkerAssertion` 是预留开关，不应据此声称 worker 可以自动确认实体 | 如需启用，先更新 `docs/memory-semantics.md` §8.13 与 provisional 无边约束 |
 | 附件预览性能 | 按带图条目规模评估绑定查找与索引复用；优化必须保留每条目的可见会话授权 | 代表性带图数据与性能测量 |
+| 100k 端到端与缓存超限 | 已接快照分页、图谱概览/视口下推与流式rt；冷建仍需O(N+E)，真库写入仍整库JSON O(N)。大于单缓存预算会拒收并反复冷载，不能据合成热命中宣称整体达标 | `docs/scale-performance.md`、`docs/rt-index.md`、`docs/graph-scale.md`；最终同树完整service与写入实测 |
 | 预设工具面与 worker 限制 | 验证挂载预设后最终模型工具面与 `restrictWorkerTools` 的结果一致，而非仅检查工具注册表 | 自带工具的隔离示例预设；参见 `docs/host-api.md` §6.8 |
 
 ### 14.3 存量数据与实体修复
 
 - 新候选使用完整表面优先，避免把滑窗片段直接当作实体名；`CANDIDATE_VERSION` 控制候选快照重建。
 - `lib/entity-repair.js` 与 `lib/index.js:runEntityRepairPass` 处理可证明的名称碎片。写入前备份，合并通过 `graph.mergeEntities` 执行；备份失败时以 `ENTITY_REPAIR_DEFERRED` 延后，不能写完成标记。
-- 仅相似的名称不自动合并，诊断页提供人工入口。命令行先运行 `scripts/entity-dedupe.mjs` 查看报告；`--apply --include-similar` 会执行相似候选，应由使用者明确选择。
+- 同步证明有实体数、完整候选、正文和重建预算；超过预算返回 `partial/deferred`，整轮不写入、不备份、不标完成。大库由图管理按批核对，不以部分证据自动合并。CLI 不完整规划退出2；边界见 `docs/memory-semantics.md` §8.14。
+- 仅相似的名称不自动合并；图谱与管理入口需展示待处理候选并逐组核对，诊断同时保留技术线索。命令行先运行 `scripts/entity-dedupe.mjs` 查看报告；`--apply --include-similar` 会执行相似候选，应由使用者明确选择。
 - 跨实体的最长表面判定需按存量库情况评估，不能因提名侧规则变化就推断旧数据已修复。
 - 全局图与记忆墙的域筛选、显示使用服务端返回的 `domain` 与 `domains`，不代表布局引擎按域分块。
 

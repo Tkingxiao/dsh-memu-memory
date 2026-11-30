@@ -36,7 +36,7 @@ import { registerHooks } from 'node:module'
 const REPO_URL = new URL('../', import.meta.url)
 
 function parseArgs(argv) {
-  const options = { turns: 50, home: null, out: null, port: 0, cue: 0, json: false }
+  const options = { turns: 50, home: null, out: null, port: 0, cue: 0, toolSteps: 0, json: false }
   const take = (index) => {
     const value = argv[index]
     if (value === undefined || value.startsWith('--')) throw new Error('missing value')
@@ -46,6 +46,7 @@ function parseArgs(argv) {
     const arg = argv[i]
     switch (arg) {
       case '--turns': options.turns = Number(take(++i)); break
+      case '--tool-steps': options.toolSteps = Number(take(++i)); break
       case '--home': options.home = path.resolve(take(++i)); break
       case '--out': options.out = path.resolve(take(++i)); break
       case '--port': options.port = Number(take(++i)); break
@@ -56,7 +57,7 @@ function parseArgs(argv) {
         console.log(`EVALUATION ONLY — offline injection simulator (pairs with scripts/mock-llm.mjs).
 
   node scripts/simulate-injection.mjs [--turns 50] [--home <dir>] [--out <dir>]
-    [--port <n>] [--cue <chance>] [--json]
+    [--port <n>] [--cue <chance>] [--tool-steps 0..40] [--json]
 
 Drives the real lib/inject.js through registerInjection('agent/pre-step') against a seeded
 library in a throwaway DSH_MEMU_HOME, and posts every assembled request to a loopback mock
@@ -69,6 +70,7 @@ out of scope.`)
     }
   }
   if (!Number.isInteger(options.turns) || options.turns < 1 || options.turns > 500) throw new Error('--turns must be 1..500')
+  if (!Number.isInteger(options.toolSteps) || options.toolSteps < 0 || options.toolSteps > 40) throw new Error('--tool-steps must be 0..40')
   if (!Number.isFinite(options.cue) || options.cue < 0 || options.cue > 1) throw new Error('--cue must be 0..1')
   return options
 }
@@ -108,7 +110,7 @@ const cwd = path.join(work, 'project')
 const binding = state.ensureSession(SESSION, { cwd, agentPreset: 'rp' })
 const libraryId = binding.libraryId
 state.setSessionBinding(SESSION, { useLibrary: true, useGlobal: false })
-state.updateSettings({ randomCueChance: parsed.cue })
+state.updateSettings({ randomCueChance: parsed.cue, ...(parsed.toolSteps ? { midTurnCooldownMs: 0 } : {}) })
 
 const day = (offset, hour = 12) => {
   const value = new Date()
@@ -212,6 +214,8 @@ const roundsWithBlock = Object.fromEntries(mock.MARKER_KEYS.map((key) => [key, 0
 let roundsWithInjection = 0
 let titleCardBodyLineMax = 0
 let sendFailures = 0
+let midTurnInjections = 0
+const turnBudgets = []
 
 let history = []
 for (let turn = 1; turn <= parsed.turns; turn += 1) {
@@ -223,8 +227,8 @@ for (let turn = 1; turn <= parsed.turns; turn += 1) {
     content: [{ type: 'text', text: PROMPTS[(turn - 1) % PROMPTS.length] }],
   }]
   const out = await preStep({ agent, turn, step: 1, signal: { aborted: false } }, async () => ({ kind: 'enter', messages: history }))
-  const messages = Array.isArray(out?.messages) ? out.messages : history
-  if (messages.length > history.length) roundsWithInjection += 1
+  let messages = Array.isArray(out?.messages) ? out.messages : history
+  let turnHadInjection = messages.length > history.length
   for (const message of messages.filter((item) => !known.has(item))) {
     const analysis = mock.analyzeMessage({ role: 'user', content: textOf(message) })
     for (const key of mock.MARKER_KEYS) {
@@ -239,6 +243,31 @@ for (let turn = 1; turn <= parsed.turns; turn += 1) {
   for (const message of messages.filter(item => !known.has(item) && item.role === 'user')) {
     await handlers.get('session/event')?.(agent.session, { type: 'user/message', data: message })
   }
+  // Explicit long-turn mode drives delta-only tool batches through the same hook.
+  // It is still a fixture: no real provider usage or host tokenization is implied.
+  for (let step = 2; step <= parsed.toolSteps + 1; step += 1) {
+    const toolBatch = Array.from({ length: 3 }, (_, index) => ({
+      id: `tool-${turn}-${step}-${index}`, role: 'tool', source: { kind: 'tool' },
+      content: [{ type: 'text', text: `检索林眠与老周的咖啡店约定 ${turn}/${step}/${index} ` + 'fixture evidence '.repeat(150) }],
+    }))
+    const mid = await preStep({ agent, turn, step, signal: { aborted: false } }, async () => ({ kind: 'enter', messages: toolBatch }))
+    const additions = (mid?.messages || []).filter(message => message.source?.kind === 'plugin:dsh-memu-memory')
+    midTurnInjections += additions.length
+    if (additions.length) turnHadInjection = true
+    for (const message of additions) {
+      const analysis = mock.analyzeMessage({ role: 'user', content: textOf(message) })
+      for (const key of mock.MARKER_KEYS) {
+        const count = Number(analysis.markers?.[key] || 0)
+        deltaTotals[key] += count
+        if (count) roundsWithBlock[key] += 1
+      }
+      titleCardBodyLineMax = Math.max(titleCardBodyLineMax, Number(analysis.context?.bodyLines || 0))
+      await handlers.get('session/event')?.(agent.session, { type: 'user/message', data: message })
+    }
+    messages = [...messages, ...toolBatch, ...additions]
+  }
+  if (turnHadInjection) roundsWithInjection += 1
+  turnBudgets.push(inject.injectionTokenDiagnostics(SESSION, turn))
   const payload = [
     { role: 'system', content: SYSTEM_PROMPT },
     ...messages.map((message) => ({ role: message.role === 'assistant' ? 'assistant' : 'user', content: textOf(message) })),
@@ -250,7 +279,7 @@ for (let turn = 1; turn <= parsed.turns; turn += 1) {
   })
   if (!response.ok) sendFailures += 1
   await response.text()
-  history = [...history, { id: `a-${turn}`, role: 'assistant', content: [{ type: 'text', text: REPLY }] }]
+  history = [...messages, { id: `a-${turn}`, role: 'assistant', content: [{ type: 'text', text: REPLY }] }]
 }
 
 instance.close()
@@ -270,11 +299,18 @@ fs.writeFileSync(snapshotPath, JSON.stringify({
     dedupeTurns: settings.dedupeTurns, minUserChars: settings.minUserChars, randomCueChance: settings.randomCueChance,
     openLoopRemindDays: settings.openLoopRemindDays, freshnessHint: settings.freshnessHint, freshnessDays: settings.freshnessDays,
     salientWake: settings.salientWake,
+    midTurnRecall: settings.midTurnRecall, midTurnTokens: settings.midTurnTokens,
+    midTurnMaxPerTurn: settings.midTurnMaxPerTurn, midTurnCooldownMs: settings.midTurnCooldownMs,
   },
 }, null, 2))
 
 const reportPath = path.join(outDir, 'report.md')
-fs.writeFileSync(reportPath, mock.renderReport(fs.readFileSync(logPath, 'utf8'), { logPath }))
+const budgetPath = path.join(outDir, 'token-budget.json')
+fs.writeFileSync(budgetPath, JSON.stringify({ evidence: 'offline-fixture', memoryActual: 'unverified', turnBudgets }, null, 2))
+const budgetViolations = turnBudgets.filter(row => row.estimated > row.limit).length
+const maximumTurnEstimated = Math.max(0, ...turnBudgets.map(row => row.estimated))
+fs.writeFileSync(reportPath, mock.renderReport(fs.readFileSync(logPath, 'utf8'), { logPath })
+  + `\n\n## Shared turn token budget\n\nTool steps per turn: ${parsed.toolSteps}; mid-turn messages: ${midTurnInjections}; maximum estimated new memory tokens per turn: ${maximumTurnEstimated}; over-budget turns: ${budgetViolations}. Actual memory tokens and calibration remain unverified (offline fixture).\n`)
 
 const summary = {
   turns: parsed.turns,
@@ -285,6 +321,9 @@ const summary = {
   titleCardBodyLineMax,
   uniqueInjectedIds: uniqueInjected,
   sendFailures,
+  toolSteps: parsed.toolSteps,
+  midTurnInjections,
+  tokenBudget: { maximumTurnEstimated, limit: settings.injectionTotalTokens, violations: budgetViolations, actual: 'unverified', path: budgetPath },
   warnCount: warns.length,
   firstWarns: warns.slice(0, 3),
   entries: seeded,
@@ -296,4 +335,4 @@ const summary = {
 }
 console.log(parsed.json ? JSON.stringify(summary) : JSON.stringify(summary, null, 2))
 
-if (warns.length > 0) process.exitCode = 3
+if (warns.length > 0 || budgetViolations > 0) process.exitCode = 3

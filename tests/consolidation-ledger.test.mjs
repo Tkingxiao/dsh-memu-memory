@@ -47,6 +47,22 @@ test('a job holds a lease and a second job is refused while it is live', () => {
   assert.equal(second.jobId, 'job-1')
 })
 
+test('entity-only leases cannot advance or fail the transcript cursor, including restart recovery', () => {
+  for (const action of ['release', 'fail', 'recover']) {
+    const sessionId = 'entity-lease-' + action
+    ledger.noteEvidence({ sessionId, throughSeq: 80 })
+    const before = ledger.sessionState(sessionId)
+    ledger.beginJob({ sessionId, jobId: 'entity-job', kind: 'entity-review', snapshot: snapshot(20), binding: binding(), now: 100, leaseMs: 100 })
+    assert.equal(ledger.completeJob({ sessionId, jobId: 'entity-job', snapshot: snapshot(20), covered: { fromSeq: 0, throughSeq: 20 }, status: 'completed', now: 101 }).advanced, false)
+    if (action === 'release') ledger.releaseEntityReviewJob({ sessionId, jobId: 'entity-job' })
+    if (action === 'fail') ledger.failJob({ sessionId, jobId: 'entity-job', error: 'model failed' })
+    if (action === 'recover') ledger.recoverStaleJobs({ now: 201 })
+    const after = ledger.sessionState(sessionId)
+    for (const key of ['checked', 'pending', 'attempts', 'retryAt', 'operations']) assert.deepEqual(after[key], before[key], action + ': ' + key)
+    assert.equal(after.inflight, null)
+  }
+})
+
 test('evidence advances the pending boundary only, never the checked one', () => {
   const sessionId = 'led-pending'
   const first = ledger.noteEvidence({ sessionId, fromSeq: 0, throughSeq: 12 })

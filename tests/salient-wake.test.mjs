@@ -387,3 +387,32 @@ test('a slot already past in the delivery zone is skipped, not sent for rejectio
   assert.equal(result.created, 0, '19:00 UTC on 10-31 already passed; passive injection still covers it')
   assert.equal(result.skipped, 1)
 })
+
+test('schedule pagination reads every page beyond the 500-task limit', async () => {
+  state.updateSettings({ salientWake: 'schedule', salientWakeHour: '09:00', salientWakeTimeZone: 'UTC' })
+  const { sessionId, binding } = newSession('wake-over-500')
+  putEntry(binding.libraryId, 'mem-over-500', { salientDate: '2026-11-02' })
+  const schedule = fakeScheduleService()
+  for (let index = 0; index < 1001; index += 1) schedule.seed({ title: `unrelated-${index}` })
+  const result = await run(schedule, new Date(Date.UTC(2026, 10, 2, 8, 0, 0, 0)))
+  assert.equal(result.created, 1)
+  assert.ok(schedule.taskByTitle(`memu:due:${sessionId}:2026-11-02`))
+  assert.deepEqual(schedule.calls.list.map(request => request.offset), [0, 500, 1000])
+  assert.deepEqual(schedule.calls.list.map(request => request.limit), [500, 500, 500])
+})
+
+test('an old host that ignores offset stops before schedule side effects', async () => {
+  state.updateSettings({ salientWake: 'schedule', salientWakeHour: '09:00', salientWakeTimeZone: 'UTC' })
+  const { binding } = newSession('wake-offset-ignored')
+  putEntry(binding.libraryId, 'mem-offset-ignored', { salientDate: '2026-11-02' })
+  const full = fakeScheduleService()
+  for (let index = 0; index < 501; index += 1) full.seed({ title: `unrelated-${index}` })
+  const schedule = { ...full, list: request => full.list({ limit: request.limit, offset: 0 }) }
+  const logs = []
+  const result = await run(schedule, new Date(Date.UTC(2026, 10, 2, 8, 0, 0, 0)), message => logs.push(message))
+  assert.equal(result.created, 0)
+  assert.equal(result.paginationIncomplete, true)
+  assert.equal(full.calls.create.length, 0)
+  assert.equal(full.calls.edit.length, 0)
+  assert.ok(logs.some(message => /did not honor offset 500/.test(message)))
+})

@@ -330,16 +330,27 @@ test('updating a memory into a near-duplicate of another entry is refused, not m
     'mem-host': entry('部署窗口约定', BODY_DEPLOY),
     'mem-t': entry('占位记录', '这条只是个占位，与部署无关。'),
   })
+  const original = structuredClone(state.loadPrivateIndex(f.libraryId).entries['mem-t'])
+  let pendingId
   await assert.rejects(
     memory.privateUpdate({ exec: f.exec, libraryId: f.libraryId, id: 'mem-t', content: BODY_DEPLOY }),
     (error) => {
       assert.match(error.message, /update refused/)
       assert.match(error.message, /mem-host/, 'the refusal must name the existing entry')
+      assert.equal(error.code, 'MEMORY_DRAFT_HELD')
+      pendingId = error.pendingId
       return true
     },
   )
   const index = state.loadPrivateIndex(f.libraryId)
-  assert.equal(index.entries['mem-t'].content, '这条只是个占位，与部署无关。', 'the refused update changes nothing')
+  assert.deepEqual(index.entries['mem-t'], original, 'the refused update preserves the complete original')
+  assert.ok(pendingId)
+  assert.equal(index.entries[pendingId].content, BODY_DEPLOY)
+  assert.equal(index.entries[pendingId].status, 'pending_review')
+  assert.equal(index.entries[pendingId].draftOf, 'mem-t')
+  assert.equal(index.entries[pendingId].draftOperation, 'update')
+  assert.equal(index.entries[pendingId].vector, undefined)
+  assert.equal(memory.isMemoryEligible(index.entries[pendingId]), false)
   assert.equal(index.entries['mem-host'].content, BODY_DEPLOY, 'the existing entry is untouched')
   assert.equal(commitCalls.length, 0, 'the refusal happens before any backend commit')
   const event = activity.listEvents({ kind: 'write' }).find((item) => item.detail?.deduped === true && item.detail?.id === 'mem-t')
@@ -357,6 +368,45 @@ test('rewriting an entry close to its own previous text is not a duplicate (self
   })
   assert.equal(result.entry.content, '这条只是个占位，内容与部署无关，写得随便一些。')
   assert.equal(result.entry.duplicateOf, undefined)
+})
+
+test('rejected draft retries reuse one pending proposal and stale content CAS still refuses before saving', async () => {
+  const f = fixture({ 'mem-host': entry('部署窗口约定', BODY_DEPLOY), 'mem-t': entry('占位记录', '完全不同的旧稿。') })
+  const ids = []
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(memory.privateUpdate({ exec: f.exec, id: 'mem-t', content: BODY_DEPLOY }), error => {
+      assert.equal(error.code, 'MEMORY_DRAFT_HELD'); ids.push(error.pendingId); return true
+    })
+  }
+  assert.equal(ids[0], ids[1])
+  assert.equal(Object.keys(state.loadPrivateIndex(f.libraryId).entries).length, 3)
+  const stale = memory.memoryEntryRevision(state.loadPrivateIndex(f.libraryId).entries['mem-t'])
+  state.updatePrivateIndex(f.libraryId, index => { index.entries['mem-t'].title = '并发修订的原条' })
+  await assert.rejects(memory.privateUpdate({ exec: f.exec, id: 'mem-t', content: BODY_DEPLOY, expectedRevision: stale }), { code: 'MEMORY_CHANGED' })
+  assert.equal(Object.keys(state.loadPrivateIndex(f.libraryId).entries).length, 3)
+  assert.equal(commitCalls.length, 0)
+})
+
+test('a hidden duplicate update preserves the draft without exposing its target id', async () => {
+  const f = fixture({
+    'mem-hidden-target': entry('占位记录', BODY_DEPLOY, { context: { characterId: 'hero', knownBy: ['someone-else'] } }),
+    'mem-t': entry('占位记录', '完全不同的旧稿。', { context: { characterId: 'hero', knownBy: ['hero'] } }),
+  })
+  state.setSessionBinding(f.sessionId, { memoryContext: { characterId: 'hero' } })
+  const before = state.loadPrivateIndex(f.libraryId)
+  assert.equal(memory.visibleToSession(before.entries['mem-hidden-target'], f.sessionId), false)
+  assert.equal(memory.visibleToSession(before.entries['mem-t'], f.sessionId), true)
+  let pendingId
+  await assert.rejects(memory.privateUpdate({ exec: f.exec, id: 'mem-t', content: BODY_DEPLOY }), error => {
+    assert.equal(error.code, 'MEMORY_DRAFT_HELD')
+    assert.equal(error.message.includes('mem-hidden-target'), false)
+    pendingId = error.pendingId; return true
+  })
+  const after = state.loadPrivateIndex(f.libraryId)
+  assert.deepEqual(after.entries['mem-t'], before.entries['mem-t'])
+  assert.equal(after.entries[pendingId].status, 'pending_review')
+  assert.equal(JSON.stringify(after.entries[pendingId]).includes('mem-hidden-target'), false)
+  assert.equal(commitCalls.length, 0)
 })
 
 test('an update landing in the topic band tags duplicateOf instead of refusing', async () => {
@@ -401,16 +451,27 @@ test('review accept that would duplicate a third entry is refused and the review
     'mem-c': entry('部署窗口约定', BODY_DEPLOY),
     'mem-p': entry('茶水间的约定', '茶水间自动售货机经常卡币的说法待定。', { status: 'pending_review', conflictingWith: 'mem-c', reviewReason: 'conflict' }),
   })
+  const original = structuredClone(state.loadPrivateIndex(f.libraryId).entries['mem-p'])
+  let pendingId
   await assert.rejects(
     memory.resolveMemoryReview({ libraryId: f.libraryId, id: 'mem-p', action: 'accept', content: BODY_COFFEE }),
     (error) => {
       assert.match(error.message, /review accept refused/)
       assert.match(error.message, /mem-third/)
+      assert.equal(error.code, 'MEMORY_DRAFT_HELD')
+      pendingId = error.pendingId
       return true
     },
   )
   const index = state.loadPrivateIndex(f.libraryId)
-  assert.equal(index.entries['mem-p'].status, 'pending_review', 'the review stays resolvable')
+  assert.deepEqual(index.entries['mem-p'], original, 'the original review remains completely unchanged')
+  assert.ok(pendingId && pendingId !== 'mem-p')
+  assert.equal(index.entries[pendingId].content, BODY_COFFEE)
+  assert.equal(index.entries[pendingId].status, 'pending_review')
+  assert.equal(index.entries[pendingId].draftOf, 'mem-p')
+  assert.equal(index.entries[pendingId].draftOperation, 'review-accept')
+  assert.equal(index.entries[pendingId].vector, undefined)
+  assert.equal(commitCalls.length, 0)
   assert.equal(index.entries['mem-c'].status, 'active', 'a refused accept supersedes nothing')
 })
 

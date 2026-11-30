@@ -10,6 +10,7 @@ import path from 'node:path'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-graph-cascade-'))
 process.env.DSH_MEMU_HOME = home
+process.env.DSH_MEMU_MEMORY_HOME = home
 const state = await import('../lib/state.js')
 const graph = await import('../lib/graph.js')
 const memory = await import('../lib/memory.js')
@@ -263,6 +264,102 @@ const repairLibrary = (name, entries, entities) => {
 }
 const scene = (title, content) => ({ title, content, status: 'active', visibility: 'shared', layer: 'long_term' })
 
+test('repair defers above 256 entity rows before any corpus, pair or name work', () => {
+  let exports = 0
+  const entities = Object.fromEntries(Array.from({ length: 257 }, (_, i) => {
+    const id = `ent-budget-${i}`
+    return [id, { id, status: i < 255 ? 'archived' : 'confirmed', kind: 'person',
+      get name() { assert.fail('large plans must not normalize or reconstruct a name') } }]
+  }))
+  const plan = repair.planLibraryRepair('large', { graph: {
+    graphExport(id) { exports++; assert.equal(id, 'large'); return { entities } },
+    listEntities() { assert.fail('the linked listing would read the corpus') },
+    suggestEntityMerges() { assert.fail('large plans must not request pair comparisons') },
+  }, loadPrivateIndex() { assert.fail('large plans must not load the corpus') } })
+  assert.equal(exports, 1)
+  assert.deepEqual(plan, { libraryId: 'large', groups: [], ambiguous: [], totalEntities: 257,
+    entityLimit: 256, scanned: 0, partial: true, deferred: true, reason: 'entity-limit' })
+})
+
+test('repair accepts exactly 256 rows and retains the injected listing contract', () => {
+  let corpusReads = 0, candidateReads = 0
+  const items = Array.from({ length: 256 }, (_, i) => ({ id: `ent-boundary-${i}`,
+    name: `entity-${String(i).padStart(3, '0')}`, kind: 'thing', status: 'confirmed' }))
+  const plan = repair.planLibraryRepair('boundary', { graph: {
+    listEntities: () => ({ items }),
+    suggestEntityMerges() { candidateReads++; return { items: [] } },
+  }, loadPrivateIndex() { corpusReads++; return { entries: {} } } })
+  assert.equal(plan.totalEntities, 256)
+  assert.equal(plan.scanned, 256)
+  assert.equal(plan.partial, false)
+  assert.equal(plan.deferred, false)
+  assert.equal(corpusReads, 1)
+  assert.equal(candidateReads, 1)
+})
+
+test('an incomplete merge-candidate batch defers proof instead of reading the corpus', () => {
+  const items = [{ id: 'ent-fragment-a', name: '南宫晚', kind: 'person' },
+    { id: 'ent-fragment-b', name: '宫晚晴', kind: 'person' }]
+  const plan = repair.planLibraryRepair('candidate-partial', { graph: {
+    listEntities: () => ({ items }),
+    suggestEntityMerges: () => ({ items: [{ sourceId: items[0].id, targetId: items[1].id }],
+      scanComplete: false, totalExact: false, nextCursor: 'opaque-next-batch' }),
+  }, loadPrivateIndex() { assert.fail('an incomplete candidate batch cannot authorize corpus proof') } })
+  assert.equal(plan.reason, 'candidate-scan-incomplete')
+  assert.equal(plan.partial, true)
+  assert.equal(plan.deferred, true)
+  assert.equal(plan.scanned, 0)
+  assert.deepEqual(plan.groups, [])
+})
+
+test('a corpus above the proof cap is deferred without reading partial memory bodies', () => {
+  const entries = Object.fromEntries(Array.from({ length: 3001 }, (_, i) => [i, {
+    get content() { assert.fail('a truncated corpus must not be turned into proof') },
+  }]))
+  const plan = repair.planLibraryRepair('corpus-partial', { graph: {
+    listEntities: () => ({ items: [{ id: 'ent-a', name: '化学', kind: 'thing' },
+      { id: 'ent-b', name: '化学式', kind: 'thing' }] }),
+    suggestEntityMerges: () => ({ items: [] }),
+  }, loadPrivateIndex: () => ({ entries }) })
+  assert.equal(plan.reason, 'corpus-limit')
+  assert.equal(plan.partial, true)
+  assert.equal(plan.deferred, true)
+  assert.deepEqual(plan.groups, [])
+})
+
+test('overlap reconstruction has both a member cap and a recursive work cap', () => {
+  for (const count of [9, 7]) {
+    const items = Array.from({ length: count }, (_, i) => ({ id: `ent-overlap-${i}`, name: `a${i}a`, kind: 'person' }))
+    const plan = repair.planLibraryRepair(`overlap-${count}`, { graph: {
+      listEntities: () => ({ items }),
+      suggestEntityMerges: () => ({ items: items.slice(1).map((row, i) => ({ sourceId: items[i].id, targetId: row.id })) }),
+    }, loadPrivateIndex: () => ({ entries: {} }) })
+    assert.equal(plan.reason, 'rebuild-limit', `${count} overlapping names must have bounded reconstruction`)
+    assert.equal(plan.partial, true)
+    assert.equal(plan.deferred, true)
+    assert.deepEqual(plan.groups, [])
+  }
+})
+
+test('all-library repair preserves deferred and unreadable plans instead of reporting a clean aggregate', () => {
+  const items = Array.from({ length: 257 }, (_, i) => ({ id: `ent-deferred-${i}` }))
+  const plan = repair.planAllRepairs({
+    listLibraries: () => [{ id: 'large' }, { id: 'broken' }, { id: 'archived', archivedAt: '2026-01-01' }],
+    graph: { listEntities({ libraryId: id }) { if (id === 'broken') throw new Error('unreadable entity fixture'); return { items } },
+      suggestEntityMerges() { assert.fail('no heavy comparisons for deferred or unreadable libraries') } },
+    loadPrivateIndex() { assert.fail('no corpus read for deferred or unreadable libraries') },
+  })
+  assert.equal(plan.plans.length, 1)
+  assert.equal(plan.failures.length, 1)
+  assert.equal(plan.partial, true)
+  assert.equal(plan.deferred, true)
+  assert.equal(plan.totalEntities, 257)
+  assert.equal(plan.totalEntitiesExact, false, 'unreadable libraries must not disappear from the count contract')
+  assert.equal(plan.scanned, 0)
+  assert.equal(plan.attested, 0)
+  assert.equal(plan.similar, 0)
+})
+
 test('the fragment plan separates provable windows from merely similar names', () => {
   const attestedRebuild = repairLibrary('repair-rebuild',
     { 'mem-1': scene('南宫晚晴的午后', '南宫晚晴坐在窗边讲这件事。') },
@@ -332,6 +429,23 @@ test('the merge cascade never deletes an entity the repair did not plan to touch
 
 test('the upgrade pass merges provable fragments once, leaves similar names for a human, and says so', async () => {
   const { runEntityRepairPass } = await import('../lib/index.js')
+  // The earlier corruption fixture is intentionally unreadable. It is outside
+  // this complete-plan fixture, rather than silently counted as repaired.
+  const corruptLibrary = state.getSessionBinding('sweep-bad')?.libraryId
+  if (corruptLibrary) {
+    state.setCycleState({ entityRepairVersion: 0 })
+    const corruptFile = path.join(indexDir(), `${corruptLibrary}.entities.json`)
+    const beforeCorrupt = fs.readFileSync(corruptFile, 'utf8')
+    const blockedEvents = []
+    const blocked = await runEntityRepairPass({ diagnose: row => blockedEvents.push(row) })
+    assert.equal(blocked.partial, true, 'the deliberately unreadable library must remain incomplete')
+    assert.equal(blocked.deferred, true)
+    assert.ok(blocked.failures.some(row => row.libraryId === corruptLibrary))
+    assert.equal(state.getCycleState().entityRepairVersion, 0, 'an unreadable plan must never mark the upgrade done')
+    assert.equal(fs.readFileSync(corruptFile, 'utf8'), beforeCorrupt, 'failure is preserved, never replaced with empty entities')
+    assert.ok(blockedEvents.some(row => row.code === 'ENTITY_REPAIR_DEFERRED'))
+    state.archiveLibrary(corruptLibrary)
+  }
   const provable = repairLibrary('upgrade-provable',
     { 'mem-1': scene('南宫晚晴的午后', '南宫晚晴坐在窗边讲这件事。') },
     ['南宫晚', '宫晚晴'])
@@ -348,6 +462,8 @@ test('the upgrade pass merges provable fragments once, leaves similar names for 
   assert.ok(events.some((row) => row.code === 'ENTITY_FRAGMENT_REPAIRED'), 'what got folded is recorded, not silent')
   assert.ok(events.some((row) => row.code === 'ENTITY_FRAGMENT_SUSPECTED' && row.manual === true),
     'the leftover is recorded as needing confirmation')
+  assert.ok(events.filter((row) => row.code === 'ENTITY_FRAGMENT_SUSPECTED')
+    .every(row => row.hint.includes('图管理') && !row.repair), 'similar candidates point to graph review, not a bulk repair')
   assert.ok(state.getCycleState().entityRepairVersion >= 1, 'the pass marks itself done so it never repeats')
 
   const second = await runEntityRepairPass({ diagnose: (row) => events.push(row) })
@@ -360,4 +476,117 @@ test('the upgrade pass merges provable fragments once, leaves similar names for 
   const third = await runEntityRepairPass({ diagnose: () => {} })
   assert.deepEqual(third, { skipped: 'setting' }, 'off means even the provable class waits for a human')
   assert.equal(graph.listEntities({ libraryId: provable }).items.map((entity) => entity.name).join(','), before)
+})
+
+test('a real large library defers startup repair without reading its corpus or marking the version done', async (t) => {
+  const { runEntityRepairPass } = await import('../lib/index.js')
+  const id = state.createLibrary({ name: 'upgrade-large-deferred', cwd: path.join(home, 'upgrade-large-deferred') }).id
+  const file = path.join(indexDir(), `${id}.entities.json`)
+  const corpusFile = path.join(indexDir(), `${id}.json`)
+  const entities = Object.fromEntries(Array.from({ length: 257 }, (_, i) => {
+    const entityId = `ent-large-${i}`
+    return [entityId, { id: entityId, name: `Person ${String(i).padStart(4, '0')}`, kind: 'person', status: 'confirmed' }]
+  }))
+  fs.writeFileSync(file, JSON.stringify({ version: 1, entities, relationships: {} }))
+  state.savePrivateIndex(id, { entries: { 'mem-large': scene('proof', '南宫晚晴坐在窗边。') } })
+  state.updateSettings({ autoRepairEntityFragments: true })
+  state.setCycleState({ entityRepairVersion: 0, entityRepairAt: 'not-complete', entityRepairMerged: 42 })
+  const before = fs.readFileSync(file, 'utf8')
+  const read = fs.readFileSync.bind(fs)
+  let corpusReads = 0
+  t.mock.method(fs, 'readFileSync', (target, ...args) => {
+    if (typeof target === 'string' && path.resolve(target) === path.resolve(corpusFile)) { corpusReads++; assert.fail('large startup repair must not read the corpus') }
+    return read(target, ...args)
+  })
+  try {
+    const events = [], warnings = []
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await runEntityRepairPass({ diagnose: row => events.push(row), warn: row => warnings.push(row) })
+      assert.equal(result.partial, true)
+      assert.equal(result.deferred, true)
+      assert.equal(result.merged, 0)
+      assert.ok(result.totalEntities >= 257)
+      assert.equal(result.entityLimit, 256)
+      assert.equal(state.getCycleState().entityRepairVersion, 0)
+      assert.equal(state.getCycleState().entityRepairAt, 'not-complete')
+      assert.equal(state.getCycleState().entityRepairMerged, 42)
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), before)
+    assert.equal(corpusReads, 0)
+    assert.ok(warnings.some(row => row.includes('incomplete plan')))
+    assert.ok(events.some(row => row.code === 'ENTITY_REPAIR_DEFERRED' && row.hint.includes('图管理') && row.detail.partial))
+    assert.ok(!events.some(row => row.code === 'ENTITY_FRAGMENT_REPAIRED'))
+  } finally {
+    state.archiveLibrary(id)
+    state.updateSettings({ autoRepairEntityFragments: false })
+  }
+})
+
+test('a complete small candidate scan with a truncated result defers proof and never marks repair done', async (t) => {
+  const { runEntityRepairPass } = await import('../lib/index.js')
+  const id = repairLibrary('repair-truncated-candidates',
+    { 'mem-proof': scene('proof', 'Each Person is an independent identity.') },
+    Array.from({ length: 8 }, (_, i) => `Person ${String(i).padStart(4, '0')}`))
+  const file = path.join(indexDir(), `${id}.entities.json`)
+  const corpusFile = path.join(indexDir(), `${id}.json`)
+  const previousSetting = state.getSettings().autoRepairEntityFragments
+  try {
+    const candidates = graph.suggestEntityMerges({ libraryId: id })
+    assert.equal(candidates.pairSpace, 28)
+    assert.equal(candidates.scanComplete, true)
+    assert.equal(candidates.totalExact, true)
+    assert.equal(candidates.nextCursor, null)
+    assert.equal(candidates.truncated, true)
+    assert.equal(candidates.items.length, 20)
+    assert.equal(candidates.total, 28)
+    console.log('truncated-candidate-fixture: ' + JSON.stringify({ entities: 8,
+      pairSpace: candidates.pairSpace, scanComplete: candidates.scanComplete,
+      totalExact: candidates.totalExact, truncated: candidates.truncated,
+      total: candidates.total, returned: candidates.items.length }))
+
+    for (const truncated of [true, false]) {
+      const plan = repair.planLibraryRepair(id, { graph: {
+        graphExport: graph.graphExport,
+        suggestEntityMerges: () => ({ ...candidates, truncated }),
+      }, loadPrivateIndex() { assert.fail('a top-20 projection must defer before corpus proof') } })
+      assert.equal(plan.reason, 'candidate-scan-incomplete')
+      assert.equal(plan.partial, true)
+      assert.equal(plan.deferred, true)
+      assert.equal(plan.scanned, 0)
+      assert.deepEqual(plan.groups, [])
+      assert.deepEqual(plan.ambiguous, [])
+    }
+
+    state.updateSettings({ autoRepairEntityFragments: true })
+    state.setCycleState({ entityRepairVersion: 0, entityRepairAt: 'truncated-not-complete', entityRepairMerged: 42 })
+    const before = fs.readFileSync(file)
+    const beforeCorpus = fs.readFileSync(corpusFile)
+    const backups = state.listBackups().map(row => row.name)
+    const read = fs.readFileSync.bind(fs)
+    let corpusReads = 0
+    t.mock.method(fs, 'readFileSync', (target, ...args) => {
+      if (typeof target === 'string' && path.resolve(target) === path.resolve(corpusFile)) {
+        corpusReads++
+        assert.fail('a truncated candidate result must not read its corpus in the upgrade pass')
+      }
+      return read(target, ...args)
+    })
+    const events = []
+    const result = await runEntityRepairPass({ diagnose: row => events.push(row) })
+    assert.equal(result.partial, true)
+    assert.equal(result.deferred, true)
+    assert.equal(result.merged, 0)
+    assert.equal(state.getCycleState().entityRepairVersion, 0)
+    assert.equal(state.getCycleState().entityRepairAt, 'truncated-not-complete')
+    assert.equal(state.getCycleState().entityRepairMerged, 42)
+    assert.equal(corpusReads, 0)
+    assert.deepEqual(read(file), before)
+    assert.deepEqual(read(corpusFile), beforeCorpus)
+    assert.deepEqual(state.listBackups().map(row => row.name), backups)
+    assert.ok(events.some(row => row.code === 'ENTITY_REPAIR_DEFERRED'))
+    assert.ok(!events.some(row => row.code === 'ENTITY_FRAGMENT_REPAIRED'))
+  } finally {
+    state.archiveLibrary(id)
+    state.updateSettings({ autoRepairEntityFragments: previousSetting })
+  }
 })

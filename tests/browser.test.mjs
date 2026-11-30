@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { extractDispatchMethods, checkRpcMethodCount } from '../scripts/check-doc-drift.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-browser-'))
 process.env.DSH_MEMU_HOME = home
@@ -23,6 +24,19 @@ function seed(libraryId, id, entry) {
   }
   savePrivateIndex(libraryId, index)
 }
+
+test('browser RPC calls resolve to the documented surface including the diagnostic report', () => {
+  const root = path.resolve(import.meta.dirname, '..')
+  const methods = new Set(extractDispatchMethods(fs.readFileSync(path.join(root, 'lib', 'rpc.js'), 'utf8')))
+  assert.equal(methods.size, 112)
+  assert.ok(methods.has('getDiagnosticReport'))
+  assert.ok(methods.has('getDiagnostics'), 'the legacy diagnostics endpoint remains registered')
+  const dangling = [...fs.readFileSync(path.join(root, 'lib', 'client.js'), 'utf8').matchAll(/\bcall\(\s*["']([A-Za-z]+)["']/g)]
+    .map(match => match[1]).filter(method => !methods.has(method))
+  assert.deepEqual([...new Set(dangling)], [])
+  const documented = checkRpcMethodCount(root)
+  assert.equal(documented.status, 'ok', JSON.stringify(documented))
+})
 
 test('library-scoped archive works with no session bound', async () => {
   const lib = createLibrary({ name: 'browser-a', cwd: path.join(home, 'browser-a') })
@@ -294,8 +308,8 @@ test('turning private memory on backfills the folder library instead of leaving 
 
 test('enabling a folder policy backfills conversations that already opted into private memory', async () => {
   const cwd = path.join(home, 'repair-folder')
-  setSessionBinding('repair-folder-a', { scopeKey: cwd, useLibrary: true, useGlobal: true, libraryId: null, domain: 'coding', domainOverride: 'rp' })
-  setSessionBinding('repair-folder-b', { scopeKey: cwd, useLibrary: false, useGlobal: true, libraryId: null, domain: 'coding', domainOverride: 'rp' })
+  setSessionBinding('repair-folder-a', { scopeKey: normalizeCwd(cwd), useLibrary: true, useGlobal: true, libraryId: null, domain: 'coding', domainOverride: 'rp' })
+  setSessionBinding('repair-folder-b', { scopeKey: normalizeCwd(cwd), useLibrary: false, useGlobal: true, libraryId: null, domain: 'coding', domainOverride: 'rp' })
   await dispatch({}, 'setFolderPolicy', { scopeKey: cwd, useLibrary: true })
   const a = getSessionBinding('repair-folder-a')
   assert.ok(a.libraryId, 'a private-enabled conversation must be bound')

@@ -255,10 +255,10 @@ test('missing-db recall reuses loaded indexes on repeated warm-cache calls', asy
     const result = await memory.privateRecall({ exec: f.exec, query: 'needle', purpose: 'automatic' })
     await settleRebuildProbes()
     assert.deepEqual(result.files.map(file => file.name), ['mem-budget'])
-    // Two source snapshots clone twice each; the one hit also checks the existing
-    // relation-inverted-index signature (stat only, no snapshot).
-    assert.equal(access.stats.get(indexFile), 3 * round, 'two index reads plus one relation signature stat')
-    assert.equal(access.clones, 4 * round, 'no extra full-index clones, regardless of corpus size')
+    // Source refreshes validate the frozen view; relation lookup reuses its
+    // content revision instead of adding the former weak-signature stat.
+    assert.equal(access.stats.get(indexFile), 2 * round, 'two validated source reads; relation lookup reuses their revision')
+    assert.equal(access.clones, 0, 'pure recall never clones a full index, regardless of corpus size')
     assert.equal(rebuildProbes.length, round, 'the fallback remains uncached and diagnostic')
   }
 })
@@ -287,21 +287,25 @@ test('cross-library missing-db diagnostics use the full source before domain fil
   assert.equal(vectorDegradeRows(empty.libraryId).length, 0)
   assert.equal(rebuildProbes.length, 2, 'a domain-filtered empty view still needs a rebuild probe')
   assert.equal(calls.length, 0)
-  assert.deepEqual(indexFiles.map(file => access.stats.get(file)), [3, 1, 1], 'only the primary hit adds a relation signature stat')
-  assert.equal(access.clones, 8, 'three source loads plus the existing primary refresh only')
+  assert.deepEqual(indexFiles.map(file => access.stats.get(file)), [2, 1, 1], 'only the primary hit refreshes its validated source view')
+  assert.equal(access.clones, 0, 'source reads and the primary refresh all use frozen views')
 })
 
 test('by-id private recall still short-circuits vector IO and missing-db diagnostics', async t => {
-  const f = fixture({ 'mem-byid': entry('needle direct lookup') })
+  const f = fixture({
+    'mem-byid': entry('needle direct lookup', { links: [{ to: 'mem-related', kind: 'relation', confidence: .9, note: 'explicit linked evidence' }] }),
+    'mem-related': entry('linked target fact'),
+  })
   const databases = activate([])
   const globalDb = vp.resolveVectorPath(databases.global.path)
   fs.rmSync(globalDb)
   const indexFile = path.join(paths.indexDir(), f.libraryId + '.json')
   const access = trackIndexAccess(t, [indexFile, globalDb])
   const read = t.mock.method(fs, 'readFileSync')
-  const result = await memory.privateRecall({ exec: f.exec, query: 'mem-byid', purpose: 'automatic' })
+  const result = await memory.privateRecall({ exec: f.exec, query: 'mem-byid', purpose: 'automatic', topK: 1 })
   await settleRebuildProbes()
   assert.deepEqual(result.files.map(file => file.name), ['mem-byid'])
+  assert.deepEqual(result.files[0].related.map(row => row.id), ['mem-related'], 'the relation lookup must return the actual target, not silently fail open')
   assert.equal(result.recallRoute, 'local')
   assert.deepEqual(warnings, [])
   assert.equal(vectorDegradeRows(f.libraryId).length, 0)
@@ -309,8 +313,8 @@ test('by-id private recall still short-circuits vector IO and missing-db diagnos
   assert.equal(calls.length, 0)
   assert.equal(read.mock.calls.some(call => call.arguments[0] === activeFile), false, 'by-id does not read vector state')
   assert.equal(access.stats.get(globalDb), 0, 'by-id does not validate vector databases')
-  assert.equal(access.stats.get(indexFile), 3, 'two index reads plus the existing relation signature stat')
-  assert.equal(access.clones, 4)
+  assert.equal(access.stats.get(indexFile), 2, 'two validated source reads; relation lookup adds no redundant stat')
+  assert.equal(access.clones, 0, 'read-only views add no full-index clones')
 })
 
 test('global recall uses the null library route even for an empty index and adds no index snapshots', async t => {
@@ -340,7 +344,7 @@ test('global recall uses the null library route even for an empty index and adds
   assert.equal(vectorDegradeRows(null).length, 0)
   assert.equal(rebuildProbes.length, 0)
   assert.equal(access.stats.get(indexFile), 2)
-  assert.equal(access.clones, 4)
+  assert.equal(access.clones, 0, 'read-only views add no full-index clones')
 })
 
 for (const content of ['empty', 'other-domain', 'matching']) {
@@ -1231,4 +1235,28 @@ test('automatic recent exclusion cannot promote an unqualified lexical-only nois
   assert.ok(next.trace.counts.weakRows > 0)
   assert.equal(next.trace.counts.recentRows, 5)
   await assertRankingBoundary(2)
+})
+
+test('global hybrid corpus keys separate equal-sized role bindings before BM25 statistics', async () => {
+  const f = fixture()
+  activate([f.libraryId])
+  const base = { domain: 'coding', createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z' }
+  const rows = { 'gmem-a-needle': entry('zqhybrid', base) }
+  for (let i = 0; i < 7; i++) {
+    rows[`gmem-alpha-${i}`] = entry('unrelated' + i, { ...base, context: { characterId: 'alpha' } })
+    rows[`gmem-beta-${i}`] = entry('zqhybrid', { ...base, context: { characterId: 'beta' } })
+  }
+  state.saveGlobalIndex({ entries: rows })
+  state.setSessionBinding(f.sessionId, { memoryContext: { characterId: 'alpha' } })
+  const recall = () => memory.globalRecall({ exec: f.exec, query: 'zqhybrid', purpose: 'automatic', topK: 5, relevanceThreshold: 0 })
+  const first = await recall()
+  assert.equal(first.recallRoute, 'managed-vector-rrf')
+  const lexical = result => result.files.find(file => file.name === 'gmem-a-needle')?.lexical
+  assert.ok(lexical(first) > 0)
+  state.setSessionBinding(f.sessionId, { memoryContext: { characterId: 'beta' }, sceneTime: '2027-01-01T00:00:00Z' })
+  const other = await recall()
+  assert.ok(lexical(other) < lexical(first), 'the beta corpus must use its own document frequency')
+  state.setSessionBinding(f.sessionId, { memoryContext: { characterId: 'alpha' }, sceneTime: '2027-01-02T00:00:00Z' })
+  const restored = await recall()
+  assert.equal(lexical(restored), lexical(first))
 })

@@ -369,3 +369,46 @@ test('listEntities: with a session only visible references count, and relationsh
   }
   assert.equal(linkedMap[lonely.id], false, 'the untouched entity stays unlinked')
 })
+
+test('listEntities exact entityId returns one real management row without writing either source', () => {
+  const lib = state.ensureSession('entity-exact-management', { cwd: path.join(home, 'entity-exact-management') }).libraryId
+  state.savePrivateIndex(lib, { entries: {} })
+  graph.createEntity({ libraryId: lib, name: 'Other entity' })
+  const chosen = graph.createEntity({ libraryId: lib, name: 'Exact target', aliases: ['Precise alias'] })
+  graph.createEntity({ libraryId: lib, name: 'Exact target suffix' })
+  const sourceFiles = [path.join(home, 'index', `${lib}.json`), path.join(home, 'index', `${lib}.entities.json`)]
+  const before = sourceFiles.map(file => fs.readFileSync(file))
+  const result = graph.listEntities({ libraryId: lib, entityId: chosen.id })
+  assert.equal(result.total, 1)
+  assert.deepEqual(result.items.map(row => row.id), [chosen.id])
+  assert.deepEqual(result.items[0].aliases, ['Precise alias'])
+  assert.equal(result.items[0].linked, false, 'an unlinked management row remains editable')
+  assert.equal(graph.listEntities({ libraryId: lib }).total, 3, 'omitting entityId keeps the existing list contract')
+  for (const id of ['ent-not-present', '__proto__', 'constructor']) {
+    assert.deepEqual(graph.listEntities({ libraryId: lib, entityId: id }), { items: [], total: 0 })
+  }
+  assert.deepEqual(sourceFiles.map(file => fs.readFileSync(file)), before, 'exact reads do not rewrite source data')
+  for (const entityId of ['', '  ', null, 1, [], {}, 'x'.repeat(257)]) {
+    assert.throws(() => graph.listEntities({ libraryId: lib, entityId }), /entityId/)
+  }
+})
+
+test('listEntities exact entityId preserves session reference and cross-library boundaries', () => {
+  const sessionId = 'entity-exact-scoped'
+  const lib = state.ensureSession(sessionId, { cwd: path.join(home, sessionId), agentPreset: 'rp' }).libraryId
+  const scopedExec = { agent: { session: { header: { id: sessionId } } } }
+  const visible = graph.createEntity({ libraryId: lib, name: 'Exact visible', aliases: ['Visible alias'] })
+  const hidden = graph.createEntity({ libraryId: lib, name: 'Exact hidden', aliases: ['Private alias'] })
+  const orphan = graph.createEntity({ libraryId: lib, name: 'Exact orphan' })
+  state.savePrivateIndex(lib, { entries: {
+    open: { status: 'active', visibility: 'shared', links: [{ to: visible.id, kind: 'person' }] },
+    hidden: { status: 'active', visibility: 'secret', context: { characterId: 'another' }, links: [{ to: hidden.id, kind: 'person' }] },
+  } })
+  assert.deepEqual(graph.listEntities({ exec: scopedExec, libraryId: lib, entityId: visible.id }).items.map(row => row.id), [visible.id])
+  for (const entityId of [hidden.id, orphan.id, 'ent-not-present']) {
+    assert.deepEqual(graph.listEntities({ exec: scopedExec, libraryId: lib, entityId }), { items: [], total: 0 }, 'hidden and missing rows have the same empty response')
+  }
+  assert.deepEqual(graph.listEntities({ libraryId: lib, entityId: hidden.id }).items.map(row => row.id), [hidden.id], 'explicit management retains its existing authority')
+  const other = state.ensureSession('entity-exact-foreign', { cwd: path.join(home, 'entity-exact-foreign') }).libraryId
+  assert.throws(() => graph.listEntities({ exec: scopedExec, libraryId: other, entityId: visible.id }), /not bound|current session|different library|cross-library/i)
+})

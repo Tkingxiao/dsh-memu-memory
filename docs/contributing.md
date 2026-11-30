@@ -78,9 +78,9 @@ npm run check                        # node --check + i18n 键对齐 + package.j
 
 ### 5.3 新增一个 RPC 方法
 
-<!-- rpc-method-count: 109 -->
+<!-- rpc-method-count: 112 -->
 
-1. `lib/rpc.js` 的 `switch` 加 case（共 109 个方法，按功能分组，别乱插）。
+1. `lib/rpc.js` 的 `switch` 加 case（共 112 个方法，按功能分组，别乱插）。
 2. 返回**形状稳定**：客户端 `call()` 直接解构，列表类给 `{items, total}` 而不是裸数组。
 3. `revisionOnly` 分支只回 `{revision, stamp}`、**不要求 sessionId**（三端轮询，设置页与独立页没会话）、**不塞业务数据**（每 2.5 秒一次）；顺带 `noteMemoryBeat()`，`memu_status` 靠它分「没写」与「没人轮询」。
 4. 写成功后 `bumpMemoryRevision()`/`notifyMemoryWrite()`（§7）；能让 `state.json` 或索引落盘的写，`state.js` 自动记写事件供 `memu_status` 展示。
@@ -97,6 +97,8 @@ npm run check                        # node --check + i18n 键对齐 + package.j
 ### 5.4.1 新增一条诊断 / 一个修复动作
 
 诊断是**插件自己的体检**，与活动日志（`logs/activity.jsonl`，记"发生了什么"）刻意分开：活动日志给用户看流程，诊断记"哪里坏了、能怎么修"。
+
+统一复制/下载使用 `getDiagnosticReport` 的 `text`；版本来源、返回 shape、只读边界和错误信号接线见「诊断报告契约」。外部异常不能只凭技术关键词放行原句，cause/detail/旧记录也必须重新脱敏。
 
 1. **记一条**：`recordDiagnostic({level, scope, code, message, detail, hint, repair})`（`lib/diagnostics.js`）。`code` 用大写下划线常量，同一个 `(scope, code, message)` 在 60 秒窗口内只累加 `count`，不会刷屏；`detail` 里的 secret 会被 `redactSecrets`（`lib/paths.js:redactSecrets`）脱敏——**宁可少记，不可记明文 key**。
 2. **让报错自动进来**：抛错路径统一走 `recordErrorDiagnostic(error, {source, detail})`；`error.code` 命中 `KNOWN_CODES` 表就自动带上 scope / 修复动作 / hint。

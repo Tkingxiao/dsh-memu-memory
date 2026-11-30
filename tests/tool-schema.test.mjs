@@ -14,6 +14,14 @@ test.after(async () => {
 
 import { defineTool } from './stubs/dsh-tools.js'
 
+const SHIPPED_TOOL_NAMES = [
+  'memu_private_link', 'memu_private_link_suggest', 'memu_private_entity_merge_suggest', 'memu_private_entity_merge_decide',
+  'memu_private_remember', 'memu_private_remember_batch',
+  'memu_private_recall', 'memu_private_list', 'memu_private_update', 'memu_private_feedback',
+  'memu_private_archive', 'memu_private_unpin', 'memu_lexicon_search', 'memu_lexicon_propose',
+  'memu_global_recall', 'memu_global_list', 'memu_status',
+]
+
 // The stub compiles tool schemas with the host's value-schema DSL rules. These
 // cases pin the two shapes that the real host refused in production — the reason
 // all ten memu tools were missing from the tool surface while every test passed:
@@ -79,17 +87,19 @@ test('the shipped tool surface compiles under the host rules', async () => {
     tools: { register: (tool) => { registered.push(tool.name); return () => {} } },
     logger: { warn: (message) => { throw new Error(`unexpected registration warning: ${message}`) } },
   })
-  assert.equal(registered.length, 14, `registered ${registered.join(', ')}`)
-  assert.ok(registered.includes('memu_private_remember_batch'), 'the batch write tool compiles under the host rules')
-  dispose()
+  try {
+    assert.equal(registered.length, 17, `registered ${registered.join(', ')}`)
+    assert.deepEqual([...registered].sort(), [...SHIPPED_TOOL_NAMES].sort(), 'the exact tool surface compiles, with no missing or duplicate tool')
+  } finally { dispose() }
 })
 
-test('recall schemas retain required query, supported enums and integer paging; all 14 outputs stay string', async () => {
+test('recall schemas retain required query, supported enums and integer paging; all 17 outputs stay string', async () => {
   const { registerTools } = await import('../lib/tools.js')
   const tools = []
   const dispose = registerTools({ tools: { register: (tool) => { tools.push(tool); return () => {} } }, logger: { warn() {} } })
   try {
-    assert.equal(tools.length, 14)
+    assert.equal(tools.length, 17)
+    assert.deepEqual(tools.map(tool => tool.name).sort(), [...SHIPPED_TOOL_NAMES].sort())
     for (const tool of tools) {
       assert.deepEqual(tool.output.schema, { type: 'string' })
       assert.deepEqual(tool.output.render({}, 'receipt'), [{ type: 'text', text: 'receipt' }])
@@ -116,6 +126,32 @@ test('recall schemas retain required query, supported enums and integer paging; 
         assert.equal(Object.hasOwn(property, 'maximum'), false)
       }
     }
+  } finally { dispose() }
+})
+
+test('feedback schema requires id, supported verdict and reason, with only an optional revision', async () => {
+  const { registerTools } = await import('../lib/tools.js')
+  const tools = []
+  const warnings = []
+  const dispose = registerTools({ tools: { register: tool => { tools.push(tool); return () => {} } },
+    logger: { warn: message => warnings.push(String(message)) } })
+  try {
+    assert.deepEqual(warnings, [])
+    const tool = tools.find(item => item.name === 'memu_private_feedback')
+    assert.ok(tool, 'feedback must register under the host DSL')
+    const p = tool.parameters
+    assert.deepEqual(Object.keys(p).sort(), ['id', 'reason', 'revision', 'verdict'])
+    for (const name of ['id', 'verdict', 'reason']) {
+      assert.equal(p[name].type, 'string', name)
+      assert.equal(p[name].required, true, name)
+    }
+    assert.deepEqual(p.verdict.enum, ['confirm', 'deny', 'irrelevant'])
+    assert.equal(p.revision.type, 'string')
+    assert.equal(Object.hasOwn(p.revision, 'required'), false)
+    assert.equal(Object.hasOwn(p, 'libraryId'), false, 'feedback cannot widen its write library')
+    assert.equal(Object.hasOwn(p, 'scope'), false, 'feedback cannot request a global write')
+    assert.equal(tool.isConcurrencySafe(), false)
+    assert.deepEqual(tool.output.schema, { type: 'string' })
   } finally { dispose() }
 })
 

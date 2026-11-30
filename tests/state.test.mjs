@@ -13,6 +13,21 @@ test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
 })
 
+test('rollback cannot revive a timestamp already evicted from the injection window', () => {
+  const sessionId = 'state-cap-rollback'
+  const binding = state.ensureSession(sessionId, { cwd: path.join(home, sessionId) })
+  state.markInjected(sessionId, ['mem-old'], 1)
+  state.markInjectedRefs(sessionId, [{ scope: 'private', libraryId: binding.libraryId, id: 'mem-old' }], 2, {
+    messageId: 'cap-rollback-message', hostTurn: 2,
+  })
+  state.markInjected(sessionId, Array.from({ length: 400 }, (_, i) => `mem-new-${i}`), 3)
+  state.rollbackInjectionForTurn(sessionId, 2, { messageIds: ['cap-rollback-message'] })
+  const after = state.getSessionBinding(sessionId)
+  assert.equal(after.injectedAt['mem-old'], undefined)
+  assert.equal(Object.keys(after.injectedAt).length, 400)
+  assert.deepEqual(new Set(Object.keys(after.injectedAt)), new Set(after.injectedIds))
+})
+
 test('same cwd auto-binds to the same library', () => {
   const cwd = path.join(home, 'project-a')
   const a = state.ensureSession('state-a', { cwd, agentPreset: 'coding' })
@@ -148,6 +163,42 @@ test('a fresh install starts with the four conveniences enabled', () => {
   assert.equal(settings.newSessionPromptDismissed, false)
   assert.equal(settings.habitsInjection, true)
   assert.equal(settings.sleepConsolidation, true)
+})
+
+test('folder backfill binds only opted-in sessions when the library already exists', () => {
+  const cwd = path.join(home, 'backfill-existing')
+  const scopeKey = state.normalizeCwd(cwd)
+  const library = state.createLibrary({ cwd })
+  state.setSessionBinding('backfill-yes', { scopeKey, useLibrary: true, libraryId: null })
+  state.setSessionBinding('backfill-no', { scopeKey, useLibrary: false, libraryId: null })
+  state.setWorkspacePolicy(cwd, { useLibrary: true })
+  assert.equal(state.getSessionBinding('backfill-yes').libraryId, library.id, 'the loop must reach the normalized scope')
+  assert.equal(state.getSessionBinding('backfill-no').libraryId, null, 'the same loop must respect an explicit opt-out')
+  assert.equal(state.getSessionBinding('backfill-no').useLibrary, false)
+})
+
+test('both injection paths bound timestamps to the 400 retained memory ids', () => {
+  for (const typed of [false, true]) {
+    const sessionId = typed ? 'bounded-typed' : 'bounded-legacy'
+    state.ensureSession(sessionId, { cwd: path.join(home, sessionId) })
+    const ids = Array.from({ length: 405 }, (_, i) => `bounded-${i}`)
+    state.setSessionBinding(sessionId, { injectedAt: { obsolete: 0, __anchor__: 0 } })
+    if (typed) {
+      const refs = ids.map(id => ({ scope: 'global', id, revision: 'r1' }))
+      state.markInjectedRefs(sessionId, refs, 10, { messageId: `${sessionId}-first`, actions: { anchor: true } })
+    } else state.markInjected(sessionId, ['__anchor__', ...ids], 10)
+    let binding = state.getSessionBinding(sessionId)
+    assert.deepEqual(binding.injectedIds, ids.slice(-400))
+    assert.deepEqual(Object.keys(binding.injectedAt), ids.slice(-400))
+    assert.equal(binding.anchorPushed, true, 'anchor admission survives timestamp pruning')
+    if (typed) state.markInjectedRefs(sessionId, [{ scope: 'global', id: 'bounded-next', revision: 'r2' }], 11, { messageId: `${sessionId}-next` })
+    else state.markInjected(sessionId, ['bounded-next'], 11)
+    binding = state.getSessionBinding(sessionId)
+    assert.equal(Object.keys(binding.injectedAt).length, 400)
+    assert.equal(binding.injectedAt['bounded-5'], undefined, 'evicted ids lose timestamps too')
+    assert.equal(binding.injectedAt['bounded-next'], 11)
+    assert.equal(binding.injectedAt['bounded-404'], 10, 'retained timestamps keep their clocks')
+  }
 })
 
 test('vision descriptions are enabled by default and stay inert until an endpoint is configured', () => {

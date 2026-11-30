@@ -478,16 +478,10 @@ await auto('E-1', 'both folder switches off: no library, no injection, no prompt
   return 'unbound, no library, no injection'
 })
 
-await auto('E-2', 'the sidebar never hands out an absolute path', async () => {
-  const lib = makeLibrary('e2')
-  const cwd = path.join(home, 'ws', 'e2-folder')
-  seed(lib.id, 'mem-e2a', {})
-  bindSession('sess-e2', { cwd, libraryId: lib.id })
-  const sidebar = await dispatch({}, 'getSidebarState', { sessionId: 'sess-e2' })
-  const text = JSON.stringify(sidebar)
-  assert.ok(!text.includes(home.split(path.sep).join('/')), 'the temp home path does not leak')
-  assert.ok(!/[A-Za-z]:\\|\.\/lib\//.test(text), 'no drive letters or repo-relative paths either')
-  return 'two levels, no paths in ' + text.length + ' bytes of sidebar state'
+await auto('E-2', 'sidebar folder labels and tooltips omit full paths on either platform', async () => {
+  // scopeKey is internal routing metadata. The UI contract is about rendered
+  // folder text and tooltips, tested against Windows, POSIX and UNC spellings.
+  return runTestFile('tests/client-render.test.mjs')
 })
 
 await auto('E-3', 'a switch the folder forbids snaps back instead of silently winning', async () => {

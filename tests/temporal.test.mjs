@@ -52,17 +52,21 @@ test('week phrases use Monday-based weeks and never guess a bare weekday', () =>
   assert.equal(dateOf('周三见'), null)
 })
 
-test('month, month-end and year boundaries resolve to a concrete day', () => {
+test('only day precision produces a concrete day; month and year keep their prefix', () => {
   assert.equal(dateOf('下个月15号'), '2026-12-15')
   assert.equal(dateOf('本月6号'), '2026-11-06')
   const monthEnd = parse('月底')
-  assert.equal(monthEnd.absoluteDate, '2026-11-30')
+  assert.equal(monthEnd.absoluteDate, null)
+  assert.equal(monthEnd.datePrefix, '2026-11')
   assert.equal(monthEnd.precision, 'month')
-  assert.equal(dateOf('下月底'), '2026-12-31')
+  assert.equal(dateOf('下月底'), null)
+  assert.equal(parse('下月底').datePrefix, '2026-12')
   const yearStart = parse('年初')
-  assert.equal(yearStart.absoluteDate, '2026-01-01')
+  assert.equal(yearStart.absoluteDate, null)
+  assert.equal(yearStart.datePrefix, '2026')
   assert.equal(yearStart.precision, 'year')
-  assert.equal(dateOf('年底'), '2026-12-31')
+  assert.equal(dateOf('年底'), null)
+  assert.equal(parse('年底').datePrefix, '2026')
 })
 
 test('impossible dates are refused instead of guessed', () => {
@@ -104,7 +108,7 @@ test('the time zone changes what "today" means', () => {
 test('all expressions can be extracted for query expansion', () => {
   const all = extractTemporalExpressions('昨天她说下周三见面，月底再确认', { now: NOW })
   assert.deepEqual(all.map((item) => item.sourceText), ['昨天', '下周三', '月底'])
-  assert.deepEqual(resolveQueryDates('昨天她说下周三见面，月底再确认', { now: NOW }), ['2026-11-05', '2026-11-11', '2026-11-30'])
+  assert.deepEqual(resolveQueryDates('昨天她说下周三见面，月底再确认', { now: NOW }), ['2026-11-05', '2026-11-11', '2026-11'])
   assert.deepEqual(resolveQueryDates('没有日期的句子', { now: NOW }), [])
 })
 

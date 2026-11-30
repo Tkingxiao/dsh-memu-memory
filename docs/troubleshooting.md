@@ -48,7 +48,7 @@ worker 前置依赖 / 完整包超限 / usage 未知 → §3.39
 自动出现「忆组件 / 主人一 / 人一 / 主人一说」等碎片实体 → §3.44
 WebUI 开着 GPU 占用高 / 时钟钉高档 → §3.28
 长链跑批库不增长 / 考试大面积「不知道」→ §3.29
-同一条用户消息每轮注入两次 / 第二次召回 0 条 → §3.30
+同一条用户消息每轮注入两次 / 第二次召回 0 条或另一批正文 → §3.30
 mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3.31
 插件内部报错要取证与一键修复 / 启动弹窗 → §3.45
 库从列表消失但仍在写入 / 召回正常 → §3.46
@@ -131,6 +131,8 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **守卫**：`tests/client-render.test.mjs` 逐页渲染（抛错或 `[object Object]` 即失败）、`tests/webui.test.mjs` 静态拦 `ctx.standalone`；UI 改动须重新看图确认。
 
+**会话设置排版拥挤或开关离文字太远**：记忆库页顶部使用独立会话行、绑定行及范围/领域分组；刷新和绑定按钮不平分整行，范围开关与标签相隔10px。`scripts/check-memory-review-browser.mjs` 在中英两种语言、320/390/1024/1440px 下验证无重叠、无横向溢出及标签距离。
+
 ### 3.7 提示词改了不生效 / 会话打不开（S6 提示词装配）
 
 **症状**：改提示词下一轮没变；或整个会话、设置页直接打不开。
@@ -146,6 +148,8 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 **落点，可能的原因**：`lib/engine.js` 的安装链（Python 顺序、镜像顺序、venv 残留 pip、`downloads/` 未清）；以及 `verifyEngine` 用的是 `os.tmpdir()` 里的**空库**，一个打不开真实 DB 的版本也能过它。修法：**切换前对真实库做只读 smoke**（`list-files --json --db <real>`）并**先备份**（含 `state.json` + `index/*.json`，只备 sqlite 等于没备）；备份存在前不跑任何可能触发 alembic 迁移的命令。
 
 **守卫**：`tests/engine.test.mjs`、`tests/backup.test.mjs`；排查按 §9.3。
+
+**「fetch failed」怎么读（2026-12）**：`lib/managed-runtime.js` 下载 uv 用的是 Node 内置 fetch，`TypeError: fetch failed` 只是外壳，真实原因在 `cause.code`（`ECONNRESET` / `UND_ERR_CONNECT_TIMEOUT` / `ENOTFOUND` / 证书错误）。安装日志现在逐源打印结果并带 cause。国内镜像（USTC `github-release/astral-sh/uv`、`python-build-standalone`）**只保留最新 tag**，所以默认 pinned 的 `0.13.6` / `3.12.14` 在镜像里根本不存在：要么在设置页开「允许镜像提供最新版本」（改用镜像 `sha256.sum` 校验），要么 `apt install python3-pip` 后用 `DSH_MEMU_PYTHON` 指定系统解释器。平台/架构不对（比如 musl 被当成 glibc）用 `DSH_MEMU_LIBC` 纠正；不支持的架构会在下载前就报明确错误。**守卫**：`tests/engine-sources.test.mjs`（源顺序、平台与 musl、摘要/latest 解析、cause 透传）、`tests/managed-runtime.test.mjs`（全源失败时错误必须列出每个源与真实 cause）。
 
 ### 3.9 待复核的记忆被用上（S4 状态过滤）
 
@@ -295,9 +299,13 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **症状**：节点图里两个人名指同一个人；或者合并后担心「链接改了、记忆是不是丢了」。
 
-**落点**：候选来自 `suggestEntityMerges`（纯读，同 `kind` + 包含/编辑距离，上限 20），UI 只列建议，两次点击确认才调 `mergeEntities`。合并改的是**指向**：来源实体的名字进别名（cap 30，超出在回执里明说）、私有索引里 `links[].to` 改指主节点（同 `(to,kind)` 去重）、关系快照按端点对重键（与主节点侧冲突时保留主节点侧），最后删除来源实体并 prune 孤立实体。**记忆正文与条数不变**，`docs/memory-semantics.md` §8.14 是口径。回执数字（改指多少链接、并入多少别名）来自返回值，不是估算。
+**落点**：候选来自 `suggestEntityMerges`（纯读，同 `kind` + 包含/编辑距离，上限20）。未裁决项自动复用对应会话的模型和整理执行器处理；有证据才合并/排除，不确定才 `hold`。人工操作仍须两次点击确认。合并改的是**指向**：来源实体的名字进别名（cap30，超出在回执里明说）、私有索引链接改指主节点、关系快照按端点对重键（冲突保留主节点侧）。**记忆正文与条数不变**，`docs/memory-semantics.md` §8.14 是口径；回执数字来自返回值。
+
+**待 AI 处理太多 / 只能逐库找候选**：记忆页默认可看全部库，候选和图谱管理行都标所属库。自动任务服从空闲整理开关，等待对应会话空闲，每批4对、每轮2任务；失败在 binding 的 `lastEntityReviewError` 留信号并退避。模型未实际保存裁决不能算成功；原 `hold` 的证据未变化时不重复提交，正文/关系证据变化后才重开。侧边栏只提醒人工 `hold`。守卫：`tests/entity-review.test.mjs`、`tests/consolidation-fork.test.mjs` 与 `tests/client-pagination.test.mjs`。
 
 想回退只能靠备份：`lib/backup.js` 的既有导出/备份路径，合并本身没有 undo。
+
+**候选不是同一实体**：在节点管理中二次点击“不是同一实体”排除，在已排除列表可恢复；这两个动作可逆，不同于合并。排除保存在本库实体文件，不改记忆或连边，刷新/重启后仍保留。名称或类型变化后旧裁决失效，候选重新出现是预期行为。大库每批最多4096次比较/20对候选，可继续扫描；`totalExact=false` 时只报告已发现数量，不能当作精确总数或零候选。变更后的旧游标或确认签名会被拒绝并重新检查。满1000个有效裁决时先恢复不再需要的排除，不会暗中逐出旧裁决。守卫另见 `tests/entity-merge-review.test.mjs`（真实RPC、重启持久化、改名失效、恢复、上限、完整游标遍历和跨库隔离）。
 
 **守卫**：`tests/entity-merge.test.mjs`（链接全改指、别名并集与 cap、快照重键与冲突取舍、kind 不同/自指/未知 id 拒绝且不写、prune、suggest 真值表与纯读、RPC payload 形状）；授权矩阵见 `tests/webui-auth.test.mjs`。
 
@@ -314,6 +322,8 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 **守卫**：`tests/injection-rollback.test.mjs`（6 条）——失败回合后 guide/锚点/召回 id 全部撤回且下一轮重新投出、`completed` 回合不重复投、`completed` 会消费记录所以迟到的旧失败事件撤不动、注入消息已进转录时 500 类失败保住记账、投放前取消同样撤回、当日纪念日与复提时钟一起撤回。真机侧的复现路径见 `docs/env-and-commands.md` §9.6：让 provider 报 `INVALID_CONFIG` 跑一轮，再看转录与 binding 是否一致。
 
 ### 3.25 本地向量模型装不上 / 切不过去 / 召回 400（S4 受管向量 → 模型目录与角色通道）
+
+**安装好了还反复报 `LOCAL_VECTOR_RUNTIME_ABSENT x21`**：先核对事件时间和当前运行时，历史启动复用失败不等于现在仍缺文件。旧版告警聚合时加总21条记录，确认时却只记单条次数，导致提示无法消除；现按同一故障的累计次数确认。启动或「测试本地向量」必须真正收到维度正确、全部有限数值的 embedding 后，才自动解除探测开始之前的历史缺运行时告警；只看到文件、只装好包或失败的健康检查均不解除。新故障仍会重新提示，诊断原始记录保留。守卫：`tests/diagnostics.test.mjs`、`tests/local-vector-service.test.mjs`。
 
 **症状**：设置页里某个模型点不动；或切到 `multilingual-e5-small` 后召回整段没有，日志里出现 `LOCAL_VECTOR_ROLE_REQUIRED` / `LOCAL_VECTOR_MODEL_MISMATCH`；或换了模型后检索明显变差。
 
@@ -345,18 +355,24 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **守卫**：`tests/consolidation-fork.test.mjs` 的 `the consolidation wait budget scales with the transcript`、`the seed keeps conversation only, renumbers from zero, and strips replay/stream noise`、`a long tail is cut to one closed-turn window with a remainder`、`the same failed snapshot stops re-forking after the failure cap`，以及 `a fork still running at the deadline reports a timeout instead of silence`。
 
-### 3.27 关系图谱：改了引擎没生效 / 缩到最小节点打架 / 导航被掰竖
+### 3.27 关系图谱：改了引擎没生效 / 缩到最小节点打架 / 导航被掰竖 / 圆环变矩形或只剩局部
 
-**症状**：三种都来自 1.3.2→1.3.3 这一段。① 明明改了 `lib/webui/graph-view.js`，页面行为一点没变；② 进入关系图谱、缩到最小、点「重新布局」，节点开始互相顶、位置反复闪；③ 在宿主设置页点「关系图谱」，左侧导航整片变成 158px 竖排。
+**连续拖动后连线越来越长（2026-12-01）**：在上一次释放尚未收敛时再次抓取，旧实现将当时已经拉长的边向量作为新的方向参考，再额外允许一次松弛量。原长30的边连续重抓可从42累积到150。现在方向参考长度不超过原始 `baseLen`，松弛上限始终由原长和距离滑杆计算；不移动拖点、不改写弹簧原长。`tests/graph-view-geometry.test.mjs` 覆盖三档滑杆各10次重抓，`scripts/check-graph-elastic-browser.mjs` 补充真实鼠标重抓和当前bundle验证。
+
+**症状**：① 明明改了 `lib/webui/graph-view.js`，页面行为一点没变；② 进入关系图谱、缩到最小、点「重新布局」，节点开始互相顶、位置反复闪；③ 在宿主设置页点「关系图谱」，左侧导航整片变成 158px 竖排；⑤ 拖一个节点只有拖点移动、簇不跟随，或按住拖动时物理突然停下。
 
 **落点**：
 - ①**产物不同步**。图谱引擎是全仓库唯一有构建产物模块：浏览器注入的是 `lib/webui/graph-view.bundle.js`，而 `tests/graph-view.test.mjs` import 的是**源码**——所以「测试全绿 + 页面照旧」是这条路的特征签名。改完必须 `npm run build:graph`；`npm run check` 的 `graph bundle` 项比对两者字节，漂移即红（生产安装没有 esbuild，该项自动 skip，不算失败）。
 - ②**缩放被塞进了物理**。硬分离阈值当年写成 `24 / clamp(viewScale, .06, 5)`：k=.06 时等于命令每对节点保持 400 世界像素，弹簧与斥力在 alpha 落地板后已经没了，于是每帧只剩分离力在互推，整图永远收敛不了。现在阈值只看世界坐标与节点半径（`own = radius + 8`，`minSep = own + other.radius`），重合到 `<.01` 时用 id 哈希给确定方向岔开；`relayout()` 同时重记弹簧原长，否则新位置配旧原长，松手后又拉回一团。`viewScale`/`setScale` 已删——物理拿不到相机才是根本解。
 - ③**全屏外壳没分家**。`.dshm-root.is-graph-wide` 是为独立 WebUI 的全屏画布写的，判定要 `standalone && page === PAGE.graph`；只看 page 就会连宿主设置页一起改竖排。
+- ④**聚合网格替代了旧圆环**。大库默认只取 200 个簇，放大后用 bbox 子图替换当前图，服务端／Worker 的网格坐标又绕过 `layoutFlower`，导致节点呈矩形排布且无法缩回完整圆环。当前画布请求 `layout:'classic'`，自动拼完所有授权分页并保留跨页边，再用旧版花瓣圆环绘制；缩放和平移不再换数，实体和远景点也画圆形。适应全图与最小缩放按实际范围计算，大图可以低于旧的 k=.06。管理列表仍有界分页，不需要全量读取。修改后必须重打 bundle，并在用户手动重启宿主后刷新 WebUI。
+- ⑤**拖动范围、刚性位移与手势生命周期**。旧版 pointermove 给后方成员直接叠加位移，加上384节点/8192边截断，导致整块平移和远处分支留在原地。现在统一模拟完整连通分量，pointermove只移动拖点，分支通过按深度变化的形状弹簧与连线延伸约束跟上；松手固定拖点，其余分支释放动能并收敛。以前的普通落点可随下一次拖动牵引，右键锁定点保持不动。密集接触的恢复阶段撤去弱形状力与方向约束，只保留长度上限和硬碰撞，避免弹簧持续把已分开的节点挤回去。稳定时休眠，下一次pointermove唤醒同一会话；诊断中 `localPhysics.dragging/settled/dragBlocked/topologyNodes/maxExtension` 可检查手势、范围和残余长边。`lostpointercapture`不是松手，真正结束事件是`pointerup`/`pointercancel`，窗口监听兜底；取消恢复整个移动日志。固定60Hz积分避免高刷屏加速。守卫：`tests/graph-view-geometry.test.mjs`、`tests/graph-view.test.mjs`、`scripts/check-graph-elastic-browser.mjs`。若仍是旧行为，先重打bundle并刷新WebUI。
 
 **用户侧的取舍**：缩到最小（k=.06）时整图只占几十像素，绘制半径有 2.5px 下限，**屏幕上必然压在一起**，这不是还在打架——判据是「位移是否逐窗衰减到 0」。要真的拉开簇，用「斥力 / 连线距离」滑杆，它们改的是世界尺度。
 
 **守卫**：`tests/graph-view.test.mjs` 的 `relayout cools down and separates instead of shoving nodes forever`（位移逐窗衰减 + 零重合 + 物理拿不到相机）、`a cooled layout stops requesting frames even while motion is enabled`（冷下来零帧，GPU 不再爬升）、`hover keeps its target through 1px jitter at minimum zoom`（命中迟滞）；`tests/client-render.test.mjs` 的 `the immersive graph shell stays with the standalone WebUI`（宿主页保持横排 + 一个入口按钮）。`npm run check` 的 `graph bundle` 拦产物漂移。
+
+经典全图另由 `tests/graph-overview.test.mjs`、`tests/client-pagination.test.mjs` 与 `tests/graph-view.test.mjs` 检查跨页边、自动读完、缩放不换数和超旧下限缩放；`node --import ./tests/loader-register.mjs scripts/check-classic-graph-browser.mjs > logs/classic-graph-browser.log 2>&1` 在隔离数据下验证桌面／窄屏的真实 bundle 与截图。不要为验证自动启动用户的 DSH 或 SnowLuma。
 
 ### 3.28 WebUI 开着 GPU 占用高 / 时钟钉在高档 / 风扇转
 
@@ -416,7 +432,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 ### 2.1 模块地图
 
-<!-- rpc-method-count: 109 -->
+<!-- rpc-method-count: 112 -->
 
 | 文件 | 职责 / 什么时候碰它 |
 |---|---|
@@ -430,7 +446,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 | `lib/private.js` | 私有整理：当前对话、历史 fork、notice 消息 |
 | `lib/curator.js` / `lib/cycle.js` | 全局 curator 与 `pending_review`；空闲整理 pass（过期/降级/晋升/自动整理） |
 | `lib/mood.js` / `lib/budget.js` / `lib/snippet.js` | 情绪价与峰值；token 换算（中文≈1 字符/token、英文≈3.4，任何 token 都走它）；注入片段裁剪 |
-| `lib/rpc.js` / `lib/client.js` / `lib/webui.js` + `lib/webui/standalone.js` | `/dsh-memu-memory` 的 102 个方法（旧路由别名同一鉴权）；九页设置 + 侧边栏 `MemoryTab` + `useMemoryBeat`；独立壳挂载同一 SettingsPage，不复制实现 |
+| `lib/rpc.js` / `lib/client.js` / `lib/webui.js` + `lib/webui/standalone.js` | `/dsh-memu-memory` 的 112 个方法（旧路由别名同一鉴权）；九页设置 + 侧边栏 `MemoryTab` + `useMemoryBeat`；独立壳挂载同一 SettingsPage，不复制实现 |
 | `lib/graph.js` / `lib/context.js` / `lib/media.js` | 关系边与实体；说话人/频道/角色/世界线/知情边界；附件采集、缩略图、受保护路由、ZIP |
 | `lib/prompts.js` + `lib/prompts/` | 提示词加载/覆盖/恢复/domain 变体解析 |
 | `lib/engine.js` / `lib/memu.js` / `lib/memu-config.js` | Python 引擎安装探测切换回滚；MemU CLI 适配（**所有 CLI 字符串只在这里**）；`~/.memu/config.env` 的 embedding |
@@ -518,7 +534,7 @@ section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **�
 1. **不改 DSH 源码**，只用插件、公开 service、RPC、slot；只用公开扩展点。宿主差异一律用能力探测（新方法/字段存在性、返回值形状、逐级回退），不写版本号比较；旧宿主上的可选能力宁可降级并留一行日志，也不 fail closed。流程见 `docs/host-adaptation.md`。
 2. **不让主 agent 写全局记忆**：全局只由 curator 写，主 agent 只读。
 3. **记忆规则与动态记忆都走 plugin 消息**：当前版本不再注册 system prompt 段；静态 guide 在回合首步以 `<memory-guide rules="…">` 投放（`rulesKey` 处理切域/改稿/压缩丢失），动态记忆走独立 plugin 消息，保护 KV cache 并让注入可折叠。
-4. **不每步注入**：普通回合首步注入，记忆块紧跟人类消息之后；长工具回合只在出现尚未处理的真实人类消息批次时追加一次，另有受控的「回合中途补充召回」（默认每回合 ≤2 次、独立预算，见 `docs/memory-semantics.md` §8.4）。工具日志、心跳不算人类消息。
+4. **不每步注入**：普通回合首步注入，记忆块紧跟人类消息之后；长工具回合只在出现尚未处理的真实人类消息批次时追加一次，另有受控的「回合中途补充召回」（默认每回合 ≤2 次、独立子上限并服从同 turn 总额，见 `docs/memory-semantics.md` §8.4）。工具日志、心跳不算人类消息。
 5. **不自动删除记忆**：永久记忆移出 = 边缘化；删库必须显式确认；删会话默认只解绑。
 6. **Python 不装进系统解释器 / 用户 site-packages**，只装 `engine/<version>/venv`，且 venv 里不留 pip（`--without-pip` 建，再用基础 Python 的 `pip --python` 指进去装）。
 7. **不自动追最新 MemU**：只装声明版本，升级走新 venv + smoke + 切换 + 保留旧版。
@@ -593,6 +609,8 @@ section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **�
 
 ### 3.30 同一条用户消息每轮注入两次（第二次召回 0 条）
 
+**补充守卫（2026-12-01）**：仅保留 `turn|key` 的进程内标记仍会在下个回合或重启后重放陈旧原生队列。现在 `selectRecallableInbound` 限定原生条目必须已有真实接纳，或与当前原生人类输入的 id 和规范化内容完全匹配；词典文本也使用同一过滤。已接纳的记忆在 pending 自带 `memoryAdmission`，普通文本不再重复召回，迟到的人类消息可凭本条结果清账，不受新回合覆盖 `lastInboundOutcome` 影响；未展示的图片引用单独保留补投，附件字段顺序不影响接纳。不提前设置 `nativeAdmitted`，不删除未经证明的旧条目，不阻断失败后原始人类输入的真实重试。回归见 `tests/injection-dedupe.test.mjs`、`tests/inbound.test.mjs` 和 `tests/media-injection.test.mjs`。
+
 **症状**：同一用户消息后出现两条相同的记忆注入，召回日志和回合记账重复。检查注入消息身份及 enter/pre-step 路径的幂等判定。
 
 **根因**：宿主对同一条真实用户消息给出两次 `agent/pre-step` enter 决策；插件把每次 pre-step 都当成新的一轮，重新召回。第一次已把候选记入 `injectedIds`，第二次候选全被去重，注入 0 条，同时把 memoryClock 多推一格。
@@ -600,6 +618,14 @@ section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **�
 **现在**：`registerInjection` 按真实用户消息 id 幂等（`binding.lastInjectedUserMessageId`）——一条消息只跑一次注入；`turn/end` 失败且注入没进转录时，`rollbackInjectionForTurn` 清掉标记，真重试仍会重投；压缩后的 reinject（`reinjectPending`）不受影响。
 
 **守卫**：`tests/injection-rollback.test.mjs` 的 `the same real user message gets one injection pass when the host emits two enter decisions`、`a rolled-back turn clears the one-pass marker so a real retry injects again`。
+
+**变体（2026-12-01）：第二次注入不是 0 条，而是另一批有正文的召回。** 症状是同一条人类消息后出现两个**内容不同**的记忆块，第二次出现在工具调用之后。日志判据：同一 `sessionId + turn` 有两条 `refs > 0` 的「记忆消息已进入宿主历史」，且两条 `召回 …` 记录的 `request.intent` 不同（例如 `commitment` 与 `general`）——intent 由查询文本分类得出（`lib/text-retrieval.js` 的 `classifyIntent`），两种 intent 说明用了两段查询文本。
+
+**根因**：同一条消息被两条注入路径各投一次——原生首步路径（`injectForStep` step=1，查询用 `contextualQuery`）与 inbound 批次路径（`injectInboundForStep`，查询用批次原文）。两条路径的「已投」记账互相不可见：原生路径把人类消息塞进 inbound 队列时**不带 `nativeAdmitted`**，而 `finishInbound` 只认 `nativeAdmitted === true` 的 `host.user` 条目，于是接纳后条目清不出 `pending`；接纳分支又无条件删掉进程内兜底键 `servedInbound`，下一步就把它当新批次重投。触发条件是时序：注入被接纳早于宿主的 `user/message` 事件（`nativeAdmitted` 原本只由该事件设置）。两次召回都跑在接纳之前，去重表还是空的，所以第二次照样召回满。若第二次跑在接纳之后，去重生效 → 0 条，就是上面的老变体。
+
+**现在**：**不改变「等宿主证明人类消息进历史才清账」这条不变量**（回滚后仍要能重投）。修的是兜底记账：`finishInbound` 现在返回真正出队的 key，`markInjectedRefs` 对**没出队**的 key 保留（没有就补上）进程内 `servedInbound` 标记——这条批次已经投过一次，下一步不能再投；等宿主的 `user/message` 事件到达、条目真正出队时才删标记。原实现无条件删标记，于是「没清账 + 没标记」同时成立，下一步把它当新批次重投。
+
+**守卫**：`tests/injection-dedupe.test.mjs`（记忆消息先被接纳、人类消息事件后到，下一步不得再投第二个记忆块；未接纳的提案也不重投）。该用例把 `dedupeTurns` 设为 0——默认 16 会把第二次召回吃空，把「投了两次」伪装成「第二次 0 条」，缺陷就测不出来。把 `markInjectedRefs` 改回无条件删标记，断言 `the next step must not add a second memory block` 立即变红。
 
 ### 3.31 macOS 一键安装引擎失败：dlopen 报「different Team IDs」（引擎安装 → macOS 签名校验）
 
@@ -749,6 +775,8 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **原因与修复**：旧接口每库先取 200 个节点，实体排在记忆后；前端合并时用裸 id 去重，画布又把合并输入截到 200。现在私有图谱无焦点浏览显式传 `offset` 分页，按返回的 `nextOffset` 读完；跨页边保留端点，跨库显示 id 由库和原始 id 组成，管理操作仍用原始 id 写回所属库。画布不再重复截断输入。旧接口默认页上限与焦点邻域仍保留，分页不扩大会话可访问库。读取失败会显示库名，不再静默吞掉。
 
+**切到全部库很慢**：经典画布过去从200条开始、第二批才放大，且4项缓存让十库每轮相互淘汰；分页还重复打开持久邻接并读磁盘边表。现在经典首批最多3000条、直接复用 canonical 模型 CSR，跳过无收益的磁盘邻接；两种图缓存改为最多32项，48MiB/16MiB字节预算不变。管理列表仍按60条分页。`scripts/bench-all-libraries.mjs` 和 `scripts/check-classic-graph-browser.mjs` 分别覆盖服务端十库性能与浏览器十库完整加载，结果边界见 `docs/graph-scale.md`。
+
 **筛选**：顶部域输入框可输入完整自定义域，或选择已有域；NFKC、首尾空白和大小写规范化后精确匹配，清空显示全部域。缺失域按 `general`，实体随匹配记忆出现，图与管理列表共用结果。仅更改大小写或空白不会清空画布。
 
 **守卫**：`tests/graph.test.mjs` 覆盖分页、跨页边、域与权限；`tests/client-render.test.mjs` 覆盖 204 节点跨库分页、同 id 隔离、域切换、原始 id 编辑与部分失败；`tests/graph-view.test.mjs` 覆盖超过 200 节点的尾部实体与实际 bundle。改引擎后执行 `npm run build:graph`。
@@ -764,15 +792,16 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 **1.4.0 起，存量碎片按可证明性分两档处理**（此前本节写的是"不改写现有实体"，那条口径作废）：
 
 - `attested`（可证明）——两种情形之一：同组片段能**首尾重叠**拼成一个更长的名字，且那个名字**在该库正文里真的出现过**；或短名在全库正文里的**每一次**出现都在某个更长名字里面。这类在升级后的第一次启动自动合并（写入前先做图备份），合并只走 `lib/graph.js mergeEntities` 那条既有级联：别名并集、`links[].to` 改指、`evidence.entityId` 改指、继承 confirmed、记忆正文一字不动。落点 `lib/entity-repair.js` + `lib/index.js:runEntityRepairPass`。
-- `similar`（只是相似）——编辑距离 ≤2 或名字核重合。**一律不动**：`顾清欢` 与 `顾清悦` 就是被编辑距离撞到一起的两个不同称呼。这类只在诊断页报数，按钮标"需确认"（`MANUAL_REPAIRS` 里的 `merge-entity-fragments`，绝不进 `SAFE_REPAIRS`），或在关系图里逐个核对。
+- `similar`（只是相似）——编辑距离 ≤2 或名字核重合。**一律不自动合并**：`顾清欢` 与 `顾清悦` 就是被编辑距离撞到一起的两个不同称呼。这类同时在节点管理的待处理入口和诊断报数；可逐对合并、确认不同后排除或恢复候选。诊断修复按钮仍只处理可证明的碎片（`MANUAL_REPAIRS` 里的 `merge-entity-fragments`，绝不进 `SAFE_REPAIRS`）。
 
-三条必须记住的边界：
+四条必须记住的边界：
 
 1. 「主人一」「人一」这类**不能仅按字符串判定**——先要正文证据。所以判定用的是覆盖性（每一次出现都在长名里面），不是包含关系本身。
 2. `mergeEntities` 末尾的 `pruneOrphanEntities` 是**全库清扫**，会删掉任何没被引用的实体，包括本次修复没碰的。`entity-repair.js` 因此先读快照、合并后把计划外的行原样写回；守卫用例 `tests/graph-cascade.test.mjs`「the merge cascade never deletes an entity the repair did not plan to touch」。
-3. 备份失败就**一个字节都不写**，`state.cycle.entityRepairVersion` 保持未写，下次启动再试（诊断记 `ENTITY_REPAIR_DEFERRED`）。整轮只跑一次，第二次返回 `skipped:'done'`；关掉 `autoRepairEntityFragments` 则连可证明的也不动。跨库与全局↔私有的归并仍然不做（`docs/memory-semantics.md` §8.16）。
+3. 备份失败就**一个字节都不写**，`state.cycle.entityRepairVersion` 保持未写，下次启动再试（诊断记 `ENTITY_REPAIR_DEFERRED`）。只有完整成功后才只跑一次，第二次返回 `skipped:'done'`；关掉 `autoRepairEntityFragments` 则连可证明的也不动。跨库与全局↔私有的归并仍然不做（`docs/memory-semantics.md` §8.16）。
+4. 大库超过同步证明预算，或存在未读/损坏库时，`partial/deferred` 是明确的未完成，不是无候选：整轮不备份、不合并、不标完成。转到图管理按批核对；不要反复点诊断批量修复期待它绕过预算。具体256实体、3000正文及重建上限见 `docs/memory-semantics.md` §8.14。
 
-命令行等价物：`node scripts/entity-dedupe.mjs`（默认 dry-run，`--apply` 先备份；`--include-similar` 才把相似候选一起交给人批量决定）。
+命令行等价物：`node scripts/entity-dedupe.mjs`（默认 dry-run，完整规划后的 `--apply` 先备份；`--include-similar` 才把相似候选一起交给人批量决定）。规划未完整时明确退出2，即使有 `--apply --include-similar` 也不备份或写入。
 
 ### 3.45 诊断页：插件内部到底哪儿坏了（1.3.13 起）
 
@@ -878,6 +907,8 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **现在（1.4.3 起）**：①`visibleToSession` 接受可选第三参 `binding`，调用方把已有的 binding 传进来（仅在 `sessionIdOf(exec) === memorySessionId(exec)` 时复用，consolidation fork 经 `memoryOwnerSessionId` 读的那条不顶替）；②附件预览空附件早退；③库名提到来源层查一次；④深校验按「文件 size + mtime + 记录 sha256」指纹缓存，磁盘改过就重算；⑤`getLocalVectorState` 1.5s TTL，安装/切换/回滚/运行时安装立即失效，有任务在跑不缓存；⑥记忆墙首批 60 张、其余按 300 追加。
 
+**P1 大库诊断**：纯读改用共享冻结索引，词法正文修订在冷载/写入计算，衰减只缓存派生值。`getState.recallCache.caches` 提供 index / lexicalCorpus / recall 的估算 bytes、maxBytes、TTL、驱逐与 oversized；不含正文，bytes 不等于 RSS。单索引超预算会拒收并在后续反复冷载，不能用热只读 API 的小延迟推断 browseWall/getGraph 达标。`DSH_MEMU_INDEX_COW=0` 可回退快照行为；复现命令、1k–100k 实测及未测范围见 `docs/scale-performance.md`，守卫见 `tests/index-read-view.test.mjs`、`tests/scale-bench.test.mjs`。
+
 **怎么自查**：`memu_status` 之外的三个量——`getSidebarState`（侧栏首屏）、`getSettingsState`（设置/WebUI 首屏）、`browseLibrary`（浏览库）。任何一个上到几百毫秒，先看是不是又出现在「每条记忆读一次 state」的循环里（把 `RPC` 用真实库跑一遍计时最直接）。深校验慢则看 `downloads/embeddings/<id>` 的文件数与总字节。
 
 **守卫**：`tests/sidebar.test.mjs`「a 2000-entry library lists in one pass instead of once per entry」（修复前 1714ms/浏览 1264ms，修复后 87ms）；`tests/embedding-download.test.mjs`「深校验结论按文件指纹缓存，但磁盘被改过就必须重新判定」。
@@ -907,3 +938,11 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 预设补正：用全部已读取配置事件求当前选择，证据仍safePrefix；明确null不回退；worker epoch预设不符/未知换新，resume重新挂载。墙分页按原始消费offset推进，不因重复整页判尾，但仍不等同并发一致快照。
 
 相关回归覆盖媒体投放、独立维护、提醒公平性、日期更新与状态展示（tests/media-injection.test.mjs、tests/maintenance.test.mjs）；语义口径见 `docs/memory-semantics.md` §8.19。
+
+### 3.54 无会话 port 泄漏条目、文件夹回填改掉退出选择、模型修复后仍不通过
+
+port 入口固定受限读取，secret、context/knownBy 边界和不具备读取资格的条目不得出现在列表、召回、间接关系或冲突占位中。管理页的归档/待复核/secret 消失则检查是否把 port 限制误用到内部 RPC 管理列表；两种入口由 tests/port-surface.test.mjs 与 tests/browser.test.mjs 联合守卫。
+
+开启文件夹私库时，只为该规范化 scope 下且没有显式 useLibrary:false 的未绑定会话回填库；Windows 测试必须以 normalizeCwd 构造绑定键，不能让大小写差异跳过待测循环。模型深校验使用 BigInt 纳秒 stat 指纹，只有成功结论进入缓存；失败后修复文件应可立即重检，低精度磁盘元数据碰撞也不能固化失败。相应用例在 tests/state.test.mjs、tests/browser.test.mjs、tests/embedding-download.test.mjs。
+
+长会话 injectedAt 随 injectedIds 收敛到 400 项；在途召回只共享计算、不共享可变结果（tests/state.test.mjs、tests/recall-cache.test.mjs）。CI 的 Linux/Windows 验证分别保存完整 logs 工件；本地失败也应读取对应日志，不能仅凭未抛异常判断通过。若本地 worker 的 fetch 失败原因为 `bad port`，这是 OS 随机端口碰到 Fetch 禁用列表，尚未请求到健康服务；对应测试在启动前过滤禁用端口、最多分配 8 次，socket 其它错误照常失败，真实 GET /health 鉴权与响应断言不变。

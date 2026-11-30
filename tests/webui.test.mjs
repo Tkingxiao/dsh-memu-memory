@@ -76,13 +76,23 @@ test('the wall uses one bounded preview RPC, not N full-body requests', async ()
   state.updatePrivateIndex(library.id, index => {
     for (let i = 0; i < 500; i++) index.entries['mem-' + i] = { title: 't' + i, content: 'x'.repeat(1000), status: 'active', source: 'imagined' }
   })
-  const response = await dispatch({}, 'browseWall', {})
+  const response = await dispatch({}, 'browseWall', { limit: 60, offset: 0 })
   assert.equal(response.total, 500)
-  assert.equal(response.items.length, 300)
-  assert.ok(response.items.every(item => item.preview.length <= 180 && !Object.hasOwn(item, 'content')))
+  assert.equal(response.items.length, 60, 'the first screen has a bounded preview page')
+  assert.ok(response.snapshotRevision)
+  const next = await dispatch({}, 'browseWall', { limit: 300, offset: 60, snapshotRevision: response.snapshotRevision })
+  assert.equal(next.total, response.total)
+  assert.equal(next.offset, 60)
+  assert.equal(next.snapshotRevision, response.snapshotRevision)
+  assert.equal(next.items.length, 300)
+  const loaded = [...response.items, ...next.items]
+  assert.equal(new Set(loaded.map(item => item.id)).size, 360, 'continuations do not overlap the first screen')
+  assert.ok(loaded.every(item => item.preview.length <= 180 && !Object.hasOwn(item, 'content')))
   const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  assert.match(source, /call\('browseWall'/)
-  assert.match(source, /function MemoryWallPanel/)
+  const wall = source.slice(source.indexOf('function MemoryWallPanel('), source.indexOf('function LexiconPanel('))
+  assert.match(wall, /useMemoryPages\(\{ call, method: 'browseWall', rowsKey: 'items'/)
+  assert.match(wall, /h\(MemoryPageMore, \{ pager, loaded: items.length, t \}\)/, 'continuation is reader-driven')
+  assert.ok(!wall.includes('const stream ='), 'mounting the wall cannot drain every page')
 })
 test('wall pools include review and inactive states; anchor is a view, not a fourth stored layer', () => {
   const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
@@ -159,11 +169,15 @@ test('fullscreen wall avoids the WebView2 compositor traps that dropped cards', 
   assert.ok(!/backdrop-filter\s*:/.test(overlay), 'the overlay wrapper must not blur the host behind the iframe')
   assert.match(overlay, /background:var\(--dsw-alias-bg-base, #f4f5f9\)/, 'the iframe stays opaque while its page paints')
   // Late replies must not repaint the wall/browser after a newer library was picked.
-  assert.match(client, /const requestId = \+\+browseRequest\.current/)
-  assert.match(client, /const requestId = \+\+browseLibraryRequest\.current/)
+  const pager = client.slice(client.indexOf('function useMemoryPages('), client.indexOf('function MemoryPageMore('))
+  assert.match(client, /useMemoryPages\(\{ call, method: 'browseWall'/)
+  assert.match(client, /useMemoryPages\(\{ call, method: 'browseLibrary'/)
+  assert.match(pager, /if \(runtime\.current\?\.key !== key\) runtime\.current = null/, 'selector changes invalidate old replies during render')
+  assert.match(pager, /runtime\.current === page && page\.key === key/, 'only the current snapshot may publish')
+  assert.match(pager, /return \(\) => \{ runtime\.current = null \}/, 'unmount invalidates pending reads')
   assert.match(client, /const requestId = \+\+statsRequest\.current/)
   assert.match(client, /const requestId = \+\+reviewsRequest\.current/)
-  assert.match(client, /if \(!current\(\)\) return/, 'stale browseWall replies are dropped')
+  assert.match(pager, /if \(!current\(\)\) return/, 'stale wall and library replies are dropped')
 
   const css = fs.readFileSync(new URL('../lib/webui/standalone.css', import.meta.url), 'utf8')
   const start = css.indexOf('html[data-standalone] .dshm-wall-item {')
@@ -200,13 +214,17 @@ test('single-library browseWall still carries global rows and F1/F2 metadata', a
 
   const wall = await dispatch({}, 'browseWall', { libraryId: library.id })
   assert.ok(wall.items.some((item) => item.id === 'mem-private-merge'), 'the authorized private row is present')
-  // 记忆墙按 offset 逐批读完整库：分页不得改变 total，也不得重排（新到旧）。
-  const wallPage = await dispatch({}, 'browseWall', { libraryId: library.id, limit: 1, offset: 1 })
+  // 单库墙的私有/全局混排必须在同一快照中续读，F1/F2 不因分页而丢失。
+  const wallFirst = await dispatch({}, 'browseWall', { libraryId: library.id, limit: 1, offset: 0 })
+  const wallPage = await dispatch({}, 'browseWall', { libraryId: library.id, limit: 1, offset: 1, snapshotRevision: wallFirst.snapshotRevision })
   assert.equal(wallPage.offset, 1)
   assert.equal(wallPage.total, wall.total, 'paging must not change the total')
+  assert.equal(wallFirst.total, wall.total)
+  assert.equal(wallPage.snapshotRevision, wallFirst.snapshotRevision)
   assert.equal(wallPage.items.length, 1)
-  assert.equal(wallPage.items[0].id, wall.items[1].id, 'offset continues the same sorted list')
-  const globalRow = wall.items.find((item) => item.id === 'gmem-linked')
+  const pagedItems = [...wallFirst.items, ...wallPage.items]
+  assert.deepEqual(pagedItems.map(item => item.id), wall.items.map(item => item.id), 'offset continues the same sorted private/global list')
+  const globalRow = pagedItems.find((item) => item.id === 'gmem-linked')
   assert.ok(globalRow, 'a single-library wall must keep the shared global scope')
   assert.equal(globalRow.libraryId, null)
   assert.equal(globalRow.links.length, 1)
@@ -218,11 +236,18 @@ test('single-library browseWall still carries global rows and F1/F2 metadata', a
   assert.equal(globalFile.links.length, 1)
   assert.deepEqual(globalFile.absorbedFrom, ['gmem-a', 'gmem-b'])
 
+  state.updatePrivateIndex(library.id, index => { index.entries['mem-private-merge'].title = 'changed after first page' })
+  await assert.rejects(() => dispatch({}, 'browseWall', { libraryId: library.id, limit: 1, offset: 1,
+    snapshotRevision: wallFirst.snapshotRevision }), error => error.code === 'MEMORY_CHANGED' && /MEMORY_CHANGED/.test(error.message),
+  'a library write rejects the old private/global snapshot instead of silently skipping rows')
+
   const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const clientWall = source.slice(source.indexOf('function MemoryWallPanel('), source.indexOf('function LexiconPanel('))
   assert.match(source, /wallAllBlocked/, 'the single-library fallback explains itself')
-  assert.match(source, /const stream = async \(targetLibraryId\)/, 'the wall reads the library in batches')
-  assert.match(source, /await stream\(firstLibraryId\)/, 'the wall retries the first library after an all-libraries 403')
-  assert.match(source, /setMultiBlocked\(true\)/, 'the fallback disables the all-libraries option')
+  assert.match(clientWall, /useMemoryPages\(\{ call, method: 'browseWall'/, 'the wall uses snapshot-aware paging')
+  assert.match(clientWall, /onFailure: failure =>[\s\S]*403[\s\S]*setMultiBlocked\(true\); setLibraryId\(firstLibraryId\)/,
+    'an aggregate 403 switches the shared pager to the first library and disables aggregate reads')
+  assert.match(clientWall, /h\(MemoryPageMore, \{ pager, loaded: items.length, t \}\)/, 'the fallback still pages only on demand')
 })
 test('the settings button preserves the host SPA and links to individual pages', () => {
   const client = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')

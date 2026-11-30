@@ -43,11 +43,14 @@ test('all v1 tools register', () => {
   for (const name of [
     'memu_private_link',
     'memu_private_link_suggest',
+    'memu_private_entity_merge_suggest',
+    'memu_private_entity_merge_decide',
     'memu_private_remember',
     'memu_private_remember_batch',
     'memu_private_recall',
     'memu_private_list',
     'memu_private_update',
+    'memu_private_feedback',
     'memu_private_archive',
     'memu_private_unpin',
     'memu_lexicon_search',
@@ -58,10 +61,10 @@ test('all v1 tools register', () => {
   ]) {
     assert.ok(names.includes(name), `missing ${name}`)
   }
-  // Exactly fourteen, not "at least these": a schema the host DSL refuses used to
+  // Exactly seventeen, not "at least these": a schema the host DSL refuses used to
   // abort registerTools() before any register() ran, so counting is the assertion
   // that actually catches a total registration failure.
-  assert.equal(names.length, 14, `expected 14 tools, got ${names.length}: ${names.join(', ')}`)
+  assert.equal(names.length, 17, `expected 17 tools, got ${names.length}: ${names.join(', ')}`)
   dispose()
 })
 
@@ -93,7 +96,7 @@ test('status works without an engine', async () => {
   assert.match(status, /library:/)
   // The registration count is the visible signal for a refused schema: without it
   // a host that rejects the tool and a plugin that never had it look identical.
-  assert.match(status, /tools: 14\/14 registered/)
+  assert.match(status, /tools: 17\/17 registered/)
   dispose()
 })
 
