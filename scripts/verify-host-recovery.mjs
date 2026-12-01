@@ -177,7 +177,7 @@ function cloneFixtures() {
     sleepConsolidation: false, autoCurateEveryHours: 0, autoRepairEntityFragments: false, salientWake: 'off',
     retentionDryRun: true, crossLibraryRecall: true, newSessionDefault: 'auto', newSessionPromptDismissed: true,
     randomCueChance: 0, habitsInjection: false, relevanceThreshold: 0.01, consolidationTurnLog: 'off',
-    visionCaptionEnabled: false, autoLinkMode: 'off' }, libraries: {}, sessions: {}, workspacePolicies: {},
+    autoLinkMode: 'off' }, libraries: {}, sessions: {}, workspacePolicies: {},
     cycle: { entityRepairVersion: 1 } }
   const fixtures = []
   for (const [i, c] of selected.entries()) {
@@ -447,10 +447,10 @@ async function main() {
     const endings = events.filter(event => event.type === 'turn/end').map(event => event.data?.reason?.kind)
     report.headless = { events: events.length, toolNames, guideUniqueIds: guideIds, pluginMessages: pluginMessages.length, endings }
     const expectedNativeTools = new Set([
-      'memu_global_list', 'memu_global_recall', 'memu_lexicon_propose', 'memu_lexicon_search',
-      'memu_private_archive', 'memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest',
-      'memu_private_feedback', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_list',
-      'memu_private_recall', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_unpin',
+      'memu_global_recall', 'memu_lexicon_propose', 'memu_lexicon_search',
+      'memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest',
+      'memu_private_link', 'memu_private_link_suggest',
+      'memu_private_recall', 'memu_private_remember',
       'memu_private_update', 'memu_status',
     ])
     const nativeToolDiff = names => ({

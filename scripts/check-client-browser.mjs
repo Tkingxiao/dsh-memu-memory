@@ -22,7 +22,9 @@ state.updateSettings({ autoInstallEngine: false, sleepConsolidation: false, memo
 const books = ['Browser A', 'Browser B'].map(name => state.createLibrary({ name, cwd: path.join(home, name) }))
 const managementBooks = []
 const managementOnly = process.argv.includes('--management-only')
-const reportFile = path.join(output, managementOnly ? 'recovery-ui-browser-orphan-report.json' : 'recovery-ui-browser-report.json')
+const engineOnly = process.argv.includes('--engine-only')
+const wallOnly = process.argv.includes('--wall-only')
+const reportFile = path.join(output, managementOnly ? 'recovery-ui-browser-orphan-report.json' : engineOnly ? 'engine-settings-browser-report.json' : wallOnly ? 'wall-pagination-browser-report.json' : 'recovery-ui-browser-report.json')
 const actionEntities = []
 const id = i => 'mem-ui-' + String(i).padStart(4, '0')
 for (const [bookIndex, book] of books.entries()) {
@@ -70,7 +72,7 @@ const report = { startedAt: new Date().toISOString(), scenarios: [], screenshots
 let recentCalls = []
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const shot = async (page, name, fullPage = false) => {
-  const file = path.join(output, `recovery-ui-browser-${managementOnly ? 'orphan-' : ''}${name}.png`)
+  const file = path.join(output, `recovery-ui-browser-${managementOnly ? 'orphan-' : engineOnly ? 'engine-' : wallOnly ? 'pagination-' : ''}${name}.png`)
   await page.screenshot({ path: file, fullPage })
   report.screenshots.push(file)
 }
@@ -189,11 +191,66 @@ async function checkOrphanManagement({ page, base, viewport, calls, write }) {
   state.archiveLibrary(book.id)
 }
 
+async function checkEngineSettings({ page, base, viewport, write }) {
+  await page.goto(base + '#/settings/engine')
+  await page.locator('#boot').waitFor({ state: 'hidden' })
+  const latest = page.getByRole('switch', { name: '允许镜像提供最新版本', exact: true })
+  await latest.waitFor()
+  assert.equal(await latest.getAttribute('aria-checked'), 'true', 'rolling mirrors default on')
+  assert.equal(await page.getByRole('switch', { name: '自动安装引擎', exact: true }).count(), 1)
+  const mirrors = {
+    pipIndexes: ['Python 包索引（按优先顺序）', `https://mirror-${viewport.width}.invalid/simple`],
+    engineUvMirror: ['自定义 uv 镜像基地址', `https://mirror-${viewport.width}.invalid/uv`],
+    enginePythonMirror: ['自定义 CPython 镜像基地址', `https://mirror-${viewport.width}.invalid/python`],
+  }
+  await latest.scrollIntoViewIfNeeded()
+  await shot(page, `downloads-${viewport.width}-default`)
+  for (const [key, [label, value]] of Object.entries(mirrors)) {
+    await write('setSettings', () => page.getByLabel(label, { exact: true }).fill(value), args =>
+      key === 'pipIndexes' ? args.patch[key]?.[0] === value : args.patch[key] === value)
+  }
+  await write('setSettings', () => page.getByLabel('引擎下载源', { exact: true }).selectOption('mirror'), args => args.patch.engineSource === 'mirror')
+  await write('setSettings', () => latest.click(), args => args.patch.engineAllowUnpinned === false)
+  await page.reload()
+  await page.locator('#boot').waitFor({ state: 'hidden' })
+  await latest.waitFor()
+  assert.equal(await latest.getAttribute('aria-checked'), 'false', 'an explicit opt-out survives reload')
+  assert.equal(await page.getByLabel('引擎下载源', { exact: true }).inputValue(), 'mirror')
+  for (const [key, [label, value]] of Object.entries(mirrors)) {
+    assert.equal(await page.getByLabel(label, { exact: true }).inputValue(), value)
+    assert.deepEqual(state.getSettings()[key], key === 'pipIndexes' ? [value] : value)
+  }
+  await write('setSettings', () => latest.click(), args => args.patch.engineAllowUnpinned === true)
+  await latest.scrollIntoViewIfNeeded()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+  await shot(page, `downloads-${viewport.width}-saved`)
+
+  await page.goto(base + '#/settings/settings')
+  await page.locator('#boot').waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '恢复默认', exact: true }).waitFor()
+  assert.equal(await latest.count(), 0, 'engine controls do not remain on memory settings')
+  for (const label of ['MemU 存储模式', '引擎下载源', ...Object.values(mirrors).map(([label]) => label)]) {
+    assert.equal(await page.getByLabel(label, { exact: true }).count(), 0, label)
+  }
+  assert.equal(await page.getByRole('switch', { name: '自动安装引擎', exact: true }).count(), 0)
+  await page.getByRole('button', { name: '恢复默认', exact: true }).click()
+  await write('resetSettings', () => page.getByRole('button', { name: '确认恢复默认？', exact: true }).click())
+  await page.goto(base + '#/settings/engine')
+  await page.locator('#boot').waitFor({ state: 'hidden' })
+  await latest.waitFor()
+  assert.equal(await latest.getAttribute('aria-checked'), 'true', 'reset restores the enabled default')
+  assert.equal(await page.getByLabel('引擎下载源', { exact: true }).inputValue(), 'auto')
+  assert.equal(await page.getByLabel('自定义 uv 镜像基地址', { exact: true }).inputValue(), '')
+  assert.equal(await page.getByLabel('自定义 CPython 镜像基地址', { exact: true }).inputValue(), '')
+  report.scenarios.push({ name: 'engine-settings', viewport, defaultOn: true, enginePageOnly: true,
+    savedRPC: true, reloadReadback: true, explicitOptOut: true, resetDefaultOn: true, noOverflow: true })
+}
+
 try {
   server = http.createServer((req, res) => { void handler(req, res).catch(error => { console.error(error); res.writeHead(500); res.end('browser fixture failure') }) })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}/dsh-memu-memory/ui`
-  console.log('isolated-browser-handle', JSON.stringify({ pid: process.pid, port: server.address().port, managementOnly }))
+  console.log('isolated-browser-handle', JSON.stringify({ pid: process.pid, port: server.address().port, managementOnly, wallOnly }))
   browser = await chromium.launch({ headless: true, channel: process.env.UI_BROWSER_CHANNEL || 'msedge' })
   for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
     const context = await browser.newContext({ viewport, locale: 'zh-CN', reducedMotion: 'reduce' })
@@ -220,6 +277,11 @@ try {
     })
     if (managementOnly) {
       await checkOrphanManagement({ page, base, viewport, calls, write })
+      await context.close()
+      continue
+    }
+    if (engineOnly) {
+      await checkEngineSettings({ page, base, viewport, write })
       await context.close()
       continue
     }
@@ -255,10 +317,15 @@ try {
     const wallCalls = () => calls.filter(call => call.method === 'browseWall')
     await sleep(400)
     const firstCalls = wallCalls().length
-    assert.equal(wallCalls().at(-1).args.limit, 60)
+    assert.equal(wallCalls().at(-1).args.limit, 100)
     assert.equal(wallCalls().at(-1).args.offset, 0)
     await sleep(400)
     assert.equal(wallCalls().length, firstCalls, 'mount must not automatically drain subsequent pages')
+    const firstPage = replies.findLast(reply => reply.method === 'browseWall' && reply.ok && reply.args.libraryId === books[0].id && !reply.args.offset)
+    assert.equal(firstPage?.value.items.length, 100, 'the memory wall loads the full default first page')
+    assert.equal(await cards.count(), firstPage.value.items.filter(item => item.status === 'active').length,
+      'the active view renders eligible cards from the loaded page')
+    await shot(page, `wall-${viewport.width}-first`)
     const firstIds = await cards.locator('strong').allTextContents()
     let releaseContinuation
     continuationGate = new Promise(resolve => { releaseContinuation = resolve })
@@ -273,7 +340,7 @@ try {
       afterPositions: await cards.evaluateAll(items => items.slice(51, 57).map(item => ({ title: item.querySelector('strong').textContent, top: item.getBoundingClientRect().top }))) }))
     assert.ok(Math.abs(afterAppend.top - beforeAppend.top) < 3, `append moved the scroll position: ${JSON.stringify({ beforeAppend, afterAppend })}`)
     assert.deepEqual((await cards.locator('strong').allTextContents()).slice(0, firstIds.length), firstIds)
-    assert.equal(wallCalls().at(-1).args.offset, 60)
+    assert.equal(wallCalls().at(-1).args.offset, 100)
     assert.equal(wallCalls().at(-1).args.limit, 300)
     assert.ok(wallCalls().at(-1).args.snapshotRevision)
     await scrollTop(page)
@@ -313,11 +380,11 @@ try {
     assert.equal(replies.filter(reply => reply.method === 'browseWall' && reply.error?.code === 'MEMORY_CHANGED').length, changesBefore + 1)
     assert.equal(wallCalls().at(-1).args.offset, 0, 'a write restarts the first page without the old cursor: ' + JSON.stringify(wallCalls().slice(-5)))
     assert.equal(wallCalls().at(-1).args.snapshotRevision, undefined)
-    assert.ok(await cards.count() <= 60, 'a restarted snapshot must not contain rows appended from the old one')
+    assert.ok(await cards.count() <= 100, 'a restarted snapshot must not contain rows appended from the old one')
     const restartScroll = await scrollPosition(page)
     await scrollTop(page)
     await shot(page, `wall-${viewport.width}-restart`)
-    report.scenarios.push({ name: 'wall', viewport, firstPage: 60, continuation: 300, firstCalls, beforeAppend, afterAppend,
+    report.scenarios.push({ name: 'wall', viewport, firstPage: 100, continuation: 300, firstCalls, beforeAppend, afterAppend,
       queryOutsidePreview: true, staleQueryDropped: true, snapshotRestart: true, restartScroll })
 
     if (viewport.width === 1440) {
@@ -337,6 +404,10 @@ try {
       report.scenarios.push({ name: 'wall-bounded-restart', automaticRestarts: 2, stopped: true, explicitRetry: true })
     }
     frozenBeat = null
+    if (wallOnly) {
+      await context.close()
+      continue
+    }
     await page.goto(base + '?libraryId=' + books[1].id + '#/settings/browser')
     await page.locator('#boot').waitFor({ state: 'hidden' })
     const oldEntryReads = calls.filter(call => ['suggestEntityMerges', 'getAnchorCandidates'].includes(call.method)).length
@@ -743,6 +814,7 @@ try {
       explicitContinuation: true, firstComparisons: firstScan.batchComparisons, secondScanStart: nextScan.scanStart,
       anchorReused: true, writeRestarts: true })
 
+    await checkEngineSettings({ page, base, viewport, write })
     await page.goto(base + '#/settings/settings')
     await page.locator('#boot').waitFor({ state: 'hidden' })
     const budget = page.getByLabel('中途召回 token 上限', { exact: true })
@@ -769,8 +841,6 @@ try {
     await write('setSettings', () => page.getByLabel('回合日志工具明细', { exact: true }).selectOption(toolLogMode), args => args.patch.consolidationTurnLogTools === toolLogMode)
     const sessionDefault = viewport.width === 1440 ? 'auto' : 'global'
     await write('setSettings', () => page.getByLabel('不再询问时的新会话默认范围', { exact: true }).selectOption(sessionDefault), args => args.patch.newSessionDefault === sessionDefault)
-    const mirror = `https://mirror-${viewport.width}.invalid/simple`
-    await write('setSettings', () => page.getByLabel('Python 包索引（按优先顺序）', { exact: true }).fill(mirror), args => args.patch.pipIndexes?.[0] === mirror)
     await page.reload(); await page.locator('#boot').waitFor({ state: 'hidden' })
     assert.equal(await budget.inputValue(), viewport.width === 1440 ? '420' : '440')
     assert.equal(await page.getByLabel('增量回合日志', { exact: true }).inputValue(), turnLogMode)
@@ -781,11 +851,10 @@ try {
     }
     assert.equal(await page.getByLabel('回合日志工具明细', { exact: true }).inputValue(), toolLogMode)
     assert.equal(await page.getByLabel('不再询问时的新会话默认范围', { exact: true }).inputValue(), sessionDefault)
-    assert.equal(await page.getByLabel('Python 包索引（按优先顺序）', { exact: true }).inputValue(), mirror)
     assert.equal(await page.locator('output').count(), 6)
     await budget.scrollIntoViewIfNeeded(); await shot(page, `settings-${viewport.width}-saved`)
     report.scenarios.push({ name: 'settings-parity', viewport, savedRPC: true, reloadReadback: true,
-      keys: ['midTurnTokens', ...Object.keys(numericSettings), 'midTurnRecall', 'consolidationTurnLog', 'consolidationTurnLogTools', 'newSessionDefault', 'pipIndexes'], readOnlyPolicies: 6 })
+      keys: ['midTurnTokens', ...Object.keys(numericSettings), 'midTurnRecall', 'consolidationTurnLog', 'consolidationTurnLogTools', 'newSessionDefault'], readOnlyPolicies: 6 })
     await write('setSettings', () => page.getByLabel('检索相关度下限（相对最高分，0=不限）', { exact: true }).fill('0.42'), args => args.patch.relevanceThreshold === .42)
     await page.getByRole('button', { name: '恢复默认', exact: true }).click()
     await write('resetSettings', () => page.getByRole('button', { name: '确认恢复默认？', exact: true }).click())

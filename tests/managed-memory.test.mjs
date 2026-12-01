@@ -111,7 +111,7 @@ function curated(extra = {}) {
     evidence: [{ session_id: 'source-session', quote: 'explicit decision' }], ...extra }
 }
 
-test.beforeEach(() => {
+function resetCase() {
   fs.rmSync(activeFile, { force: true })
   state.updateSettings({ memoryBackend: 'api', vectorSource: 'local', relevanceThreshold: 0, crossLibraryRecall: false })
   state.saveGlobalIndex({ entries: {} })
@@ -125,7 +125,9 @@ test.beforeEach(() => {
   forgetHook = null
   backendRows.clear()
   paths.setWarnSink(message => warnings.push(String(message)))
-})
+}
+
+test.beforeEach(() => resetCase())
 test.after(() => {
   hooks.deregister()
   delete globalThis.__managedMemoryTest
@@ -321,11 +323,11 @@ test('by-id private recall still short-circuits vector IO and missing-db diagnos
   assert.equal(access.clones, 0, 'read-only views add no full-index clones')
 })
 
-test('global recall uses the null library route even for an empty index and adds no index snapshots', async t => {
+test('automatic global recall uses the null library route even for an empty index and adds no index snapshots', async t => {
   const f = fixture({ 'mem-private': entry('needle private-only fact') })
   activate([f.libraryId])
   const globalDb = vp.dbPathFor(null)
-  const empty = await memory.globalRecall({ exec: f.exec, query: 'needle' })
+  const empty = await memory.globalRecall({ exec: f.exec, query: 'needle', purpose: 'automatic' })
   assert.deepEqual(empty.files, [])
   assert.equal(empty.recallRoute, 'managed-vector-rrf')
   assert.equal(calls.length, 1, 'an empty index must not suppress an existing vector route')
@@ -337,7 +339,7 @@ test('global recall uses the null library route even for an empty index and adds
   } })
   const indexFile = path.join(paths.indexDir(), 'global.json')
   const access = trackIndexAccess(t, [indexFile])
-  const result = await memory.globalRecall({ exec: f.exec, query: 'needle' })
+  const result = await memory.globalRecall({ exec: f.exec, query: 'needle', purpose: 'automatic' })
   await settleRebuildProbes()
   assert.deepEqual(result.files.map(file => file.name), ['gmem-needle'])
   assert.equal(result.recallRoute, 'managed-vector-rrf')
@@ -776,6 +778,32 @@ test('archive stays index-only; deleting is what removes the vector row', async 
   assert.deepEqual(calls.map(call => call.op), ['forget'], 'permanent delete is what removes the MemU row')
 })
 
+test('wall archive via status-only update skips embedding and retains revision, scope and review gates', async () => {
+  const f = fixture({
+    'mem-wall': entry('wall archive'),
+    'mem-held': entry('held archive', { status: 'pending_review' }),
+    'mem-superseded': entry('superseded archive', { status: 'superseded' }),
+    'mem-role-b': entry('another role', { context: { characterId: 'B' } }),
+  })
+  activate([f.libraryId])
+  const before = state.readPrivateIndex(f.libraryId)
+  const revision = memory.memoryEntryRevision(before.entries['mem-wall'])
+  await assert.rejects(memory.privateUpdate({ exec: f.exec, id: 'mem-wall', status: 'archived', expectedRevision: '0'.repeat(64) }), { code: 'MEMORY_CHANGED' })
+  await assert.rejects(memory.privateUpdate({ exec: f.exec, id: 'mem-wall', status: 'archived', expectedScopeGeneration: -1 }), { code: 'MEMORY_SCOPE_CHANGED' })
+  for (const id of ['mem-held', 'mem-superseded']) {
+    await assert.rejects(memory.privateUpdate({ exec: f.exec, id, status: 'archived' }), /require review/)
+  }
+  state.setSessionBinding(f.sessionId, { memoryContext: { characterId: 'A' } })
+  await assert.rejects(memory.privateUpdate({ exec: f.exec, id: 'mem-role-b', status: 'archived' }), /not visible/)
+  const result = await memory.privateUpdate({ exec: f.exec, id: 'mem-wall', status: 'archived', expectedRevision: revision })
+  assert.equal(result.entry.status, 'archived')
+  assert.equal(before.entries['mem-wall'].status, 'active')
+  const archivedIndex = state.readPrivateIndex(f.libraryId)
+  await memory.privateUpdate({ exec: f.exec, id: 'mem-wall', status: 'archived' })
+  assert.equal(state.readPrivateIndex(f.libraryId), archivedIndex, 'repeated archive does not rewrite the memory index')
+  assert.deepEqual(calls.map(call => call.op), [], 'neither successful nor refused archive launches embedding work')
+})
+
 test('UI listings read the index even when vectors are active', async () => {
   const f = fixture()
   activate([f.libraryId])
@@ -921,8 +949,12 @@ function tlsEntries(template, size = 2) {
   }
 }
 
-for (const crossLibrary of [false, true]) {
-  test(`real BM25 short reply style leaves TLS answer first (${crossLibrary ? 'with three foreign piano notes' : 'two-entry library'})`, async () => {
+// 同一族「短回复模板不该被词法压过」的两种语料形态合并成一条表驱动用例：断言一条不少，
+// 失败信息里带语料形态，便于定位是哪一种形态退化了。
+test('real BM25 short reply style leaves TLS answer first across corpus shapes', async () => {
+  for (const crossLibrary of [false, true]) {
+    resetCase()
+    const label = crossLibrary ? 'with three foreign piano notes' : 'two-entry library'
     const entries = tlsEntries(tlsTemplate)
     const world = crossLibrary
       ? rankingWorld(entries, Object.fromEntries(pianoNotes.slice(0, 3).map((text, i) => ['mem-note-' + i, rankingEntry(text)])))
@@ -931,36 +963,39 @@ for (const crossLibrary of [false, true]) {
     activate(world ? [f.libraryId, world.foreign.libraryId] : [f.libraryId])
     retrieveHook = args => ({ files: args.db === vp.dbPathFor(f.libraryId) ? [{ name: 'mem-answer' }, { name: 'mem-template' }] : [], segments: [], resources: [] })
     const result = await memory.privateRecall({ exec: f.exec, query: '请用自然简洁的语气回答。TLS 故障原因？', topK: 5, relevanceThreshold: 0 })
-    assert.equal(result.files[0]?.name, 'mem-answer', 'corpus changes must not crown the reply-style template')
+    assert.equal(result.files[0]?.name, 'mem-answer', `corpus changes must not crown the reply-style template (${label})`)
     const template = result.files.find(file => file.name === 'mem-template')
-    assert.ok(template?.lexical > 0, 'the original lexical score stays observable')
-    assert.ok(template.lexicalEvidence < template.lexical, 'style-only overlap is not topical evidence')
-    assert.notEqual(result.fusion?.lexicalDominance?.id, 'mem-template')
-    assert.equal(result.files[0].entry.content, tlsAnswer)
-    if (crossLibrary) assert.equal(result.files[0].libraryId, f.libraryId)
+    assert.ok(template?.lexical > 0, `the original lexical score stays observable (${label})`)
+    assert.ok(template.lexicalEvidence < template.lexical, `style-only overlap is not topical evidence (${label})`)
+    assert.notEqual(result.fusion?.lexicalDominance?.id, 'mem-template', label)
+    assert.equal(result.files[0].entry.content, tlsAnswer, label)
+    if (crossLibrary) assert.equal(result.files[0].libraryId, f.libraryId, label)
     await assertRankingBoundary(crossLibrary ? 2 : 1)
-  })
-}
+  }
+})
 
-for (const [language, template, query] of [
-  ['short Chinese', tlsTemplate, '请用自然简洁的语气回答。TLS 故障原因？'],
-  ['Chinese', '请结合上下文准确理解我的问题，不要机械重复，给出自然简洁且有条理的回复。', '请结合上下文准确理解我的问题，不要机械重复，给出自然简洁且有条理的回复。TLS 故障原因？'],
-  ['English', 'Please answer clearly and concisely with accurate context and natural language. Avoid repetition and unnecessary details.', 'Please answer clearly and concisely with accurate context and natural language. Avoid repetition and unnecessary details. What caused TLS failure?'],
-]) {
-  for (const size of [2, 3, 10]) {
-    test(`real BM25 ${language} long reply style keeps TLS answer first with ${size} documents`, async () => {
+// 语种 × 文档数的同构矩阵（9 条）合并为一条：每个组合的断言与顺序边界仍逐个执行。
+test('real BM25 long reply styles keep TLS answer first across document sizes', async () => {
+  for (const [language, template, query] of [
+    ['short Chinese', tlsTemplate, '请用自然简洁的语气回答。TLS 故障原因？'],
+    ['Chinese', '请结合上下文准确理解我的问题，不要机械重复，给出自然简洁且有条理的回复。', '请结合上下文准确理解我的问题，不要机械重复，给出自然简洁且有条理的回复。TLS 故障原因？'],
+    ['English', 'Please answer clearly and concisely with accurate context and natural language. Avoid repetition and unnecessary details.', 'Please answer clearly and concisely with accurate context and natural language. Avoid repetition and unnecessary details. What caused TLS failure?'],
+  ]) {
+    for (const size of [2, 3, 10]) {
+      resetCase()
+      const label = `${language} / ${size} documents`
       const f = fixture(tlsEntries(template, size))
       activate([f.libraryId])
       retrieveHook = () => ({ files: [{ name: 'mem-answer' }, { name: 'mem-template' }], segments: [], resources: [] })
       const result = await memory.privateRecall({ exec: f.exec, query, topK: 5, relevanceThreshold: 0.4 })
-      assert.ok(result.files.length, 'style removal must not turn a topical query into empty recall')
-      assert.equal(result.files[0]?.name, 'mem-answer')
-      assert.notEqual(result.fusion?.lexicalDominance?.id, 'mem-template')
-      assert.ok(result.files[0].lexical > 0, 'TLS remains an actual lexical hit, not only a semantic rescue')
+      assert.ok(result.files.length, `style removal must not turn a topical query into empty recall (${label})`)
+      assert.equal(result.files[0]?.name, 'mem-answer', label)
+      assert.notEqual(result.fusion?.lexicalDominance?.id, 'mem-template', label)
+      assert.ok(result.files[0].lexical > 0, `TLS remains an actual lexical hit, not only a semantic rescue (${label})`)
       await assertRankingBoundary(1)
-    })
+    }
   }
-}
+})
 
 const rankingWords = 'certificate expired renewal proxy restart connection handshake trust chain hostname issuer validity protocol cipher client server clock intermediate root authority verification transport security gateway service outage investigation diagnosis mitigation deployment recovery monitoring incident encryption authentication socket timeout negotiation alert endpoint configuration rotation revocation openssl pem browser response failure latency availability maintenance rollback'.split(' ')
 const foodQuery = '桂花的，我江南小囡喜欢吃糖糕，还有豆沙米糕'

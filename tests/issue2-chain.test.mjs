@@ -14,8 +14,9 @@ const state = await import('../lib/state.js')
 const inject = await import('../lib/inject.js')
 const rpc = await import('../lib/rpc.js')
 const activity = await import('../lib/activity-log.js')
-const { domainOf } = await import('../lib/memory.js')
+const { domainOf, privateRecall } = await import('../lib/memory.js')
 const { loadPromptForDomain } = await import('../lib/prompts.js')
+const { compactToolGuide } = await import('../lib/tool-surface.js')
 
 test.after(() => {
   try { state.flushState() } catch { }
@@ -49,7 +50,7 @@ const userText = (sessionId, text) => ({
 const sessionEvent = entries.find((entry) => entry.event === 'session/event')
 assert.ok(sessionEvent, 'registerInjection must register the session/event listener')
 const sessions = new Map()
-async function firstTurn(sessionId, cwd, text = '帮我整理一下这个月的待办') {
+async function firstTurn(sessionId, cwd, text = '帮我整理一下这个月的待办', source = { kind: 'user' }) {
   const session = { header: { id: sessionId, cwd, agentPreset: null, origin: 'user' }, messages: [] }
   sessions.set(sessionId, session)
   const out = await preStep.fn({
@@ -57,7 +58,7 @@ async function firstTurn(sessionId, cwd, text = '帮我整理一下这个月的�
     turn: 1,
     step: 1,
     signal: { aborted: false },
-  }, async () => ({ kind: 'enter', messages: [userText(sessionId, text)] }))
+  }, async () => ({ kind: 'enter', messages: [{ ...userText(sessionId, text), source }] }))
   assert.ok(!state.getSessionBinding(sessionId)?.guideRulesKey, 'a proposed guide is not yet admitted')
   for (const message of out.messages) {
     assert.ok(message.id && message.role === 'user', 'Native DSL requires an identified UserMessage')
@@ -78,13 +79,13 @@ function guideDomainOf(sessionId) {
   assert.equal(/^<memory-guide rules="([^"]+)"/.exec(text)?.[1], binding.guideRulesKey)
   const domain = domainOf(binding)
   const settings = state.getSettings()
-  const rendered = loadPromptForDomain('system-guide', {
+  const rendered = compactToolGuide(loadPromptForDomain('system-guide', {
     mustRememberCap: settings.mustRememberCap,
     unpinBudget: settings.unpinBudgetPerSession ?? 2,
     shortTermTtlHours: settings.shortTermTtlHours ?? 72,
     anchorTokens: settings.anchorTokens,
     turnTokens: settings.turnTokens,
-  }, domain).text.trim()
+  }, domain).text.trim())
   assert.ok(text.includes(rendered), 'the admitted guide content must match the binding domain')
   return domain
 }
@@ -166,4 +167,40 @@ test('RPC 失败不再被当成已答，错误经 logClientEvent 落入活动日
 test('bindingView 把 domainSource 带给客户端（WebUI 与侧栏的读取口径）', async () => {
   const st = await rpc.dispatch({}, 'getState', { sessionId: 'issue2-s1' })
   assert.equal(st.binding.domainSource, 'chosen')
+})
+
+test('channel-created sessions repair the automatic domain and preserve role and chosen-domain boundaries', async () => {
+  const cwd = path.join(home, 'channel-folder')
+  const library = state.ensureLibraryForCwd(cwd)
+  const now = new Date().toISOString()
+  state.savePrivateIndex(library.id, { version: 1, entries: Object.fromEntries([
+    ['mem-channel-general', 'general', 'alice'],
+    ['mem-channel-coding', 'coding', 'alice'],
+    ['mem-channel-other-role', 'general', 'bob'],
+  ].map(([id, domain, characterId]) => [id, {
+    title: 'ChannelRecallBeacon', content: 'ChannelRecallBeacon shared conversation fact',
+    layer: 'must_remember', status: 'active', domain, context: { characterId }, createdAt: now, updatedAt: now,
+  }])) })
+  // Reproduce an old automatic Coding binding before the channel source was known.
+  state.ensureSession('channel-first', { cwd, createLibrary: false })
+  state.setSessionBinding('channel-first', { memoryContext: { characterId: 'alice' }, anchorPushed: true, injectedDomain: 'coding' })
+  await firstTurn('channel-first', cwd, 'ChannelRecallBeacon', { kind: 'user', form: 'message', channel: 'qq', chatId: 123, isGroup: false })
+  const binding = state.getSessionBinding('channel-first')
+  assert.equal(binding.domainOverride, 'general')
+  assert.equal(binding.injectedDomain, 'general', 'automatic repair must reset one-shot delivery on this same turn')
+  assert.equal(guideDomainOf('channel-first'), 'general')
+  const admittedIds = binding.acceptedMemoryMessages.flatMap(record => record.refs.map(ref => ref.id))
+  assert.ok(admittedIds.includes('mem-channel-general'), 'the real first-turn delivery must contain the General memory')
+  assert.ok(!admittedIds.includes('mem-channel-other-role'))
+  // General deliberately retains its existing all-domain semantics. An explicit
+  // RP choice must still exclude Coding without widening the character scope.
+  await rpc.dispatch({}, 'setDomain', { sessionId: 'channel-first', domain: 'rp' })
+  const recalled = await privateRecall({ exec: { agent: { session: { header: { id: 'channel-first', cwd } } } },
+    query: 'ChannelRecallBeacon', topK: 10, relevanceThreshold: 0 })
+  assert.deepEqual(recalled.files.map(file => file.name), ['mem-channel-general'])
+  const sidebar = await rpc.dispatch({}, 'getSidebarState', { sessionId: 'channel-first' })
+  assert.equal(sidebar.effective.enabled, true)
+  assert.deepEqual(sidebar.private.items.map(item => item.id), ['mem-channel-general'])
+  await rpc.dispatch({}, 'setSessionScope', { sessionId: 'channel-first', useGlobal: false })
+  assert.equal(state.getSessionBinding('channel-first').scopeSource, 'chosen')
 })

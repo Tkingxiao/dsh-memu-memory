@@ -27,7 +27,7 @@
 
 It is **local-first by default**. The default `agent` backend stores full text in JSON indexes and recalls lexically — no Python, no embedding service, no API key. The `api` backend switches recall to the optional, pinned MemU engine (vector search). MemU is a plugin for people who want it, not a requirement for the plugin to start.
 
-> **Version:** 1.4.6. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
+> **Version:** 1.4.7. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
 
 ## Screenshots
 
@@ -47,8 +47,7 @@ All screenshots are the real WebUI on isolated example data, not anyone's memori
     <td align="center"><img src="assets/screenshots/webui-dark.jpg" width="470" alt="Dark theme"><br/><em>Dark theme · the same surfaces and motion</em></td>
   </tr>
   <tr>
-    <td align="center"><img src="assets/screenshots/libraries.jpg" width="470" alt="Conversation memory settings"><br/><em>Conversation binding and compact scope switches</em></td>
-    <td align="center"><img src="assets/screenshots/mobile.jpg" width="360" alt="Narrow layout"><br/><em>Narrow layout · the rail folds into a horizontal strip</em></td>
+    <td colspan="2" align="center"><img src="assets/screenshots/libraries.jpg" width="470" alt="Conversation memory settings"><br/><em>Conversation binding and compact scope switches</em></td>
   </tr>
 </table>
 
@@ -56,6 +55,7 @@ All screenshots are the real WebUI on isolated example data, not anyone's memori
 
 - **Three layers, one timeline.** `short_term` drafts expire after 72 hours by default; `long_term` is the body of ordinary memory; `must_remember` needs a reason and a source, decays over 365 days with a 0.35 strength floor, and can be *marginalized* but never auto-deleted to make room.
 - **Large libraries avoid whole-index copying on pure reads.** Frozen internal views and bounded caches reduce repeated recall work; callers still receive isolated results. Lists and the wall page against a revision-checked snapshot. The graph assembles authorized pages into its classic circular layout; graph management keeps bounded pages. A disposable postings/body index supports `off`, `shadow` (default) and `on`; missing or corrupt artifacts fall back to the JSON source with diagnostics and background rebuilding. Cold directory/graph construction and synchronous full-JSON writes still have linear costs. Cache limits and measured boundaries are documented in [scale performance](docs/scale-performance.md) and [the retrieval-index contract](docs/rt-index.md).
+- **Quicker sidebar and lifecycle actions.** The sidebar previews 60 entries by default while retaining full authorized counts. The MemU memory wall initially loads 100 entries and fetches later pages on demand. Private archive actions, including status-only edits from the wall, avoid embedding work and copy only the target entry while preparing the locked write. Permanent deletion still creates a fresh safety backup; retention reuses verified checksums only while backup file identities and change times remain unchanged. Full JSON writes, new backup copies and vector deletion still take time; see [measurements and limits](docs/scale-performance.md).
 - **Recall is a moment, not a dump.** The first turn after a session starts (or after compaction) gets an anchor block with budgets for pinned, core and global memory. Ordinary turns get at most one first-step recall; real inbound human-message batches and controlled long-tool-turn supplements may add recall. Mid-turn supplements default to at most two per turn and share the host-turn total budget with guide, first-step and inbound messages. Reservations stay charged only after host admission and are released if not admitted. Deduplication and a token budget are enforced in code, not left to the prompt. Anchor and recall entries are **title cards**: title, id and semantic tags only. The body stays in the drawer and behind `memu_private_recall` / `memu_global_recall`, so the same budget exposes far more memories without pasting text the model never asked for.
 - **Invisible memories cannot crowd out visible ones.** Private lexical recall builds its scoring corpus after applying conversation context, speaker and disclosure rules, including the lexical branch of mixed recall. Explicit reads retain their disclosure permissions.
 - **A private lexicon writes itself.** The consolidation worker extracts stable, evidenced slang, memes and project terms with one term per entry. Ordinary entries become active immediately (no human review queue), while sensitive triggers and sensitive edits stay user-only. Concept recall can match definitions without the literal term, using at most two lexicon seats and the shared turn budget. Automatic output excludes secret entries and sensitive definitions. A **global lexicon** sits beside the per-library ones: every eligible conversation reads it, only you write it. Same-domain cross-library rules apply to anchors, recall and search; the management page exposes domain filtering and source-aware editing. See [lexicon recall](docs/lexicon-recall.md).
@@ -68,7 +68,7 @@ All screenshots are the real WebUI on isolated example data, not anyone's memori
 - **Domains and roles both constrain memory.** Domain isolation is on by default, including exact body reads, anchors, compaction replay, date reminders and consolidation context. Same-domain recall can share across folders; Coding stays within its project, and Mixed can read RP and Coding in one direction. Different roles within a domain still need distinct `characterId` values under the sidebar's message and role scope fields; `channelId` / `worldId` / `branchId` and `knownBy` further narrow access. Untagged legacy memories remain shared until you classify them. Turning domain isolation off restores library-based scope. See [scope semantics](docs/memory-semantics.md#815-域隔离默认与跨库召回关闭域隔离时的备选).
 - **Secrets stay excluded from automatic output.** `secret` memories remain available to explicit reads within the allowed domain and context. The old `visibility: 'session'` level is normalized to `shared` with `context` preserved; `node scripts/migrate-visibility.mjs` rewrites stored legacy values only with `--apply` and a backup.
 - **People and stories are structured.** Group chat uses stable `speakerId` / `channelId`, not display names. RP uses `characterId` / `worldId` / `branchId`. Relationships are edges with a note and confidence, entities can be renamed without rewriting memory bodies, and the current relationship state (familiarity, trust, warmth, boundaries, promises) is a snapshot that keeps its history and evidence.
-- **Images are pointers and captions, not pretend vision.** Attachments are deduplicated by SHA-256, quota-limited and tiered; an image without a description is remembered as "received an image", never as a scene the model did not see.
+- **Images use the conversation model's multimodal input.** Forks and persistent workers receive verified image pixels and SHA-256 references together, without a separate caption API. Image-only messages are valid evidence. Windows deliver at most eight images within 3 MB; later messages remain pending, and missing or rejected images never count as completed work. Memories only describe content the model actually observed.
 - **Missing attachments are reversible evidence.** When all referenced blobs are missing, recall strength and displayed accuracy receive the same modest discount. Restoring the blobs removes that derived discount; the fact record is never rewritten to pretend the attachment was observed.
 - **Feedback keeps its scope.** `memu_private_feedback` records evidence-grounded confirmation, denial or irrelevance for the currently bound private library. Denial may marginalize an entry, but never deletes it or rewrites its fact. A duplicate update rejected by deduplication is retained as a reviewable draft. See [memory semantics](docs/memory-semantics.md).
 - **Housekeeping happens in the background.** Consolidation runs in a seeded fork sub-session, never as an editable turn in your chat. Failed runs back off instead of reporting success. Unsupported reasoning-effort combinations are remembered across restarts and omitted on the next fork/new worker, including inherited settings; a new provider/model/effort combination may still fail once before it is learned.
@@ -90,6 +90,8 @@ After 15 idle minutes, small sessions may wake below the score threshold. Transc
 ## One WebUI
 
 The sidebar has exactly **one** entry: **MemU WebUI**. The memory wall and all settings live in the same navigation, with deep links such as `#/settings/memories`, `#/settings/folders` and `#/settings/stats`. The interface follows the browser locale (Chinese or English).
+
+Memory settings keep **Session & interface**, **Integration** and **Internal policy (read-only)** in separate, full-width sections. Editable controls save automatically; policy values remain read-only.
 
 **Private / global groups with multi-select.** The "Memories" page splits into **Private** and **Global** blocks (private first, default). The private block supports **multi-select**: bulk archive, restore and permanent delete (two-step confirm) — one failed row never eats the rest. Every row on the Global memory page has a "View" action that jumps straight to that entry on the wall.
 
@@ -117,7 +119,11 @@ Node management has its own **All libraries** target and labels each row's ownin
 | Prompts | General / RP / Coding / Mixed variants, overrides and per-key reset; unanswered conversations use preset/folder detection; the first-run prompt lets you choose the domain |
 | Stats | Daily activity, hit distribution, health, never-recalled shortlist, 7-day write/read ratio |
 
-Settings save as you change them (250 ms debounce), with about 2.5 s cross-window sync and a heartbeat for writes made by tools or another window. The WebUI opens in a new tab; when a popup is blocked it falls back to an in-app overlay without unloading the host SPA. Light, dark, reduced-motion and narrow layouts are supported. Consolidation alerts stack in narrow sidebars; conversation titles remain visible, with timestamps and jump buttons on a separate line.
+Settings save as you change them (250 ms debounce), with about 2.5 s cross-window sync and a heartbeat for writes made by tools or another window. The WebUI opens in a new tab; when a popup is blocked it falls back to an in-app overlay without unloading the host SPA. The desktop interface supports light, dark and reduced-motion modes. Sidebar consolidation alerts keep conversation titles visible, with timestamps and jump buttons on a separate line.
+
+The new-conversation popup also accepts channel, character, world and branch IDs alongside the domain and library choice. These boundaries are saved for that conversation, with the same meaning as the sidebar scope fields; they do not become remembered defaults or relabel old memories. Sidebar private/global switches respond only to the switch itself, including keyboard activation.
+
+Diagnostics retain only the latest 100 records in memory and on disk, with no rotated history. Repeats within 60 seconds update their count, position and latest detail. Complete technical details include the event identity, timestamps, source, operation, versions, context and captured error causes/call sites; copying the support report preserves its privacy filters. Token budget events are informational, with readable counters and no failure/retry advice. Actual memory-only token usage remains unverified.
 
 ### Injection token budgets
 
@@ -131,7 +137,7 @@ Settings save as you change them (250 ms debounce), with about 2.5 s cross-windo
 
 ### Domain Prompts
 
-Resident guidance, writing policies and consolidation prompts follow the current session domain. Local tools and remote JSON consolidation share the domain body, with separate supported output contracts. Before a domain is chosen, new conversations use preset/folder detection: RP-marked names select RP, other folders select Coding, and no folder selects General. The prompt initially selects RP, but only confirmation makes that an explicit choice. Coding, Mixed and custom pages remain available. “Later” postpones the question until you leave and return; transient checks retry with backoff rather than counting as an answer. A session first observed as blank remains eligible even if its first message arrives before the folder information; historical conversations are not prompted retroactively.
+Resident guidance, writing policies and consolidation prompts follow the current session domain. Local tools and remote JSON consolidation share the domain body, with separate supported output contracts. Before a domain is chosen, RP-marked presets/folders select RP; channel messages (including `dsh-channel` QQ messages) select General despite their working directory; other folders select Coding, and no folder selects General. The prompt initially selects RP for ordinary sessions and the detected domain for channel sessions; only confirmation makes that an explicit choice. Coding, Mixed and custom pages remain available. “Later” postpones the question until you leave and return; transient checks retry with backoff rather than counting as an answer. The initial session list establishes a historical baseline: existing populated conversations are never prompted or silently rebound, whether memory is enabled, disabled or unconfigured. Blank conversations observed during this mount retain their unanswered prompt after their first message. Conversations added after the baseline, including ones another plugin immediately populates, can receive the setup prompt or apply the remembered scope. Existing explicit domain/scope choices are preserved; folder policy remains the ceiling, and a conversation opt-out is shown separately from a disabled folder.
 
 | Domain | Memory focus |
 |---|---|
@@ -200,7 +206,7 @@ Then restart DSH to load the symlinked checkout. Rebuild graph source changes be
 
 ### Optional — vector engine (MemU)
 
-The default `agent` backend is fully usable without this step. Install the engine from **Settings → MemU → Engine & connection**, or from a terminal:
+The default `agent` backend is fully usable without this step. Install the engine from **Settings → MemU → MemU engine**, or from a terminal. Auto-install, Python package indexes, download sources, and custom mirror settings are all on the **MemU engine** page:
 
 ```sh
 npx --package dsh-memu-memory dsh-memu-memory-setup
@@ -211,7 +217,7 @@ What it does:
 - installs the pinned `memu-cli==0.11.0b3` into `~/.dsh/dsh-memu-memory/engine/<version>/venv`;
 - never installs into the system Python or user site-packages, and leaves no `pip` inside the venv;
 - tries PyPI mirrors in order (user-configured → Tsinghua → Aliyun → pypi.org);
-- if no usable Python/pip exists, uses a **pinned uv** runtime inside the plugin directory and leaves the system `PATH` untouched;
+- if no usable Python/pip exists, uses a managed uv runtime inside the plugin directory; rolling mirrors may serve their newest uv / Python 3.12.x by default, with checksum verification. Turn off “Let mirrors serve their newest version” on the MemU engine page for pinned-only uv `0.13.6` / Python `3.12.14`. Existing explicit opt-outs are preserved; the MemU package remains pinned and the system `PATH` stays untouched;
 - downloads roughly 150 MB, runs a real smoke test, and keeps the previous version for rollback.
 
 The default `memoryBackend="agent"` uses lexical recall and does not call an embedding service. To enable the vector library, choose `memoryBackend="api"`, then select `vectorSource="local"` for managed local embeddings or `vectorSource="api"` for a configured compatible embedding endpoint (which may itself run on localhost). Both sources feed MemU storage and retrieval; installing the MemU engine alone does not enable vectors.
@@ -232,28 +238,27 @@ Folder policy is a **ceiling, not an initial value**: turning a folder switch of
 
 ## Model tools
 
-The current model surface contains 17 tools:
+The conversation surface contains 11 tools. Listing, batch writes, archive, unpin and feedback are actions on the existing tools; workers and explicit compatibility integrations retain the original aliases.
 
 | Tool | Purpose |
 |---|---|
-| `memu_private_remember` | Write a private memory, with source, layer, disclosure, visibility, tags, open loop and attachment references |
-| `memu_private_remember_batch` | Write multiple private memories with shared `defaults` and per-item results |
-| `memu_private_recall` | Keyword snippets with a separate lexicon section (up to 2 rows, `[lex:termId]` and `matchedBy`), or exact-id body pages (`view`, `offset`, `limitChars`, `revision`, optional allowed `libraryId`); search `topK` is a hard 1–20 row limit, conflicts use pointers |
-| `memu_private_list` | List the memories usable in the current scope |
-| `memu_private_update` | Edit, without bypassing pin admission, review or visibility rules |
-| `memu_private_feedback` | Record explicit confirmation, denial or irrelevance with a reason in the bound private library; never infer feedback from silence or delete a memory |
-| `memu_private_archive` | Archive; never delete |
-| `memu_private_unpin` | Marginalize a permanent memory with a first-person reason, quota and cooldown |
+| `memu_private_remember` | Write one fact or 1–8 `items` with optional shared `defaults`, including verified image references |
+| `memu_private_recall` | Search snippets and up to 2 lexicon rows; read versioned exact-id pages; `action=list` browses metadata, `action=attachment` resolves linked originals directly to verified local `filePath` values |
+| `memu_private_update` | Edit, or choose `action=archive`, `unpin` or `feedback`; the original scope, review, reason, quota and cooldown guards still apply |
 | `memu_private_link` | Link memories/entities with evidence, or update a relationship snapshot; also adjudicates uncertain `memu_private_link_suggest` candidates; cannot delete edges |
 | `memu_private_link_suggest` | Refresh deterministic edges (confirmed-entity mentions and field evidence) for ids written this consolidation and return only uncertain candidate pairs |
 | `memu_private_entity_merge_suggest` | Read a bounded batch of similar-entity candidates with visible linked-memory summaries and relationship evidence; names are discovery signals only |
 | `memu_private_entity_merge_decide` | Merge, reject or hold one exact candidate using its current review token and visible evidence; weak confidence becomes hold |
 | `memu_lexicon_search` | Search active terms in the allowed private and global dictionaries; domain isolation includes same-domain dictionaries even without ordinary memories, while the legacy mode uses the cross-library switch |
 | `memu_lexicon_propose` | Add or update a lexicon term in the bound library (never the global lexicon); ordinary entries become active immediately, sensitive triggers remain user-only |
-| `memu_global_recall` / `memu_global_list` | Read the global layer by domain; recall supports snippets or versioned exact-id body pages without broadening eligibility |
+| `memu_global_recall` | Read the global layer by domain, using snippets or versioned exact-id pages; `action=list` browses metadata |
 | `memu_status` | Storage health, sync heartbeat, recall state and image-turn status |
 
 The main agent has **no global write tool**. Global memories are produced only by the separate curator.
+
+Useful image facts carry `attachments: [{sha256}]` through fork and worker consolidation. Resending an original uses its memory id, not a recursive search of host folders. Successful explicit recall, initial exact reads and original retrieval increment usage; continuation pages, lists, denied reads and missing originals do not. Lexicon query hits count only terms actually returned from their owning dictionary.
+
+Archived memories and their edges are absent from the graph; isolated active nodes remain visible without an empty-edge notice. Confirmed permanent deletion removes the live body and unshared original images immediately, with no new seven-day body stash. Archived and other still-referenced images are retained. Existing safety backups and older undo copies retain their own lifecycle and are not retroactively erased.
 
 ## Privacy, permissions & data
 
@@ -276,15 +281,17 @@ The main agent has **no global write tool**. Global memories are produced only b
 ```
 
 - **Text and images are not encrypted at rest.** The directory is inside your home directory. If that is not acceptable, do not store secrets in memories and protect the disk with OS-level encryption.
-- **Images are opt-in privacy data.** Only host-approved attachments are captured. `secret` entries never serve their attachments over the HTTP route; `never_say` captions are not echoed. The vision description service is enabled by default, but it only sends an image after you configure an endpoint, and it may cost money. It never uses host credentials automatically.
-- **Network.** No telemetry. Outbound traffic happens only for (a) the optional engine installer downloading Python packages/uv from the configured mirrors, (b) the embedding endpoint you configure, (c) the optional remote summary model, and (d) the vision endpoint you configure (enabled by default; no call is made until an endpoint is configured). The default backend makes no external calls for memory operations.
-- **Shell and filesystem.** The optional engine installer uses Python/pip in a private venv (and a pinned uv fallback inside the plugin directory). It does not modify system Python, install global packages or change `PATH`. All memory writes are confined to the data directory; config writes use temp-file + rename.
+- **Images are opt-in privacy data.** Only host-approved attachments are captured. `secret` entries never serve their attachments over the HTTP route; `never_say` captions are not echoed. Consolidation sends image pixels through the configured fork/worker model route and may incur that model's normal charges. There is no separate vision endpoint.
+- **Network.** No telemetry. Outbound traffic covers the optional engine installer, configured embedding or remote summary endpoints, and host model requests for conversation and consolidation, including images. Local storage and lexical retrieval make no model requests of their own.
+- **Shell and filesystem.** The optional engine installer uses Python/pip in a private venv (and a checksum-verified managed uv fallback inside the plugin directory). It does not modify system Python, install global packages or change `PATH`. All memory writes are confined to the data directory; config writes use temp-file + rename.
 - **Backups verify the venv at runtime.** Linux interpreter symlinks are supported when `sys.prefix` identifies the selected venv inside `engine/`. Non-empty SQLite files still require an online SQLite backup and a successful integrity check. Failed probes retry on the next attempt; repairing the interpreter or venv configuration refreshes a cached successful probe. Windows short-path aliases of the configured data root are supported; redirected backup directories remain excluded. Diagnostic reports preserve redacted file and line references across repeated reads.
 - **Deletion.** Archiving moves a memory out of retrieval; permanent deletion is a separate, guarded action for already-archived entries. Deleting a conversation only unbinds it; it never deletes the library. Library deletion asks for confirmation and is backed up first.
 
 ## External messages in a long tool turn
 
 Native first-step input and inbound delivery share admission receipts. Once its memory message reaches history, delayed human-message notifications cannot trigger the same recall again, including across turns or restarts. Unproven native backlog stays queued until the exact human input returns or the host admits it; failed proposals remain retryable. Deferred image references retain their own pending ownership.
+
+Activity details distinguish pending human admission from recall failures. Lifecycle-review blocks include their actual reason and next review/retry time; an overdue commitment is a review candidate, not proof of completion or failure. See [troubleshooting](docs/troubleshooting.md#353-逾期约定长期挂着同块图片引用重复或预算省略后失踪).
 
 A host turn may remain open while a third-party tool waits for messages.
 New human input can trigger one bounded recall at the next model step without
@@ -337,10 +344,10 @@ the idle window starts from real message activity or the agent's return to idle.
 
 ## Compatibility & limits
 
-- **Host:** DSH `>=0.2.0-rc.1`, using public extension points only (tools, injection, session query, subagents, slots, a prefixed HTTP route). No host source modifications. The current memory tool surface contains 17 `memu_*` tools; the original `0.2.2-rc.1` verification on 2026-11-05 covered 13 tools, so that historical record is not the current tool count. The check table lives in [`docs/host-adaptation.md`](docs/host-adaptation.md). The optional dated-wake feature uses the host-wide `ctx.schedule` task API introduced in `0.2.2`; on `0.2.0`–`0.2.1` (session-scoped reminders) it detects the older shape and skips with one warning instead of retrying every sweep.
+- **Host:** DSH `>=0.2.0-rc.1`, using public extension points only (tools, injection, session query, subagents, slots, a prefixed HTTP route). No host source modifications. The conversation surface contains 11 `memu_*` tools, with 17 original compatibility definitions; the original `0.2.2-rc.1` verification on 2026-11-05 covered 13 tools. The check table lives in [`docs/host-adaptation.md`](docs/host-adaptation.md). The optional dated-wake feature uses the host-wide `ctx.schedule` task API introduced in `0.2.2`; on `0.2.0`–`0.2.1` (session-scoped reminders) it detects the older shape and skips with one warning instead of retrying every sweep.
 - **Recall quality:** the default backend is lexical. Semantic recall depends on the optional engine and the embedding model you choose; the plugin cannot improve a model it does not own. LongMemEval, long-running group-chat A/B and "human-likeness" scores have **not** been run — test counts are not a quality score. A clear lexical topic match can outweigh rank-flattened competitors; recognised QQ/response-style scaffolding is excluded from that dominance evidence, but arbitrary templates and languages are not semantically understood.
 - **No cloud sync, no accounts, no cross-device sync.** This is a local plugin with no server-side identity.
-- **Images without vision:** without an optional caption/vision endpoint, an image memory is a pointer plus what a person wrote about it. The plugin does not claim to see pixels.
+- **Image boundaries:** the selected conversation/consolidation model must support image input. Missing receipt evidence, unavailable pixels, admission failure, or a single message exceeding eight distinct images leaves the range pending with diagnostics. The plugin never substitutes a fabricated caption for unseen pixels.
 - **Poisoned v4 sessions:** historical `format v4 message requires a producer-owned source kind` rows can be diagnosed but not rewritten; the plugin never edits private session files.
 - **Agent presets:** injection, guide delivery and the final tool list are separate integration checks. The plugin attaches injection listeners to the current agent context and supplies a conditional first-step `<memory-guide rules="…">` message. Tool availability depends on the preset declaration and host scope, so verify the actual request tool list in the target host. The plugin uses public extension points and does not edit preset files.
 - **Reused session ids in IM channels, and domain switches:** `dsh-channel` and similar surfaces reuse a deterministic id (`qq-dm-<uid>`) across restarts, and the host can re-create a same-id session with an empty transcript. The plugin compares the host session identity (`session.createdAt`; when the host does not expose it, a turn number back at 1 plus the first message id) against the stamp kept on the binding, and on a new incarnation it clears the previous incarnation's `guideRulesKey` / `anchorPushed` so the rules and the anchor are delivered again (1.4.1+). Before this, such a conversation could run its whole life without a `<memory-guide>` message. **Switching the memory domain** re-delivers too: the rules message, the anchor, today's anniversaries, open loops and the time-of-day line are all domain-filtered, so a domain change resets them and they are delivered again for the new domain. Guide delivery is also decoupled from recall: a recall exception no longer swallows the rules message.
@@ -361,12 +368,12 @@ npm run check                             # syntax + i18n key alignment + packag
 node scripts/acceptance-local.mjs         # 50 automated acceptance checks
 node scripts/migrate-visibility.mjs       # report (add --apply to rewrite) libraries that still store the removed session level
 node --import ./tests/loader-register.mjs scripts/preview.mjs --port 7789
-node scripts/make-readme-shots.mjs        # re-record the screenshots above against that preview
+node scripts/make-readme-shots.mjs        # re-record the desktop screenshots against that preview
 ```
 
 The preview serves the real WebUI against isolated example data at `http://127.0.0.1:7789/dsh-memu-memory/ui#/settings/memories`.
 
-With the preview running, use `npm run test:graph-browser -- http://127.0.0.1:7789/dsh-memu-memory/ui#/settings/memories` in another terminal to check 200 nodes, desktop/narrow layouts, dragging, refresh stability, themes and load retries. Run `npx playwright install chromium` once, or set `GRAPH_BROWSER_CHANNEL=msedge` on Windows to use installed Edge. Stress data is intercepted only in the test browser and never written to memory. No CDN is needed at runtime; the bundle carries no third-party runtime code, which `lib/webui/graph-LICENSE.txt` records.
+With the preview running, use `npm run test:graph-browser -- http://127.0.0.1:7789/dsh-memu-memory/ui#/settings/memories` in another terminal to check 200 nodes, dragging, refresh stability, themes and load retries. Run `npx playwright install chromium` once, or set `GRAPH_BROWSER_CHANNEL=msedge` on Windows to use installed Edge. Stress data is intercepted only in the test browser and never written to memory. No CDN is needed at runtime; the bundle carries no third-party runtime code, which `lib/webui/graph-LICENSE.txt` records.
 
 Run the automated acceptance checks with `node scripts/acceptance-local.mjs`. Optional engine integration tests require their documented environment settings; protocol checks do not establish model quality.
 

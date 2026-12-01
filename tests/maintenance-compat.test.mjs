@@ -59,6 +59,71 @@ const identityOf = file => {
   return digest([stat.dev, stat.ino, stat.birthtimeNs, stat.mtimeNs, stat.size].map(String))
 }
 
+function appendLegacyRecords(home, count) {
+  const meta = JSON.parse(fs.readFileSync(path.join(home, 'maintenance.json')))._journal
+  let parentHash = meta.baseHash
+  for (let sequence = 1; sequence <= count; sequence++) {
+    const payload = { version: 1, generation: meta.generation, baseHash: meta.baseHash, sequence, parentHash,
+      patch: [{ scope: 'items', key: `legacy-${sequence}`, op: 'set', value: { state: 'inflight', applyIntent: { action: `intent-${sequence}` } } }] }
+    parentHash = digest(payload)
+    fs.appendFileSync(path.join(home, 'maintenance.journal.jsonl'), JSON.stringify({ ...payload, checksum: parentHash }) + '\n')
+  }
+  return { meta, parentHash }
+}
+
+test('upgrading a 39-record legacy journal checkpoints before appending without losing intents', async () => {
+  const ledger = await readHub(), home = homeWith({})
+  ledger.checkpointMaintenanceLedger()
+  const { meta } = appendLegacyRecords(home, 39)
+  ledger.mutateMaintenanceLedger(data => { data.items.current = { state: 'pending' } })
+  const loaded = ledger.loadMaintenanceLedger()
+  assert.equal(Object.keys(loaded.items).length, 40)
+  assert.equal(loaded.items['legacy-39'].applyIntent.action, 'intent-39')
+  const records = fs.readFileSync(path.join(home, 'maintenance.journal.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(records.length, 1)
+  assert.equal(records[0].sequence, 1)
+  assert.notEqual(records[0].generation, meta.generation)
+  assert.equal(records[0].baseIdentity, identityOf(path.join(home, 'maintenance.json')))
+})
+
+test('an already mixed legacy/new journal at line 40 replays all verified records and stays writable', async () => {
+  const ledger = await readHub(), home = homeWith({})
+  ledger.checkpointMaintenanceLedger()
+  const { meta, parentHash } = appendLegacyRecords(home, 39)
+  const payload = { version: 1, generation: meta.generation, baseHash: meta.baseHash,
+    baseIdentity: identityOf(path.join(home, 'maintenance.json')), sequence: 40, parentHash,
+    patch: [{ scope: 'items', key: 'new-40', op: 'set', value: { state: 'inflight', lease: { jobId: 'preserved' } } }] }
+  const journal = path.join(home, 'maintenance.journal.jsonl')
+  fs.appendFileSync(journal, JSON.stringify({ ...payload, checksum: digest(payload) }) + '\n')
+  const original = fs.readFileSync(journal)
+  assert.equal(ledger.loadMaintenanceLedger().items['new-40'].lease.jobId, 'preserved')
+  assert.deepEqual(fs.readFileSync(journal), original, 'verified reads do not rewrite the journal')
+  ledger.mutateMaintenanceLedger(data => { data.items.after = { state: 'settled' } })
+  assert.equal(Object.keys(ledger.loadMaintenanceLedger().items).length, 41)
+})
+
+test('a mixed journal still refuses a real broken parent or a later changed identity without modifying files', async () => {
+  const ledger = await readHub()
+  for (const defect of ['parentHash', 'baseIdentity']) {
+    const home = homeWith({})
+    ledger.checkpointMaintenanceLedger()
+    let { meta, parentHash } = appendLegacyRecords(home, 2)
+    const file = path.join(home, 'maintenance.journal.jsonl')
+    for (let sequence = 3; sequence <= 4; sequence++) {
+      const payload = { version: 1, generation: meta.generation, baseHash: meta.baseHash,
+        baseIdentity: identityOf(path.join(home, 'maintenance.json')), sequence, parentHash,
+        patch: [{ scope: 'items', key: `new-${sequence}`, op: 'set', value: { state: 'pending' } }] }
+      if (sequence === 4) payload[defect] = '0'.repeat(64)
+      parentHash = digest(payload)
+      fs.appendFileSync(file, JSON.stringify({ ...payload, checksum: parentHash }) + '\n')
+    }
+    const original = fs.readFileSync(file)
+    assert.throws(() => ledger.loadMaintenanceLedger(), /journal parent mismatch at line 4/)
+    assert.throws(() => ledger.mutateMaintenanceLedger(data => { data.items = {} }), /journal parent mismatch/)
+    assert.deepEqual(fs.readFileSync(file), original)
+  }
+})
+
 function staleAnchor(home, { withPending }) {
   const file = path.join(home, 'maintenance.json')
   const snapshot = JSON.parse(fs.readFileSync(file, 'utf8'))

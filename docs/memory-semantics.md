@@ -67,7 +67,7 @@
 - 规则消息每次首步重新渲染；`rulesKey` 只含版本、domain 和渲染后的正文，不含时间/回合，避免每轮不同。`private-policy` 模板保留供查阅和覆盖记录，但当前版本不再自动投放主会话；字段契约由工具 schema 与运行校验提供。
 - 模板只做单趟 `{{variable}}` 替换，变量值里的 `{{` 不会被二次展开——所以把记忆正文当变量塞进模板是安全的。**改成多趟插值前先想清楚这点。**
 - 恢复默认 = 只删用户覆盖；全部恢复 = 清空覆盖目录。升级后：无覆盖用新默认，有覆盖保留并标 `defaultUpdated`。
-- 分层：**作用域 → 类型页 → 项**。类型页是数据（`settings.promptDomains`，默认 `[rp, coding, mixed]` 全启用；`domainOverride` 默认 `rp`），`general` 内置不可删。变体 `<name>.<domain>.md` 由 `resolveDef` 解析：domain 在列表内且变体文件存在（默认**或**覆盖目录）→ 用变体，否则回落基础稿。
+- 分层：**作用域 → 类型页 → 项**。类型页是数据（`settings.promptDomains`，默认 `[rp, coding, mixed]` 全启用），`general` 内置不可删。未确认的领域按预设/目录与消息来源识别：RP 标记优先，明确的通道来源使用 General，其余有目录用 Coding、无目录用 General；工作目录只是通道的文件访问位置，不能据此认定在编程。领域的显式选择始终优先，通道来源不自动填充或合并 `characterId` 等角色边界。变体 `<name>.<domain>.md` 由 `resolveDef` 解析：domain 在列表内且变体文件存在（默认**或**覆盖目录）→ 用变体，否则回落基础稿。
 - **职责分工**：`system-guide.*` 是唯一常驻规则，只写领域行为、检索时机、回答口径；`private-policy.*` 保留为字段规约参考，不再投放，避免两套常驻文本互相漂移。
 - **只有三个 key 分域**：`system-guide`、`private-policy`、`private-consolidation`；`global-curator` 不分域。
 - **远程与本地共用一份 `private-consolidation`**：正文讲「记什么、字段怎么填」，差异只有输出协议（`CONSOLIDATION_CONTRACTS.local` 调工具 / `.remote` 返回 JSON，代码追加）。不要拆第二份。
@@ -185,6 +185,8 @@
 
 ### 8.14 日期联动、到点唤醒与实体合并（1.2.3）
 
+`[open loop]` 各域统一使用「未收尾的事项」的中性开场，不再使用「有件事你一直没放下；合适的时候可以自己提一句」这类 RP 提醒词；待办、提醒节奏与完成证据要求不变。
+
 **候选裁决。** 整理 worker 优先结合当前任务中可见的记忆与关系证据处理候选：只有证据足以确认是同一实体时才合并；只有证据足以确认是不同实体时才排除。名称相似本身不足以合并，兄妹等亲属关系本身也不足以证明同一身份。RP 记忆允许一般细节有误，但若合并可能造成严重的人物/物件身份错配，或现有可见证据不足以裁决，必须 `hold`，留给用户复核。空闲周期还自动补处理未裁决候选，复用既有 `fork` / `worker` 整理执行器，并强制继承所属会话的模型与思考配置，不受普通整理另设的模型覆盖；不按单条候选创建会话，也不向用户对话追加待发任务。候选扫描与记忆/关系证据必须服从当前库和会话可见范围，不能以不可见内容作判断依据。
 
 自动补处理服从 `sleepConsolidation`，跳过运行中、近期活跃、已归档、关闭私有记忆或租约繁忙的会话；每轮最多扫描20个会话、启动2个任务，每任务最多4对。实体任务共享会话互斥租约，但使用独立任务类型，不推进正常整理的日志游标、不覆盖其待办与失败账本。模型结束后逐对检查持久裁决；空返回不算成功，失败按2至60分钟退避。`hold` 在 `mergeHolds` 中保存实体身份及可见语义证据签名；召回计数、访问时间变化不会重复唤起模型，正文、关系证据或实体身份变化才重开。会话看不到原证据时不泄露对应人工保留理由。
@@ -202,6 +204,8 @@
 **实体主节点合并（工单 F）。** 同一记忆库里写法不同的实体（例如 `林眠` / `林眠儿`）可以合并到主节点。`suggestEntityMerges({libraryId})` 是纯读：同 `kind` 且「归一化后短方（≥2 字）被包含」或「短方 ≥3 字且编辑距离 ≤2」时给出 `{sourceId(短), targetId(长), reason}`，稳定排序、上限20；这些只是供整理 worker 和用户复核的候选，不代表实体同一。裁决遵循上面的证据规则。`mergeEntities({libraryId,targetId,sourceIds})` 在实体文件锁内一次完成：别名取并集（含来源实体的名字）并 cap 30（超出部分在返回值 `droppedAliases` 里报告，不静默丢）；私有索引里所有 `links[].to === sourceId` 改指 target，同 `(to, kind)` 冲突按既有替换规则去重；关系快照按端点对重键，与主节点侧冲突时**保留主节点侧**并计入 `relationships.conflicts`；来源实体删除后再 `pruneOrphanEntities` 兜底（主节点受保护）。合并**不删除任何记忆**，只改指向；活动日志记 `kind:'write' op:'entity-merge'`，失败留 warn。kind 不同的合并请求直接拒绝。WebUI 记忆页呈现 `hold` 队列，DSH 侧边栏提醒用户处理，图谱管理保留候选核对及人工操作；诊断页只报告故障，不承担候选裁决。人工合并、排除使用二次确认并给出操作回执。跨库、全局↔私有归并不做。
 
 ### 8.15 域隔离（默认）与跨库召回（关闭域隔离时的备选）
+
+**新会话选择不追溯历史**：客户端首次非空会话列表建立历史基线；初始已有内容的会话，不因缺少 `domainSource`、自动绑定或记忆开关状态而重新询问，也不静默应用新会话默认值。本次观察到的空白会话保留待答资格，首条消息不会取消它；基线后新增的会话即使已被其他插件写入消息也能询问。无法证明为新会话时保持原配置，仍可由用户在侧边栏手动设置。
 
 **1.4.6 起隔离单位是「域」，不是库（文件夹）。** `settings.domainIsolation` 默认开启，判据只有一处：`lib/memory.js` 的 `domainEntryVisible` / `projectEntryVisible`（`entryInDomainScope` 是两者的合体）。召回、精确原文读取、`privateList`、记忆墙、锚点及冲突扩展、压缩回放、日期/承诺提醒、cue 和整理 worker 的目录/预召回/短期简报均受同一道域闸约束；`context` 继续独立收窄，先过滤再占候选额度。带过滤结果的召回、列表和词典缓存随隔离开关变化失效，RT 热路径与关闭 RT 的口径一致。下面这些口径同时成立：
 
@@ -299,7 +303,19 @@ open_loop不派生commitment，事件日期不回填due；更新commitment采用
 
 **保留期边界（P6）。** 周期 retention 只回收超期已结案台账、废弃派生制品，以及用户显式开启的孤儿日志/绑定，不删除记忆条目。默认 `retentionDryRun=true`；孤儿 turnlog 含原始对话，另需 `retentionOrphanTurnLogsEnabled=true`，默认关闭、保留期 90 天，会话绑定回收也单独默认关闭。`applyIntent`、活租约、无可靠 `settledAt` 的台账保留；归档库仍算存在，注册表读失败不当成空名单。向量与 memory RT 共用派生制品开关和天数，词典 RT 暂保留；本 pass 不回收附件 blob。开关、锁内复验、journal 与备份恢复契约见 `docs/retention.md`。
 
-媒体byte pool按sha去重，消息occurrence按来源身份幂等，展示按同sha同描述合并。这三者不可互相替代。两注入入口共用完整行打包器，只消费host admission真正表示的occurrence IDs；跨进程最小凭据必须带media effect。失败/预算省略/并发新到不误消费，已接纳receipt可作为同scope附件写入授权。旧无来源pending不自动认领，原用户图片不改写。
+媒体byte pool按sha去重，消息occurrence按来源身份幂等，展示按同sha同描述合并。这三者不可互相替代。「人类消息」只由一个判定给出（`isHumanMessageEvent`）：宿主原生 `source.kind === 'user'`，或频道/inbound 桥显式声明的 `producer === 'host.user'`——插件自己新建的通知两者都没有，不会被当成人类输入。图片的引用窗口是「本批消息 + 上一条人类消息」（`selectMediaOccurrences` 的 `previousMessageIds`）：RP 对话里图常在一回合里只被聊天回应，旧口径会让 sha256 当场作废（实测 78 个 occurrence 只有 2 个到过模型），现在多留一条消息的窗口；带逐条 `context` 覆盖的条目不参与放宽，因为拿不到上一条消息的逐条 context。两注入入口共用完整行打包器，只消费host admission真正表示的occurrence IDs；跨进程最小凭据必须带media effect。失败/预算省略/并发新到不误消费，已接纳receipt可作为同scope附件写入授权。旧无来源pending不自动认领，原用户图片不改写。
+
+整理链路**直读像素**：纯图片用户消息同时计入价值判定、主动检查真人回合数与 worker 回合日志；不再依赖独立识图 API。固定快照前先按八张图片的上限缩小事件窗口，不能切开单条消息；后续消息仍待下一窗。按图片预算拆开回合时，worker 只用本窗事件现场压缩，避免完整回合缓存越过已投递范围。每张按独立字节份额压为最长边至多 1024px 的 JPEG，合计 ≤3MB，由宿主的 `attachments.admitPromptContent` 准入后随任务书发送，fork / worker 共用 dispatch。缺少凭据、原图不可读、单条消息超限、附件服务不可用、拒收或不完整准入均记可观测错误并保留范围，不能以纯文本完成结算冒充读图。像素只用于理解，引用凭据仍只有 sha256：当前会话/库/context/incarnation 的 pending 或未撤回接纳凭据，与本窗真实用户消息的来源 id / attachment id 交叉核对，生成有界 `memory-media` 引用表，送入 fork 种子及 worker 初生/续窗包。不扫描整个附件池，不因存在图片就逐图建条；相关事实通过 `attachments:[{sha256}]` 显式关联，更新也受同一接收授权约束。
+
+显式取图走 `memu_private_recall action=attachment query=<memory-id>`：复用精确读取的作用域/生命周期准入，仅解析此条附件，校验库内真实路径、大小和 SHA256，返回 `filePath` 供发送工具使用；不遍历宿主目录、不返回 base64、不把路径当作看过像素。secret / never_say 不开放原图，缺件返回 missing 且不带路径。
+
+使用计数以成功交付为准：私有/全局显式搜索命中、精确读取首段、实际取到原图均各计一次，续页、列表、拒绝/损坏/缺失不计。正文读取 API 本身仍纯读，由工具层记账。词条的显式召回与查询在资格过滤、跨源去重和限额后，仅为返回项增加 query；自动候选与真正注入继续分别记 candidate / injection。旧零值不凭空回填。
+
+归档保留正文和图片，但不出现在图谱（含缓存总览、经典、视口、焦点）；无边活跃记忆仍是合法节点。永久删除要求先归档、显式确认与安全备份，移除当前正文且不再新建七天正文撤销副本。图片先落 hash-only 清理意图，再在锁内按所有剩余条目的引用复验；归档/待复核共享引用同样保护原图，最后一处引用删除才回收 blob 与元数据。占用失败留下 pending 与警告，后续索引写重试；安全备份与旧版撤销副本不追溯销毁。
+
+维护 journal 升级保留完整校验链：旧前缀没有 baseIdentity 时接受校验通过的旧记录，混合流采用首个合法 identity 并核对后续一致；追加前 checkpoint 到新代际，避免格式交界误报 parent mismatch。真正 checksum/parent/generation/identity 不匹配仍拒写，不通过丢弃已提交日志“修复”。
+
+会话工具面收敛为 11 项：recall 合入 list / attachment，remember 合入 items 批量，update 合入 archive / unpin / feedback；旧稿别名在 guide 渲染时映射到当前动作，不覆盖用户保存的正文。原 17 项定义留给显式兼容集成，worker 七工具 allowlist 与 curator-only 全局写入边界不变。
 
 数据流与故障恢复实现见 lib/maintenance-ledger.js、lib/maintenance-runner.js；回归覆盖见 tests/maintenance.test.mjs 与 tests/media-injection.test.mjs。
 

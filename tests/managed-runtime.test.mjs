@@ -35,6 +35,7 @@ test('managed Python discovery is pinned and all write directories stay inside e
   fs.writeFileSync(python, 'fixture')
   const calls = []
   const result = await ensureManagedPython({
+    settings: { engineAllowUnpinned: false }, env: {},
     run: async (cmd, args, options) => {
       calls.push({ cmd, args, options })
       return { code: 0, stdout: args[0] === '--version' ? `uv ${UV_VERSION}\n` : args[1] === 'find' ? python + '\n' : '' }
@@ -57,6 +58,7 @@ test('tampered or legacy uv metadata is never executed', async () => {
     fs.writeFileSync(path.join(path.dirname(binary), 'verified.json'), JSON.stringify({ version: UV_VERSION, archive: 'legacy', sha256: '0'.repeat(64) }))
     let executed = false
     await assert.rejects(ensureManagedPython({
+      settings: { engineAllowUnpinned: false }, env: {},
       run: async () => { executed = true; return { code: 0, stdout: `uv ${UV_VERSION}` } },
       fetcher: async () => { throw new Error('replacement required') },
     }), /replacement required/)
@@ -69,6 +71,7 @@ test('tampered or legacy uv metadata is never executed', async () => {
 
 test('a discovered interpreter outside the plugin directory is refused', async () => {
   await assert.rejects(ensureManagedPython({
+    settings: { engineAllowUnpinned: false }, env: {},
     run: async (_cmd, args) => ({ code: 0, stdout: args[0] === '--version' ? `uv ${UV_VERSION}` : 'C:/outside/python.exe' }),
   }), /escaped/)
 })
@@ -79,7 +82,7 @@ test('Python fallback survives thrown mirror failures and explicitly replaces in
   const previous = process.env.UV_PYTHON_INSTALL_MIRROR
   process.env.UV_PYTHON_INSTALL_MIRROR = 'https://broken.inherited.example'
   try {
-    const result = await ensureManagedPython({ settings: {}, env: {},
+    const result = await ensureManagedPython({ settings: { engineAllowUnpinned: false }, env: {},
       run: async (_cmd, args, options) => {
         if (args[0] === '--version') return { code: 0, stdout: `uv ${UV_VERSION}` }
         const mirror = options.env.UV_PYTHON_INSTALL_MIRROR
@@ -122,7 +125,7 @@ test('a dead network names every source and keeps the transport cause', async ()
 // The Linux/macOS branch extracts a tar.gz; the Windows branch unzips a zip. On a
 // Windows host the former was never exercised, so this test switches the platform
 // to linux and serves a constructed tarball from a fake rolling mirror.
-test('linux gnu tarballs install through the rolling mirror path', async () => {
+test('linux gnu tarballs install through rolling mirrors by default without reaching GitHub', async () => {
   const previousHome = process.env.DSH_MEMU_HOME
   const previousPlatform = process.platform
   const isolated = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-runtime-linux-'))
@@ -147,7 +150,9 @@ test('linux gnu tarballs install through the rolling mirror path', async () => {
       body: (async function* () { yield data })(),
       text: async () => data.toString(),
     })
+    const requested = []
     const fetcher = async (url) => {
+      requested.push(url)
       if (url === `${USTC_UV_BASE}/`) return textResponse('<a href="/github-release/astral-sh/uv/0.13.10/">0.13.10</a>')
       if (url === `${USTC_UV_BASE}/0.13.10/sha256.sum`) return textResponse(`${digest} *uv-x86_64-unknown-linux-gnu.tar.gz`)
       if (url === `${USTC_UV_BASE}/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz`) return bytesResponse(bytes)
@@ -164,7 +169,7 @@ test('linux gnu tarballs install through the rolling mirror path', async () => {
     }
 
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
-    const result = await ensureManagedPython({ run, fetcher, settings: { engineAllowUnpinned: true }, env: {} })
+    const result = await ensureManagedPython({ run, fetcher, settings: {}, env: {} })
     assert.equal(result.source, 'managed-uv:ustc')
     assert.equal(result.version.raw, '3.12.16', 'the rolling uv pairs with the mirror newest CPython')
     const executable = path.join(isolated, 'engine', 'runtime', 'uv', 'uv')
@@ -172,6 +177,8 @@ test('linux gnu tarballs install through the rolling mirror path', async () => {
     const metadata = JSON.parse(fs.readFileSync(path.join(isolated, 'engine', 'runtime', 'uv', 'verified.json'), 'utf8'))
     assert.equal(metadata.version, '0.13.10')
     assert.equal(metadata.archiveSha256, digest)
+    assert.ok(requested.includes(`${USTC_UV_BASE}/0.13.10/sha256.sum`))
+    assert.ok(requested.every(url => !url.includes('github.com') && !url.includes(`/${UV_VERSION}/`)), 'the default succeeds even when the pinned archive and GitHub are unavailable')
   } finally {
     Object.defineProperty(process, 'platform', { value: previousPlatform, configurable: true })
     process.env.DSH_MEMU_HOME = previousHome

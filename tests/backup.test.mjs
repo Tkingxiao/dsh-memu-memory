@@ -267,6 +267,28 @@ test('a backup whose bytes drifted is not counted as valid, and is not silently 
   } finally { releaseRoot(root) }
 })
 
+test('retention reuses unchanged backup digests but detects same-size edits with restored mtime', async t => {
+  const root = tempRoot('retention-digests')
+  try {
+    seed(root, 'verified-original')
+    const created = await backup.createBackup({ keep: 10 })
+    const file = path.join(created.dir, 'index', 'lib-a.json')
+    const read = t.mock.method(fs, 'readFileSync')
+    assert.ok(backup.pruneBackups({ keep: 10 }).kept.includes(created.name))
+    assert.equal(read.mock.calls.filter(call => call.arguments[0] === file).length, 0, 'unchanged files reuse an already verified checksum')
+    assert.equal(backup.scanBackups({ verify: true }).find(row => row.name === created.name).status, 'complete')
+    assert.equal(read.mock.calls.filter(call => call.arguments[0] === file).length, 1, 'explicit verification still hashes bytes')
+    const info = fs.statSync(file)
+    const original = fs.readFileSync(file, 'utf8')
+    fs.writeFileSync(file, original.replace('verified-original', 'modified-original'))
+    fs.utimesSync(file, info.atime, info.mtime)
+    const pruned = backup.pruneBackups({ keep: 0 })
+    assert.deepEqual(pruned.deleted, [])
+    assert.ok(pruned.skipped.some(row => row.name === created.name && row.status === 'corrupt'))
+    assert.equal(fs.existsSync(file), true, 'a corrupt backup never justifies removal of another backup')
+  } finally { t.mock.restoreAll(); releaseRoot(root) }
+})
+
 test('unknown and legacy directories survive retention untouched', async () => {
   const root = tempRoot('foreign')
   try {

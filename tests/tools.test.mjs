@@ -672,7 +672,7 @@ test('exact snippet stays at 160 codepoints, respects smaller page limits, and n
     'mem-other-version': { title: '不得渲染另一正文', content: '第二版秘密正文不得出现在第一版读取中。' },
   })
   try {
-    const before = JSON.stringify(state.loadPrivateIndex(f.binding.libraryId))
+    const before = state.loadPrivateIndex(f.binding.libraryId)
     const reply = await f.privateTool.execute({ query: id, view: 'snippet', topK: 20 }, f.exec)
     const page = parsedPage(reply)
     assert.equal(page.returnedChars, 160)
@@ -691,7 +691,12 @@ test('exact snippet stays at 160 codepoints, respects smaller page limits, and n
     assert.equal(small.nextOffset, 3)
     const full = parsedPage(await f.privateTool.execute({ query: id, limitChars: 8000 }, f.exec))
     assert.equal(full.body, tailBody(4000))
-    assert.equal(JSON.stringify(state.loadPrivateIndex(f.binding.libraryId)), before, 'exact full/snippet reads are not recall')
+    const after = state.loadPrivateIndex(f.binding.libraryId)
+    assert.equal(after.entries[id].accessCount, 3)
+    assert.ok(after.entries[id].lastAccessAt)
+    delete after.entries[id].accessCount
+    delete after.entries[id].lastAccessAt
+    assert.deepEqual(after, before, 'exact reads update only usage, never business content or conflict partners')
   } finally { f.dispose() }
 })
 
@@ -762,7 +767,14 @@ for (const scope of ['private', 'global']) {
           assert.match(reply, new RegExp(`ref: scope=${scope}`))
           assert.deepEqual(tool.output.render({}, reply), [{ type: 'text', text: reply }])
         }
-        assert.equal(JSON.stringify(state.loadPrivateIndex(f.binding.libraryId)), before, 'exact reads must not touch search access counters')
+        if (scope === 'private') {
+          const after = state.loadPrivateIndex(f.binding.libraryId).entries[id]
+          assert.equal(after.accessCount, 3, 'each successful initial exact read counts once')
+          assert.equal(after.content, body)
+        } else {
+          assert.equal(state.loadGlobalIndex().entries[id].accessCount, 3, 'global reads use the same access-count rule')
+          assert.equal(JSON.stringify(state.loadPrivateIndex(f.binding.libraryId)), before, 'global reads never touch the private index')
+        }
       } finally {
         if (scope === 'global') state.saveGlobalIndex(savedGlobal)
         f.dispose()

@@ -29,6 +29,23 @@ function fixture(count = 7) {
   return { library, cwd }
 }
 
+test('wall defaults to 100 rows and continues the same snapshot without gaps', async () => {
+  const { library } = fixture(140)
+  const first = await dispatch({}, 'browseWall', { libraryId: library.id })
+  assert.equal(first.items.length, 100)
+  assert.equal(first.total, 140)
+  assert.equal(typeof first.snapshotRevision, 'string')
+  const second = await dispatch({}, 'browseWall', {
+    libraryId: library.id, offset: 100, limit: 300, snapshotRevision: first.snapshotRevision,
+  })
+  assert.equal(second.items.length, 40)
+  assert.equal(second.total, 140)
+  assert.equal(second.snapshotRevision, first.snapshotRevision)
+  const ids = [...first.items, ...second.items].map(item => item.id)
+  assert.equal(new Set(ids).size, 140)
+  assert.deepEqual([...ids].sort(), Array.from({ length: 140 }, (_, i) => `mem-page-${i}`).sort())
+})
+
 test('wall snapshot pages have deterministic ties and no missing or duplicated ids', async () => {
   const { library } = fixture()
   let offset = 0

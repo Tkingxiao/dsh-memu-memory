@@ -6,7 +6,7 @@ import sharp from 'sharp'
 // 为 README 生成界面截图；界面变更后需重新生成对应图片。
 // 跑法：先起预览，再跑本脚本。
 //   node --import ./tests/loader-register.mjs scripts/preview.mjs --port 7789
-//   node scripts/make-readme-shots.mjs [base] --only webui-memory,drawer,relations,webui-dark,mobile --channel msedge
+//   node scripts/make-readme-shots.mjs [base] --only webui-memory,drawer,relations,webui-dark --channel msedge
 // 预览只在临时 DSH_MEMU_HOME 里造示例数据，不会碰任何真实记忆库。
 const base = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : 'http://127.0.0.1:7789/dsh-memu-memory/ui'
 const out = path.resolve(import.meta.dirname, '../assets/screenshots')
@@ -19,7 +19,6 @@ const shots = [
   { name: 'libraries', hash: '#/settings/libraries', width: 1440, height: 1180, wait: '.dshm-session-form select', select: ['.dshm-session-form select', 'preview-session'] },
   { name: 'stats', hash: '#/settings/stats', width: 1400, height: 1740, wait: '.dshm-card' },
   { name: 'webui-dark', hash: '#/settings/memories', width: 1600, height: 1044, wait: '.dshm-wall-item', dark: true },
-  { name: 'mobile', hash: '#/settings/memories', width: 390, height: 844, wait: '.dshm-wall-item' },
 ]
 const onlyIndex = process.argv.indexOf('--only')
 const selected = onlyIndex < 0 ? shots : process.argv[onlyIndex + 1]?.split(',').map(name => {

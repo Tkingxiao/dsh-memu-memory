@@ -66,6 +66,71 @@ test('filters by level and by free text, newest first', () => {
   assert.equal(diag.listDiagnostics({}).items[0].code, 'I1', 'newest first')
 })
 
+test('only the latest 100 records remain in memory and on disk, including after restart', () => {
+  for (let i = 0; i < 135; i++) diag.recordDiagnostic({ level: 'warn', code: 'RETENTION_' + i, message: 'retention fixture ' + i })
+  const listing = diag.listDiagnostics({ limit: 500 })
+  assert.equal(listing.total, 100)
+  assert.equal(listing.items[0].code, 'RETENTION_134')
+  assert.equal(listing.items.at(-1).code, 'RETENTION_35')
+  const file = path.join(home, 'diagnostics', 'events.jsonl')
+  assert.equal(fs.readFileSync(file, 'utf8').trim().split('\n').length, 100)
+  assert.equal(fs.existsSync(path.join(home, 'diagnostics', 'events.1.jsonl')), false)
+  const script = `const d = await import(${JSON.stringify(pathToFileURL(path.resolve('lib/diagnostics.js')).href)}); console.log(JSON.stringify(d.listDiagnostics({limit:1000})))`
+  const restarted = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, DSH_MEMU_HOME: home, DSH_MEMU_MEMORY_HOME: home }, encoding: 'utf8',
+  }))
+  assert.equal(restarted.total, 100)
+  assert.deepEqual(restarted.items.map(item => item.id), listing.items.map(item => item.id))
+  assert.equal(diag.diagnosticStats().maxRecords, 100)
+})
+
+test('startup trims legacy and rotated logs while ordinary reads remain read-only', () => {
+  const seed = diag.recordDiagnostic({ code: 'RETENTION_SEED', message: 'retention fixture' })
+  const entries = Array.from({ length: 150 }, (_, index) => ({ ...seed, code: 'LEGACY_' + index }))
+  const current = path.join(home, 'diagnostics', 'events.jsonl')
+  const rotated = path.join(home, 'diagnostics', 'events.1.jsonl')
+  fs.writeFileSync(rotated, entries.slice(0, 80).map(item => JSON.stringify(item) + '\n').join(''))
+  fs.writeFileSync(current, entries.slice(80).map(item => JSON.stringify(item) + '\n').join(''))
+  const before = fs.readFileSync(current, 'utf8')
+  const script = `const d = await import(${JSON.stringify(pathToFileURL(path.resolve('lib/diagnostics.js')).href)});
+    const before = d.listDiagnostics({});
+    if (process.env.RETENTION_MAINTAIN) d.maintainDiagnosticRetention();
+    console.log(JSON.stringify(before.items.map(item => item.code)))`
+  const run = maintain => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, DSH_MEMU_HOME: home, DSH_MEMU_MEMORY_HOME: home, RETENTION_MAINTAIN: maintain ? '1' : '' }, encoding: 'utf8',
+  }))
+  assert.deepEqual(run(false), entries.slice(-100).map(item => item.code).reverse())
+  assert.equal(fs.readFileSync(current, 'utf8'), before)
+  assert.equal(fs.existsSync(rotated), true)
+  assert.equal(run(true).length, 100)
+  assert.equal(fs.readFileSync(current, 'utf8').trim().split('\n').length, 100)
+  assert.equal(fs.existsSync(rotated), false)
+})
+
+test('a repeated event moves to the latest position and persists its newest details and count', () => {
+  const first = diag.recordDiagnostic({ level: 'info', code: 'MEMU_TOKEN_BUDGET', message: 'Memory token budget observation',
+    detail: { schemaVersion: 1, turn: 1, limit: 2000, estimated: 500, remaining: 1500 } })
+  diag.recordDiagnostic({ code: 'BETWEEN', message: 'another event' })
+  diag.recordDiagnostic({ level: 'info', code: 'MEMU_TOKEN_BUDGET', message: 'Memory token budget observation',
+    detail: { schemaVersion: 1, turn: 2, limit: 2000, estimated: 925, remaining: 1075 } })
+  const last = diag.listDiagnostics({}).items[0]
+  assert.equal(last.id, first.id)
+  assert.equal(last.count, 2)
+  assert.equal(last.detail.turn, 2)
+  assert.equal(last.context.estimated, 925)
+  const stored = fs.readFileSync(path.join(home, 'diagnostics', 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(stored.at(-1).count, 2)
+  assert.equal(stored.at(-1).detail.turn, 2)
+})
+
+test('evicted acknowledgements never silence a later occurrence of the same fault', () => {
+  diag.recordDiagnostic({ code: 'EVICTED_FAULT', message: 'failed worker' })
+  diag.acknowledgeDiagnostics({ codes: ['EVICTED_FAULT'] })
+  for (let i = 0; i < 100; i++) diag.recordDiagnostic({ level: 'info', code: 'FILL_' + i, message: 'observation ' + i })
+  diag.recordDiagnostic({ code: 'EVICTED_FAULT', message: 'failed worker' })
+  assert.deepEqual(diag.diagnosticAlerts().alerts.map(item => item.code), ['EVICTED_FAULT'])
+})
+
 test('detail is captured for repair but secrets are redacted', () => {
   diag.recordDiagnostic({
     level: 'error',

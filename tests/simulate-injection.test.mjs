@@ -35,6 +35,9 @@ test('the simulator measures what the injection pipeline put in each request', (
   assert.equal(summary.deltaTotals.guide, 1, 'the rules guide is placed once, not per turn')
   assert.equal(summary.deltaTotals.anchor, 1, 'the anchor lands on the first turn only')
   assert.ok(summary.deltaTotals.context >= 1, 'per-turn recall title cards are counted')
+  assert.ok(summary.recallProbe.id)
+  assert.equal(summary.recallProbe.delivered, true, 'the new fact must appear inside a real recall context block')
+  assert.equal(summary.recallProbe.admitted, true, 'the recalled id must also be accepted into host history')
   // 标题卡口径：正文不许混进 prompt。
   assert.equal(summary.titleCardBodyLineMax, 0, 'title cards must not carry body continuation lines')
 

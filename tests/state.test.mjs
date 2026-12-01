@@ -66,6 +66,63 @@ test('deleting a session binding keeps the library', () => {
   assert.ok(state.getLibrary(binding.libraryId))
 })
 
+test('channel messages use General despite a cwd; RP hints and explicit domains still win', () => {
+  const cwd = path.join(home, 'channel-workspace')
+  const source = { kind: 'user', form: 'message', channel: 'qq', chatId: 123, isGroup: false }
+  const channel = state.ensureSession('channel-fresh', { cwd, agentPreset: 'standard', messageSource: source, createLibrary: false })
+  assert.equal(channel.domainOverride, 'general')
+  assert.equal(channel.messageChannel, 'qq')
+  assert.equal(channel.libraryId, null, 'source detection does not create a library')
+  assert.equal(channel.chatId, undefined, 'transport identity does not become a memory scope')
+  const rp = state.ensureSession('channel-persona', { cwd, agentPreset: 'persona-alice', messageSource: source, createLibrary: false })
+  assert.equal(rp.domainOverride, 'rp')
+  assert.equal(state.ensureSession('channel-persona', { cwd, createLibrary: false }).domainOverride, 'rp',
+    'an init request without preset metadata must not erase known RP evidence')
+  state.setSessionBinding('channel-fresh', { domainOverride: 'coding', domainSource: 'chosen', useGlobal: false,
+    memoryContext: { characterId: 'alice', channelId: 'room-a' } })
+  const rebound = state.ensureSession('channel-fresh', { cwd, messageSource: source, createLibrary: false })
+  assert.equal(rebound.domainOverride, 'coding')
+  assert.equal(rebound.useGlobal, false)
+  assert.deepEqual(rebound.memoryContext, { characterId: 'alice', channelId: 'room-a' })
+})
+
+for (const withLibrary of [false, true]) {
+  test('late channel evidence repairs only an automatic Coding guess, library=' + withLibrary, () => {
+    const id = 'channel-late-' + withLibrary
+    const cwd = path.join(home, id)
+    const before = state.ensureSession(id, { cwd, createLibrary: withLibrary })
+    assert.equal(before.domainOverride, 'coding')
+    const generation = Number(before.scopeGeneration || 0)
+    const channel = state.ensureSession(id, { cwd, messageSource: { kind: 'user', channel: 'qq' }, createLibrary: false })
+    assert.equal(channel.domainOverride, 'general')
+    assert.equal(channel.domainSource, 'auto')
+    assert.equal(channel.libraryId, before.libraryId)
+    assert.equal(channel.scopeGeneration, generation + 1, 'pending proposals from Coding are invalidated')
+    const resumed = state.ensureSession(id, { cwd, createLibrary: false })
+    assert.equal(resumed.domainOverride, 'general', 'source evidence survives a plain resume')
+    assert.equal(resumed.scopeGeneration, generation + 1, 'the same evidence is idempotent')
+  })
+}
+
+test('legacy domain overrides without a source marker are not silently migrated', () => {
+  const cwd = path.join(home, 'channel-legacy')
+  state.setSessionBinding('channel-legacy', { scopeKey: state.normalizeCwd(cwd), domain: 'coding', domainOverride: 'rp' })
+  const binding = state.ensureSession('channel-legacy', { cwd, messageSource: { kind: 'user', channel: 'qq' }, createLibrary: false })
+  assert.equal(binding.domainOverride, 'rp')
+  assert.equal(state.ensureSession('channel-legacy', { cwd, createLibrary: false }).domainOverride, 'rp')
+})
+
+test('transport source normalization does not infer a channel from arbitrary plugin or tool metadata', () => {
+  assert.equal(state.messageChannelOf({ kind: 'user', channel: 'QQ' }), 'qq')
+  assert.equal(state.messageChannelOf({ kind: 'channel-qq' }), 'qq')
+  assert.equal(state.messageChannelOf({ kind: 'plugin:other', channel: 'qq' }), null)
+  assert.equal(state.messageChannelOf({ kind: 'tool', channel: 'qq' }), null)
+  assert.equal(state.messageChannelOf({ kind: 'user', channel: 'bad\nchannel' }), null)
+  assert.equal(state.messageChannelOf({ kind: 'user', channel: {} }), null)
+  assert.equal(state.detectDomain({ cwd: '/workspace/project' }), 'coding')
+  assert.equal(state.detectDomain({}), 'general')
+})
+
 test('the unpin marker is gone from session bindings', () => {
   const cwd = path.join(home, 'project-trauma')
   const binding = state.ensureSession('state-trauma', { cwd })
@@ -201,6 +258,44 @@ test('both injection paths bound timestamps to the 400 retained memory ids', () 
   }
 })
 
-test('vision descriptions are enabled by default and stay inert until an endpoint is configured', () => {
-  assert.equal(state.getSettings().visionCaptionEnabled, true)
+test('the removed vision caption setting no longer exists in defaults', () => {
+  // 1.4.6：识图 caption 整链删除（改由多模态模型在整理 fork/worker 里直读图片）。
+  // 这里钉住「移除是彻底的」，避免旧默认值被谁悄悄加回来。
+  assert.equal('visionCaptionEnabled' in state.getSettings(), false)
+})
+
+test('single-entry transactions preserve frozen snapshots, unrelated writes and legacy normalization', () => {
+  const library = state.ensureLibraryForCwd(path.join(home, 'entry-transaction'))
+  state.savePrivateIndex(library.id, { entries: {
+    'mem-a': { content: 'first', status: 'active', context: { characterId: 'A' } },
+    'mem-b': { content: 'second', status: 'active' },
+  } })
+  const old = state.readPrivateIndex(library.id)
+  const stale = state.loadPrivateIndex(library.id)
+  const updated = state.updatePrivateEntry(library.id, 'mem-a', entry => { entry.status = 'archived'; entry.context.characterId = 'B' })
+  assert.equal(updated.status, 'archived')
+  assert.equal(old.entries['mem-a'].status, 'active')
+  assert.equal(old.entries['mem-a'].context.characterId, 'A')
+  stale.entries['mem-b'].content = 'independent write'
+  state.savePrivateIndex(library.id, stale)
+  const current = state.readPrivateIndex(library.id)
+  assert.equal(current.entries['mem-a'].status, 'archived', 'an unrelated stale CAS write preserves the transaction')
+  assert.equal(current.entries['mem-b'].content, 'independent write')
+  updated.context.characterId = 'caller edit'
+  assert.equal(current.entries['mem-a'].context.characterId, 'B', 'returned entries are detached')
+  const revision = state.memoryRevision()
+  state.updatePrivateEntry(library.id, 'mem-a', () => false)
+  assert.equal(state.memoryRevision(), revision, 'a no-op neither writes nor wakes sidebar polling')
+  assert.throws(() => state.updatePrivateEntry(library.id, 'missing', () => {}), /unknown memory/)
+  assert.throws(() => state.updatePrivateEntry(library.id, 'mem-a', () => Promise.resolve()), /synchronous/)
+  assert.equal(state.memoryRevision(), revision)
+  const file = path.join(home, 'index', library.id + '.json')
+  fs.writeFileSync(file, JSON.stringify({ entries: {
+    'mem-a': { content: 'external replacement', status: 'active' },
+    'mem-b': { content: 'legacy', visibility: 'session', sessionId: 'old' },
+  } }))
+  state.updatePrivateEntry(library.id, 'mem-a', entry => { assert.equal(entry.content, 'external replacement'); entry.status = 'archived' })
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.equal(stored.entries['mem-b'].visibility, 'shared')
+  assert.equal(stored.entries['mem-b'].sessionId, undefined)
 })

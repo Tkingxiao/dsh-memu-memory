@@ -18,6 +18,18 @@ test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
 })
 
+test('rolling mirrors default on for fresh and older settings while a saved opt-out survives reload', () => {
+  assert.equal(state.DEFAULT_SETTINGS.engineAllowUnpinned, true)
+  assert.equal(state.getSettings().engineAllowUnpinned, true)
+  fs.writeFileSync(path.join(home, 'state.json'), JSON.stringify({ version: 1, settings: { engineSource: 'auto' } }))
+  state.clearCaches()
+  assert.equal(state.getSettings().engineAllowUnpinned, true, 'older settings without the key inherit the new default')
+  state.updateSettings({ engineAllowUnpinned: false })
+  state.flushState()
+  state.clearCaches()
+  assert.equal(state.getSettings().engineAllowUnpinned, false, 'an explicit saved false remains pinned-only')
+})
+
 test('updateSettings validates and normalizes the engine source keys', () => {
   const saved = state.updateSettings({
     engineSource: 'official',
@@ -65,5 +77,5 @@ test('setSettings carries the engine source keys and resetSettings restores thei
   assert.equal(reset.engineSource, 'auto')
   assert.equal(reset.engineUvMirror, '')
   assert.equal(reset.enginePythonMirror, '')
-  assert.equal(reset.engineAllowUnpinned, false)
+  assert.equal(reset.engineAllowUnpinned, true)
 })

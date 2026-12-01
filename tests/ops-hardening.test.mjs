@@ -56,7 +56,7 @@ test('clearing the activity log requires explicit confirmation', async () => {
   assert.equal(activity.listEvents().length, 0)
 })
 
-test('delete preview is read-only and a permanent delete can be restored locally', async () => {
+test('delete preview is read-only and new permanent deletes retain no body-bearing undo copy', async () => {
   const { libraryId } = session('ops-delete-restore')
   const now = new Date().toISOString()
   state.savePrivateIndex(libraryId, {
@@ -79,10 +79,8 @@ test('delete preview is read-only and a permanent delete can be restored locally
   )
   await dispatch({}, 'deleteMemory', { libraryId, id: 'mem-restorable', confirmed: true })
   assert.equal(state.loadPrivateIndex(libraryId).entries['mem-restorable'], undefined)
-  const restored = await dispatch({}, 'deleteMemory', { libraryId, id: 'mem-restorable', restore: true })
-  assert.equal(restored.entry.content, 'this body should come back')
-  assert.equal(restored.entry.status, 'active')
-  assert.equal(state.loadPrivateIndex(libraryId).entries['mem-restorable'].content, 'this body should come back')
+  assert.equal(fs.existsSync(path.join(home, 'index', `${libraryId}.deleted.json`)), false)
+  await assert.rejects(() => dispatch({}, 'deleteMemory', { libraryId, id: 'mem-restorable', restore: true }), /no deleted memory/)
   await assert.rejects(() => dispatch({}, 'deleteMemory', { libraryId, id: 'mem-nope', restore: true }), /no deleted memory/)
 })
 
@@ -189,9 +187,9 @@ test('an expired delete stash cannot be restored, is swept and never enters a ba
   })
   await memory.privateDelete({ exec, id: 'mem-expired' })
   const stashPath = path.join(indexDir(), `${libraryId}.deleted.json`)
-  const stash = JSON.parse(fs.readFileSync(stashPath, 'utf8'))
-  assert.ok(stash.items['mem-expired'], 'a fresh delete is still restorable')
-  stash.items['mem-expired'].deletedAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString()
+  assert.equal(fs.existsSync(stashPath), false, 'a new permanent delete has no local body stash')
+  const stash = { items: { 'mem-expired': { entry: { content: 'LEGACY-DELETED-BODY' },
+    deletedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() } } }
   writeJson(stashPath, stash)
   await assert.rejects(() => memory.restoreDeleted({ libraryId, id: 'mem-expired' }), /no deleted memory/)
 

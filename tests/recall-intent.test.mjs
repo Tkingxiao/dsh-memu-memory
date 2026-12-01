@@ -114,6 +114,9 @@ test('one-hop expansion follows an explicit link to a memory the query never mat
   assert.ok(ids.includes(b.id), 'the linked clue rides along one hop')
   assert.deepEqual(recalled.expanded, [{ from: a.id, to: b.id, kind: 'event' }])
   assert.ok(recalled.files.find((file) => file.name === b.id).relatedTo === a.id)
+  const entries = state.loadPrivateIndex(binding.libraryId).entries
+  assert.equal(entries[a.id].accessCount, 1, 'the direct hit is counted once')
+  assert.equal(entries[b.id].accessCount, 1, 'the delivered one-hop clue is counted once too')
 })
 
 test('graph expansion only fills empty topK seats, never adds injected entries', async () => {

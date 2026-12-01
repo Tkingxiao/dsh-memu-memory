@@ -130,7 +130,15 @@ function buildCtx(promptState, opts = {}) {
         if (endpoint === 'getSessionPromptState') {
           return { ok: true, value: typeof promptState === 'function' ? await promptState(payload) : promptState }
         }
-        if (endpoint === 'initSession' || endpoint === 'setSessionScope' || endpoint === 'setDomain' || endpoint === 'logClientEvent') {
+        if (endpoint === 'createLibrary') {
+          calls.push({ endpoint, payload })
+          return { ok: true, value: { id: 'lib-new' } }
+        }
+        if (endpoint === 'setMemoryContext') {
+          calls.push({ endpoint, payload })
+          return { ok: true, value: { memoryContext: opts.contextMismatch ? {} : payload.context } }
+        }
+        if (endpoint === 'initSession' || endpoint === 'setSessionScope' || endpoint === 'setDomain' || endpoint === 'setSettings' || endpoint === 'logClientEvent') {
           calls.push({ endpoint, payload })
           return { ok: true, value: {} }
         }
@@ -257,7 +265,7 @@ test('a folder that switched a layer off greys the cards that need it', async ()
   }
 })
 
-test('a folder with memory switched off binds silently instead of asking', async () => {
+test('a folder with memory switched off neither asks nor rewrites conversation choices', async () => {
   const off = {
     ...OPEN_FOLDER,
     shouldPrompt: false,
@@ -265,11 +273,7 @@ test('a folder with memory switched off binds silently instead of asking', async
   }
   const { tree } = await settle(renderGate(off))
   assert.equal(tree, null, 'the prompt appeared for a folder whose memory is off')
-  assert.deepEqual(calls.map((call) => call.endpoint), ['initSession', 'setSessionScope'])
-  assert.equal(calls[0].payload.createLibrary, false, 'a library was created for a folder with memory off')
-  const scope = calls[1].payload
-  assert.equal(scope.useLibrary, false)
-  assert.equal(scope.useGlobal, false)
+  assert.deepEqual(calls, [], 'a folder ceiling must not be persisted as a conversation opt-out')
 })
 // ---- the card is the answer; the sidebar just draws it -----------------------
 // A card names a pair of switches, and those two switches are exactly what the
@@ -409,6 +413,106 @@ test('the prompt defaults the domain to RP and can switch it to Coding', async (
   assert.equal(calls[2].payload.domain, 'coding', 'the selected Coding domain was not written')
 })
 
+for (const target of ['folder', 'existing', 'new']) {
+  test(`the prompt saves typed role boundaries with the ${target} library`, async () => {
+    const element = renderGate(OPEN_FOLDER)
+    let tree = (await settle(element)).tree
+    const expected = { channelId: 'group-1', characterId: 'role-A', worldId: 'world-1', branchId: 'main' }
+    for (const [key, value] of Object.entries(expected)) {
+      const input = findNode(tree, node => node.type === 'input' && node.props?.name === key)
+      assert.ok(input, `scope field missing: ${key}`)
+      assert.equal(input.props.maxLength, 128)
+      input.props.onChange({ target: { value: '  ' + value + '  ' } })
+      tree = paint(element)
+    }
+    const radios = []
+    walk(tree, node => { if (node.props?.name === 'memu-library') radios.push(node) })
+    radios[['folder', 'existing', 'new'].indexOf(target)].props.onChange()
+    tree = paint(element)
+    if (target === 'new') {
+      findNode(tree, node => node.type === 'input' && node.props?.placeholder === 'name').props.onChange({ target: { value: 'New book' } })
+      tree = paint(element)
+    }
+    await findNode(tree, node => node.props?.key === 'ok').props.onClick()
+    const contextIndex = calls.findIndex(call => call.endpoint === 'setMemoryContext')
+    assert.ok(contextIndex > calls.findIndex(call => call.endpoint === 'initSession'))
+    assert.equal(calls[contextIndex].payload.sessionId, 'sess-1')
+    assert.deepEqual(calls[contextIndex].payload.context, expected)
+    assert.equal(calls[contextIndex + 1].endpoint, 'setDomain', 'mark the domain chosen only after verifying context')
+    if (target !== 'folder') assert.equal(calls.find(call => call.endpoint === 'initSession').payload.libraryId, target === 'new' ? 'lib-new' : 'lib-1')
+    assert.equal(paint(element), null)
+  })
+}
+
+test('the prompt prefills scope, permits clearing it and preserves hidden context and scene time', async () => {
+  const element = renderGate({ ...OPEN_FOLDER, binding: { domainSource: 'auto',
+    memoryContext: { characterId: 'role-A', speakerId: 'speaker-1', knownBy: ['role-A'] }, sceneTime: '2026-12-01T08:00:00Z' } })
+  const { tree } = await settle(element)
+  const input = findNode(tree, node => node.type === 'input' && node.props?.name === 'characterId')
+  assert.equal(input.props.value, 'role-A')
+  input.props.onChange({ target: { value: '' } })
+  await findNode(paint(element), node => node.props?.key === 'ok').props.onClick()
+  const saved = calls.find(call => call.endpoint === 'setMemoryContext').payload
+  assert.deepEqual(saved.context, { channelId: '', characterId: '', worldId: '', branchId: '', speakerId: 'speaker-1', knownBy: ['role-A'] })
+  assert.equal(saved.sceneTime, '2026-12-01T08:00:00Z')
+})
+
+test('a failed scope readback keeps the prompt and draft available for retry', async () => {
+  const element = renderGate(OPEN_FOLDER, { contextMismatch: true })
+  const { tree } = await settle(element)
+  findNode(tree, node => node.type === 'input' && node.props?.name === 'characterId').props.onChange({ target: { value: 'role-A' } })
+  findNode(tree, node => node.props?.role === 'switch' && node.props?.['aria-label'] === 'rememberChoice').props.onClick()
+  await findNode(paint(element), node => node.props?.key === 'ok').props.onClick()
+  assert.ok(!calls.some(call => call.endpoint === 'setDomain'))
+  assert.ok(!calls.some(call => call.endpoint === 'setSettings'), 'a failed scope draft cannot dismiss future prompts')
+  const failed = paint(element)
+  assert.match(treeText(failed), /contextNotApplied/)
+  assert.equal(findNode(failed, node => node.props?.name === 'characterId').props.value, 'role-A')
+})
+
+test('remembering a choice waits for scope verification and stores no role IDs', async () => {
+  const element = renderGate(OPEN_FOLDER)
+  const { tree } = await settle(element)
+  findNode(tree, node => node.type === 'input' && node.props?.name === 'characterId').props.onChange({ target: { value: 'role-A' } })
+  findNode(tree, node => node.props?.role === 'switch' && node.props?.['aria-label'] === 'rememberChoice').props.onClick()
+  await findNode(paint(element), node => node.props?.key === 'ok').props.onClick()
+  assert.deepEqual(calls.map(call => call.endpoint), ['initSession', 'setSessionScope', 'setMemoryContext', 'setDomain', 'setSettings'])
+  assert.deepEqual(calls.find(call => call.endpoint === 'setSettings').payload.patch,
+    { newSessionPromptDismissed: true, newSessionDefault: 'both' })
+  assert.equal(paint(element), null)
+})
+
+test('a domain save failure cannot remember a partially applied choice', async () => {
+  const element = renderGate(OPEN_FOLDER, { failEndpoints: ['setDomain'] })
+  const { tree } = await settle(element)
+  findNode(tree, node => node.props?.role === 'switch' && node.props?.['aria-label'] === 'rememberChoice').props.onClick()
+  await findNode(paint(element), node => node.props?.key === 'ok').props.onClick()
+  assert.ok(!calls.some(call => call.endpoint === 'setSettings'))
+  assert.match(treeText(paint(element)), /rpc failed: setDomain/)
+})
+
+test('invalid scope input is rejected before any settings or binding write', async () => {
+  const element = renderGate(OPEN_FOLDER)
+  const { tree } = await settle(element)
+  findNode(tree, node => node.props?.name === 'characterId').props.onChange({ target: { value: 'role\nA' } })
+  await findNode(paint(element), node => node.props?.key === 'ok').props.onClick()
+  assert.deepEqual(calls, [])
+  assert.match(treeText(paint(element)), /contextInvalid/)
+})
+
+test('scope drafts belong to the prompted session and are not applied by Later', async () => {
+  const element = renderGate(OPEN_FOLDER, { sessions: {
+    'sess-1': { cwd: '/ws/demo', blank: true }, 'sess-2': { cwd: '/ws/demo', blank: true },
+  } })
+  const { tree } = await settle(element)
+  findNode(tree, node => node.props?.name === 'characterId').props.onChange({ target: { value: 'role-A' } })
+  await findNode(paint(element), node => node.props?.key === 'later').props.onClick()
+  assert.deepEqual(calls, [])
+  lastRuntime.current = 'sess-2'
+  const next = (await settle(element)).tree
+  assert.equal(findNode(next, node => node.props?.name === 'characterId').props.value, '')
+})
+
 // ---- New Session reuse: 新会话弹窗在「点稍后 → 再新建会话」后不再出现 ----
 // The host's New Session reuses the same blank session (ui-workspace
 // navigation.ts), so a 稍后 that answered forever meant the blank conversation
@@ -463,11 +567,13 @@ test('a failed check logs and retries after backoff without a list refresh', asy
 
 test('three failures remain retryable and reopening bypasses the old backoff', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
-  const element = renderGate(OPEN_FOLDER, { failEndpoints: ['getSessionPromptState'] })
+  const element = renderGate(OPEN_FOLDER, { failEndpoints: ['getSessionPromptState'], sessions: {
+    'sess-0': { cwd: '/ws/demo', blank: false, origin: 'user' },
+    'sess-1': { cwd: '/ws/demo', blank: true, origin: 'user' },
+  } })
   await settle(element)
   for (const delay of [1000, 2000]) { t.mock.timers.tick(delay); await live(element) }
   assert.equal(lastRuntime.stateCalls, 3)
-  lastRuntime.sessions['sess-0'] = { cwd: '/ws/demo', blank: false, origin: 'user' }
   lastRuntime.current = 'sess-0'
   await live(element)
   lastRuntime.failEndpoints.clear()
@@ -499,7 +605,9 @@ test('repeated failures back off up to thirty seconds instead of giving up', asy
 
 test('a failed silent init also retains its backoff across successful state reads', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
-  const element = renderGate({ ...OPEN_FOLDER, shouldPrompt: false }, { failEndpoints: ['initSession'] })
+  const element = renderGate({ ...OPEN_FOLDER,
+    settings: { newSessionPromptDismissed: true, newSessionDefault: 'both' },
+  }, { failEndpoints: ['initSession'] })
   await settle(element)
   for (const delay of [1000, 2000]) { t.mock.timers.tick(delay); await live(element) }
   assert.equal(lastRuntime.stateCalls, 3)
@@ -559,14 +667,51 @@ test('a first message before cwd arrives does not lose the pending domain questi
 })
 
 for (const summary of [{ blank: false, origin: 'user' }, { blank: true, origin: 'subagent' }]) {
-  test('historical sessions and subagents do not become newly pending: ' + JSON.stringify(summary), async () => {
-    const element = renderGate({ ...OPEN_FOLDER, binding: { domainSource: 'auto' } }, {
+  test('configured historical sessions and subagents stay quiet: ' + JSON.stringify(summary), async () => {
+    const element = renderGate({ ...OPEN_FOLDER, binding: { domainSource: 'chosen' } }, {
       sessions: { 'sess-1': { cwd: '/ws/demo', ...summary } },
     })
     assert.equal(await live(element), null)
     assert.equal(lastRuntime.stateCalls, 0)
   })
 }
+
+test('historical sessions never prompt or rewrite enabled, disabled or absent memory bindings', async () => {
+  for (const binding of [null,
+    { domainSource: 'auto', scopeSource: 'auto', libraryId: 'lib-1', useLibrary: true, useGlobal: true },
+    { domainSource: 'auto', scopeSource: 'auto', useLibrary: false, useGlobal: false },
+    { libraryId: 'lib-1', useLibrary: true, useGlobal: false },
+    { useLibrary: false, useGlobal: false },
+    { domainSource: 'chosen', scopeSource: 'chosen', useLibrary: false, useGlobal: true },
+    { scopeKey: '__default__', domainSource: 'auto', messageChannel: 'qq' },
+  ]) for (const dismissed of [false, true]) {
+    const element = renderGate({ ...OPEN_FOLDER, binding,
+      settings: { newSessionPromptDismissed: dismissed, newSessionDefault: 'both' },
+    }, { sessions: { 'sess-1': { cwd: '/ws/demo', blank: false, origin: 'user' } } })
+    assert.equal(await live(element), null)
+    lastRuntime.sessions['sess-1'].title = 'refreshed history'
+    assert.equal(await live(element), null)
+    lastRuntime.current = null
+    await live(element)
+    lastRuntime.current = 'sess-1'
+    assert.equal(await live(element), null)
+    assert.equal(lastRuntime.stateCalls, 0, 'history must not start prompt checks')
+    assert.deepEqual(calls, [], 'history must not initialize or rewrite any memory preference')
+  }
+})
+
+test('an initially empty session list hydrates history before tracking genuinely new sessions', async () => {
+  const element = renderGate(OPEN_FOLDER, { sessions: {} })
+  assert.equal(await live(element), null)
+  lastRuntime.sessions['sess-1'] = { cwd: '/ws/demo', blank: false, origin: 'user' }
+  assert.equal(await live(element), null)
+  assert.equal(lastRuntime.stateCalls, 0)
+  lastRuntime.sessions['sess-2'] = { cwd: '/ws/demo', blank: false, origin: 'user' }
+  await live(element)
+  lastRuntime.current = 'sess-2'
+  assert.ok(await live(element), 'a newly added populated session should retain its setup prompt')
+  assert.equal(lastRuntime.stateCalls, 1)
+})
 
 test('leaving the session view also releases a Later choice', async () => {
   const element = renderGate(OPEN_FOLDER)
@@ -582,7 +727,9 @@ test('leaving the session view also releases a Later choice', async () => {
 for (const outcome of ['resolve', 'reject']) {
   test('a late RPC ' + outcome + ' from a departed session cannot change the current prompt', async () => {
     let complete
-    const element = renderGate(() => new Promise((resolve, reject) => {
+    const element = renderGate(payload => payload.sessionId === 'sess-0'
+      ? { ...OPEN_FOLDER, binding: { domainSource: 'chosen' } }
+      : new Promise((resolve, reject) => {
       complete = () => outcome === 'resolve' ? resolve(OPEN_FOLDER) : reject(new Error('late failure'))
     }))
     await live(element)
@@ -608,10 +755,77 @@ test('summary refresh and the first message preserve an open prompt selection', 
 test('a remembered answer binds silently even when the binding is implicit', async () => {
   const remembered = {
     ...OPEN_FOLDER,
-    binding: { scopeKey: '/ws/demo', domainOverride: 'rp', domainSource: 'auto', useLibrary: true, useGlobal: true, libraryId: 'lib-1' },
+    binding: { scopeKey: '/ws/demo', domainOverride: 'rp', domainSource: 'auto', scopeSource: 'auto', useLibrary: true, useGlobal: true, libraryId: 'lib-1' },
     settings: { newSessionPromptDismissed: true, newSessionDefault: 'both' },
   }
   const { tree } = await settle(renderGate(remembered))
   assert.equal(tree, null, 'the remembered answer still opened the prompt')
   assert.deepEqual(calls.map((call) => call.endpoint), ['initSession', 'setSessionScope'])
+})
+
+async function openPluginConversation(promptState) {
+  const element = renderGate(promptState, { current: 'sess-0', sessions: {
+    'sess-0': { cwd: '/ws/demo', blank: false, origin: 'user' },
+  } })
+  assert.equal(await live(element), null)
+  lastRuntime.sessions['sess-1'] = { cwd: '/ws/demo', blank: false, origin: 'user' }
+  await live(element)
+  lastRuntime.current = 'sess-1'
+  return element
+}
+
+for (const binding of [null, { domainSource: 'auto', domainOverride: 'general', messageChannel: 'qq' }]) {
+  test('a plugin-created nonblank conversation can still configure memory: ' + Boolean(binding), async () => {
+    const element = await openPluginConversation({ ...OPEN_FOLDER, binding })
+    const tree = await live(element)
+    assert.ok(tree, 'the first channel message must not count as a memory answer')
+    assert.equal(findNode(tree, node => node.type === 'select').props.value, binding ? 'general' : 'rp')
+    await findNode(tree, node => node.props?.key === 'ok').props.onClick()
+    assert.deepEqual(calls.map(call => call.endpoint), ['initSession', 'setSessionScope', 'setDomain'])
+    assert.equal(calls[0].payload.createLibrary, true)
+    assert.equal(calls[2].payload.domain, binding ? 'general' : 'rp')
+  })
+}
+
+test('a nonblank channel session applies the remembered scope instead of waiting for a blank view', async () => {
+  const { tree } = await settle(await openPluginConversation({ ...OPEN_FOLDER,
+    binding: { domainSource: 'auto', messageChannel: 'qq', domainOverride: 'general' },
+    settings: { newSessionPromptDismissed: true, newSessionDefault: 'auto' },
+  }))
+  assert.equal(tree, null)
+  assert.deepEqual(calls.map(call => call.endpoint), ['initSession', 'setSessionScope'])
+  assert.equal(calls[0].payload.createLibrary, true)
+  assert.equal(calls[1].payload.useLibrary, true)
+  assert.equal(calls[1].payload.useGlobal, false)
+})
+
+test('remembered defaults do not overwrite explicitly configured channel switches', async () => {
+  const { tree } = await settle(await openPluginConversation({ ...OPEN_FOLDER,
+    binding: { domainSource: 'auto', messageChannel: 'qq', scopeSource: 'chosen', useLibrary: false, useGlobal: false },
+    settings: { newSessionPromptDismissed: true, newSessionDefault: 'both' },
+  }))
+  assert.equal(tree, null)
+  assert.deepEqual(calls.map(call => call.endpoint), ['initSession'])
+  assert.equal(calls[0].payload.createLibrary, false)
+})
+
+test('legacy switches without a source marker are preserved conservatively', async () => {
+  const { tree } = await settle(await openPluginConversation({ ...OPEN_FOLDER,
+    binding: { domainSource: 'auto', messageChannel: 'qq', useLibrary: false, useGlobal: false },
+    settings: { newSessionPromptDismissed: true, newSessionDefault: 'both' },
+  }))
+  assert.equal(tree, null)
+  assert.deepEqual(calls.map(call => call.endpoint), ['initSession'])
+  assert.equal(calls[0].payload.createLibrary, false)
+})
+
+test('an unanswered domain prompt preserves the conversation scope card', async () => {
+  const element = await openPluginConversation({ ...OPEN_FOLDER,
+    binding: { domainSource: 'auto', messageChannel: 'qq', scopeSource: 'chosen', useLibrary: false, useGlobal: true },
+  })
+  const tree = await live(element)
+  await findNode(tree, node => node.props?.key === 'ok').props.onClick()
+  const scope = calls.find(call => call.endpoint === 'setSessionScope').payload
+  assert.equal(scope.useLibrary, false)
+  assert.equal(scope.useGlobal, true)
 })

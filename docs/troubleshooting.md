@@ -34,6 +34,7 @@ Windows 完整备份显示 unknown / 删除误报 redirected path → §3.8
 保存成功但没变 / 字段改不回来 → §3.15
 同文件夹里某条记忆凭空消失 / 新会话侧边栏空 → §3.17
 新会话点稍后后不再询问 / 首条消息抢先绑定 → §3.35
+其他插件强开会话默认编程 / 误报文件夹未启用 → §3.35
 整理提醒标题消失 / 跳转按钮被裁掉 → §3.36
 强词法命中被偏置埋没 / 样板误触发断层 → §3.37
 精确读取分页 / 显式 topK 被扩大 → §3.38
@@ -59,7 +60,9 @@ mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3
 欠账一直提醒却不结案 / 过期草稿越积越多 → §3.48
 侧栏记忆开关关了没效果（刷新变回开 / 照样注入）→ §3.50
 打开侧栏/WebUI 要等、进去先空白 → §3.51
+归档/永久删除等待久、备份越大越慢 → §3.51
 整理出来的记忆语气/人格不对（预设用错）→ §3.52
+归档后删除报 journal parent mismatch / 找原图很慢 / 图谱仍有归档 → §3.56
 ```
 
 ## 3. 出过的问题：症状 → 落点 → 守卫
@@ -132,6 +135,8 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **落点，可能的原因**：客户端样式与组件层——内联 `S.*` 样式复活；`Button` 漏传 `title`（整个界面悬浮提示静默失效）；「多种选一个」被写成第二套分段控件；长文本挤按钮是 flex 缺 `minWidth:0`；勾选框串位是复用了带 `minWidth:132` 的 `Field` 标签列。修法：按 §7 用 `dshm-` 作用域 CSS，结构问题优先换组件（`CheckRow`），别调 margin。
 
+「会话与界面」内又出现「集成」和「内部策略」、大片空白或半宽小卡时，先核对 `settingsGroup` 的闭合位置：后两组误入前一组的 `.dshm-settings-grid` 会成为双列网格里的嵌套卡片。三组必须是同级 `Section`，各组只包含自己的字段；`tests/client-render.test.mjs` 核对字段归属，`scripts/check-scope-diagnostics-browser.mjs` 用隔离数据检查中英文桌面、深浅主题及控件保存。
+
 **守卫**：`tests/client-render.test.mjs` 逐页渲染（抛错或 `[object Object]` 即失败）、`tests/webui.test.mjs` 静态拦 `ctx.standalone`；UI 改动须重新看图确认。
 
 **会话设置排版拥挤或开关离文字太远**：记忆库页顶部使用独立会话行、绑定行及范围/领域分组；刷新和绑定按钮不平分整行，范围开关与标签相隔10px。`scripts/check-memory-review-browser.mjs` 在中英两种语言、320/390/1024/1440px 下验证无重叠、无横向溢出及标签距离。
@@ -156,7 +161,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **Windows 短路径别名误判为重定向**：临时目录可能经过 `RUNNER~1` 等 8.3 路径，native realpath 返回长名，不能与未解析的配置路径直接比字符串。`lib/backup.js:isBackupDirectoryPath` 只解析配置数据根目录，再要求备份位于其真实 `backups/<name>` 位置；`backups/` 和备份条目的符号链接或 junction 仍不计为完整，也不删除。守卫：`tests/backup.test.mjs` 的 canonical aliases 与 redirected backups root 用例。
 
-**「fetch failed」怎么读（2026-12）**：`lib/managed-runtime.js` 下载 uv 用的是 Node 内置 fetch，`TypeError: fetch failed` 只是外壳，真实原因在 `cause.code`（`ECONNRESET` / `UND_ERR_CONNECT_TIMEOUT` / `ENOTFOUND` / 证书错误）。安装日志现在逐源打印结果并带 cause。国内镜像（USTC `github-release/astral-sh/uv`、`python-build-standalone`）**只保留最新 tag**，所以默认 pinned 的 `0.13.6` / `3.12.14` 在镜像里根本不存在：要么在设置页开「允许镜像提供最新版本」（改用镜像 `sha256.sum` 校验），要么 `apt install python3-pip` 后用 `DSH_MEMU_PYTHON` 指定系统解释器。平台/架构不对（比如 musl 被当成 glibc）用 `DSH_MEMU_LIBC` 纠正；不支持的架构会在下载前就报明确错误。**守卫**：`tests/engine-sources.test.mjs`（源顺序、平台与 musl、摘要/latest 解析、cause 透传）、`tests/managed-runtime.test.mjs`（全源失败时错误必须列出每个源与真实 cause）。
+**「fetch failed」怎么读（2026-12）**：`lib/managed-runtime.js` 下载 uv 用的是 Node 内置 fetch，`TypeError: fetch failed` 只是外壳，真实原因在 `cause.code`（`ECONNRESET` / `UND_ERR_CONNECT_TIMEOUT` / `ENOTFOUND` / 证书错误）。安装日志逐源打印结果并带 cause。国内镜像（USTC `github-release/astral-sh/uv`、`python-build-standalone`）**只保留最新 tag**，固定的 `0.13.6` / `3.12.14` 可能返回 404，官方回退又可能超时。现在默认允许镜像提供最新 uv / Python 3.12.x，uv 仍校验镜像 `sha256.sum`，MemU 引擎包仍锁定声明版本。全部下载设置都在 **MemU 引擎** 页；旧配置若明确关闭「允许镜像提供最新版本」，或环境中有 `DSH_MEMU_ALLOW_UNPINNED=0`，仍会走固定版本，应在该页开启或调整环境后重试。也可安装 Python 3.11+ 与 pip 后用 `DSH_MEMU_PYTHON` 指定解释器。平台/架构不对（比如 musl 被当成 glibc）用 `DSH_MEMU_LIBC` 纠正；不支持的架构会在下载前就报明确错误。**守卫**：`tests/engine-source-settings.test.mjs`（新旧配置默认开启、显式关闭持久化与重置）、`tests/engine-sources.test.mjs`（源顺序、开关与环境覆盖、平台与 musl、摘要/latest 解析、cause 透传）、`tests/managed-runtime.test.mjs`（默认 Linux 镜像安装、不访问 GitHub及逐源失败原因）、`tests/client-render.test.mjs` 与 `scripts/check-client-browser.mjs --engine-only`（引擎页独占控件、开关默认值、保存回读与窄屏）。
 
 ### 3.9 待复核的记忆被用上（S4 状态过滤）
 
@@ -261,6 +266,8 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 **守卫**：`tests/preset-scope.test.mjs`（同树跳过、兄弟树挂上、只挂一次、agent 消失就卸载、子 agent 与无 ctx 的条目跳过、无 `agents` 服务不算错）。手工核对：日志里有 `attached memory injection to preset conversation <id>`，且 `state.json` 的 `sessions` 出现该会话。
 
 ### 3.20 鉴权矩阵验证边界
+
+**切库时短暂 403（2026-12-02）**：词典、库浏览、私有复核及导入/导出可选择不同于当前会话绑定的库，不能携带当前会话的 `sessionId` 访问另一库；这些管理操作统一省略会话凭据，由入口守卫与管理 capability 授权。图谱和实体复核带显式会话上下文时，仅原绑定目标沿用该会话凭据，切至其它库使用管理授权。不能通过放宽服务端的会话/库匹配检查来修客户端。旧响应仍由请求代次拦截，防止切换后回写旧结果。
 
 **症状**：本插件页面能打开，但说不清换旧前缀、换请求类型、带不带宿主凭据时会不会被挡；或者为了「修 401/403」在插件里另写一套认证、放行 localhost。
 
@@ -714,9 +721,11 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **症状**：「稍后 → 切走 → 新建」复用同一空白会话却不再询问；或 cwd 尚未到位时首条消息先发出，注入创建隐式绑定后失去领域选择机会。
 
-**处理**：`NewSessionGate` 记录本次挂载中已观察到的空白会话，首条消息导致 `blank=false` 不会丢弃未作答资格；历史会话和子代理不追问。`domainSource:'chosen'` 表示显式领域答案，「稍后」只抑制本次停留。RPC 失败按 1、2、4 秒递增、最长 30 秒自动重试，重新进入立即重试，离开或卸载取消定时器与过期响应；错误经 `logClientEvent` 写入活动日志，日志通道自身失败不阻断重试。
+**处理**：`NewSessionGate` 以首次非空会话列表建立历史基线，只给本次观察到的空白会话和此后新增的会话保留待答资格。首条消息导致 `blank=false` 不会丢弃资格；初始已有内容的历史会话无论已启用、关闭或没有绑定都不追问、不静默改写，子代理也不询问。`domainSource:'chosen'` 表示显式领域答案，「稍后」只抑制本次停留。RPC 失败按 1、2、4 秒递增、最长 30 秒自动重试，重新进入立即重试，离开或卸载取消定时器与过期响应；错误经 `logClientEvent` 写入活动日志，日志通道自身失败不阻断重试。
 
-**守卫**：`tests/new-session-gate.test.mjs` 按依赖变化执行 effect 清理，覆盖首条消息/cwd 竞态、重试退避与恢复、历史会话排除、迟到响应和选择保留；`tests/issue2-chain.test.mjs` 覆盖服务端绑定、注入领域与活动日志，不代替客户端交互验收。
+**通道或其他插件强开会话**：`dsh-channel` 通过公开 `agents.create` 传 `cwd/agentPreset`，真实 QQ 消息使用 `{kind:'user', channel:'qq'}`；新增会话在 UI 首次看到时往往已经 `blank:false`。基线建立后新增的会话仍走询问/记住的范围；已在历史基线中的会话保持安静，不能只凭无绑定或 `domainSource:'auto'` 就重新询问。注入只记录消息来源的通道名，不复制 chatId、不改角色边界、不自动建库；明确通道来源默认 General，RP 预设/目录仍优先，只修复自动推断的旧 Coding。修复同时推进 scopeGeneration 并在当轮重置分域的一次性投放，避免旧领域提案或锚点沿用。`setSessionScope` 记录 `scopeSource:'chosen'`，记住的新会话默认值不能覆盖本会话的明确开关；文件夹两层关闭直接跳过询问，不把文件夹上限写成会话退订。侧栏仅在文件夹两层都关时显示「文件夹未启用」，单个会话退订显示可在下方开启。
+
+**守卫**：`tests/new-session-gate.test.mjs` 按依赖变化执行 effect 清理，覆盖首条消息/cwd 竞态、非空白未答会话、记住的范围与明确开关、重试退避、迟到响应和选择保留；`tests/state.test.mjs` 覆盖通道识别与自动领域修复；`tests/issue2-chain.test.mjs` 交叉验证真实入史的领域指南、召回 ID 及域/角色排除；`tests/client-render.test.mjs` 验证文件夹/会话关闭提示，不代替客户端交互验收。
 
 ### 3.36 整理提醒展开后标题消失 / 跳转按钮被裁掉
 
@@ -739,6 +748,8 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 ### 3.38 recall 精确 id 正文分页与显式数量
 
 关键词搜索返回短片段并标出截断状态；精确 id 或唯一前缀默认读取脱敏正文页，`view=snippet` 可保留片段。`limitChars` 为 1–8000 码点、默认 2000；续页 `offset>0` 必须带正文 SHA256 `revision`，修改后报 `MEMORY_CHANGED`，越界与合法空页分开。私有 `libraryId` 只能来自允许库集合，不能用于任意定向搜索；归档/被替代状态不开放，全局维持原有自动/领域资格。
+
+成功的精确首段读取计一次 accessCount，续页不重复；正文 SHA256 不受使用记账影响。带图条目返回附件引用，用 `action=attachment` 直接取原图路径，失败或缺件不计使用。词典 query 记账在资格过滤与跨源去重之后，不能为未返回的异域/低优先级重复项计数。
 
 显式搜索 `topK` 限 1–20 行，日期/实体/冲突意图只扩候选；冲突另一版以来源关系指针表示，不能静默多返回正文。自动调用按设置限制事实组数，近期 scope/library/id 与内容版本在相关度筛选后、MMR前排除；冲突整体打包，预算不足不输出单边确定事实，原 token 预算不变。`tests/tools.test.mjs`、`tests/snippet.test.mjs`、`tests/recall-intent.test.mjs`、`tests/inject-conflict.test.mjs` 校验读取、码点、版本、来源和行数。
 
@@ -826,7 +837,9 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 - **诊断页**：设置 → 诊断（`#/settings/diagnostics`），或独立 WebUI 的「诊断」。上半张是**环境自检**（数据目录可写 / 遗留锁 / 引擎 python / 向量 profile 摘要 / 向量运行时 / 模型目录 / embedding worker），每项给状态、证据、怎么办，能自动修的给按钮、破坏性的标"需手动"；下半张是**诊断记录**，按 level 与关键词过滤，`detail` 里是结构化证据（脱敏后的 stderr 尾巴、路径、changedFields），可整页复制。
 - **主页启动弹窗**：启动引导自检发现 error/warn 级问题时，主页顶部弹一张卡（最多 4 条，按 code 汇总"×N"）。点"稍后"或"打开诊断"都会 `acknowledgeDiagnostics`，**同一问题不再天天弹**，只有再次发生（count 增长）才重新提醒。
 - **启动自动修复**：`autoInstallEngine` 打开时，启动 6 秒后跑一次自检，只自动执行**安全且幂等**的三件事（清遗弃锁 / 重签摘要 / 重指运行时目录）；重建索引、重装运行时/模型/引擎一律留手动入口——它们会动用户数据或几十 MB 下载，不该静默发生。
-- **落盘位置**：`~/.dsh/dsh-memu-memory/diagnostics/events.jsonl`（2MB 轮转到 `events.1.jsonl`），与 `logs/activity.jsonl` 分开；同一 `(scope, code, message)` 60 秒内只累加 `count`，维修动作无论成功失败都记一行 `MEMU_DIAGNOSTIC_REPAIRED` / `MEMU_DIAGNOSTIC_REPAIR_FAILED`。
+- **落盘位置**：`~/.dsh/dsh-memu-memory/diagnostics/events.jsonl`，内存和原子替换的磁盘快照均最多 100 条，不再保留 `events.1.jsonl`。插件启动或下一次写入时裁剪旧记录并清理旧轮转文件；单纯读取报告不改文件。同一 `(scope, code, message)` 60 秒内合并 `count`，同时保存最新 detail、上下文及时间并移到最新位置；维修动作无论成功失败都记 `MEMU_DIAGNOSTIC_REPAIRED` / `MEMU_DIAGNOSTIC_REPAIR_FAILED`。
+
+**技术上下文 `{}` 与 token 信息误报**：旧的 `MEMU_TOKEN_BUDGET` 只填写 detail，没有 context，UI 又把空对象当成有效技术区展示；通用策略还给 info 记录附了「定位插件故障」的建议。现在固定 token schema 的会话引用、回合和预算计数会投影到 context（旧记录也可重建），真正空上下文不再显示。例 `limit=2000 / estimated=925 / remaining=1075` 是预算信息，`memoryActual=null / calibration=unverified` 表示没有记忆块专属实测，不能当作 0 或安装故障。完整技术细节包含事件 ID、时间、来源、操作、版本、detail、已捕获的 error/cause/调用行；可按操作或关联号搜索，分享时用「复制全部」的脱敏支持报告。
 
 **自己查的顺序**：先看诊断页环境自检的红项（它们决定"能不能修"），再看诊断记录里最新一条的 `detail`——`stderrTail` / `changedFields` / `busy.owner`+`busy.ageMs` 通常直接点名坏在哪。锁类问题不要手动删 `*.lock`：诊断页的「释放遗留锁」会先核对 pid 是否还活着、锁是否超过 60 秒，只清能证明是遗弃的（手动删可能拆掉另一个插件副本正在用的事务）。
 
@@ -914,9 +927,15 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 另有跨库列举在逐条循环里 `getLibrary(source.libraryId)`（`loadState` + 对象展开），同样是一次/条。
 
-**现在（1.4.3 起）**：①`visibleToSession` 接受可选第三参 `binding`，调用方把已有的 binding 传进来（仅在 `sessionIdOf(exec) === memorySessionId(exec)` 时复用，consolidation fork 经 `memoryOwnerSessionId` 读的那条不顶替）；②附件预览空附件早退；③库名提到来源层查一次；④深校验按「文件 size + mtime + 记录 sha256」指纹缓存，磁盘改过就重算；⑤`getLocalVectorState` 1.5s TTL，安装/切换/回滚/运行时安装立即失效，有任务在跑不缓存；⑥记忆墙首批 60 张、其余按 300 追加。
+**现在（1.4.3 起）**：①`visibleToSession` 接受可选第三参 `binding`，调用方把已有的 binding 传进来（仅在 `sessionIdOf(exec) === memorySessionId(exec)` 时复用，consolidation fork 经 `memoryOwnerSessionId` 读的那条不顶替）；②附件预览空附件早退；③库名提到来源层查一次；④深校验按「文件 size + mtime + 记录 sha256」指纹缓存，磁盘改过就重算；⑤`getLocalVectorState` 1.5s TTL，安装/切换/回滚/运行时安装立即失效，有任务在跑不缓存；⑥记忆墙当前首批 100 张、其余按 300 追加，侧栏默认预览 60 条，完整计数不截断。
 
 **P1 大库诊断**：纯读改用共享冻结索引，词法正文修订在冷载/写入计算，衰减只缓存派生值。`getState.recallCache.caches` 提供 index / lexicalCorpus / recall 的估算 bytes、maxBytes、TTL、驱逐与 oversized；不含正文，bytes 不等于 RSS。单索引超预算会拒收并在后续反复冷载，不能用热只读 API 的小延迟推断 browseWall/getGraph 达标。`DSH_MEMU_INDEX_COW=0` 可回退快照行为；复现命令、1k–100k 实测及未测范围见 `docs/scale-performance.md`，守卫见 `tests/index-read-view.test.mjs`、`tests/scale-bench.test.mjs`。
+
+**归档/删除与首屏的重复开销（2026-12-02）**：侧栏曾先复制并投影全部可见正文，再截取 120 条；关闭域隔离时还会等第二次列表 RPC。现在复用只读分页目录及完整授权计数，只展开当前页，并明确已解析会话作用域。归档锁内只复制目标条目，重复归档不重写索引；记忆墙 `updateMemory` 只改 `status=archived` 时同样不再提交向量，但保留编辑路径的复核、修订、作用域门和写队列。附件对账与删除后的孤儿实体检查改读冻结视图，不重复克隆正文；图片共享/归档引用与 pending 清理意图不变。
+
+永久删除仍要显式确认并逐次完成新安全备份。旧备份保留清理在每次扫描时核对清单、文件类型和路径；仅对文件 dev/ino/size/mtimeNs/ctimeNs 全部未变的已核验摘要做有界复用（2 MiB、4096 项、非滑动 120s）。同长度改写后恢复 mtime 仍会因 ctime 变化重算；缺少可靠文件身份/ctime 的文件系统直接重算。显式 `scanBackups({verify:true})`、恢复校验和 SQLite 快照不走此缓存。冷启动、缓存过期、首次排序、整库 JSON 写入、新备份复制与真正的向量 forget 仍有成本，不能据热侧栏测量承诺所有操作瞬时完成。
+
+新增守卫：`tests/sidebar.test.mjs`（页大小内复制、完整计数、跨库与切角色、单 RPC 能力标记）、`tests/state.test.mjs`（锁内单条写、旧快照不变、独立 CAS 合并、外部改写与旧格式）、`tests/managed-memory.test.mjs`（记忆墙归档不提交向量且不绕复核/CAS/作用域）、`tests/backup.test.mjs`（摘要复用、显式全校验、等长且恢复 mtime 的篡改）、`tests/scale-bench.test.mjs`（隔离 RPC 归档与带新备份删除）。同规格测量命令与结果见 `docs/scale-performance.md`。
 
 **怎么自查**：`memu_status` 之外的三个量——`getSidebarState`（侧栏首屏）、`getSettingsState`（设置/WebUI 首屏）、`browseLibrary`（浏览库）。任何一个上到几百毫秒，先看是不是又出现在「每条记忆读一次 state」的循环里（把 `RPC` 用真实库跑一遍计时最直接）。深校验慢则看 `downloads/embeddings/<id>` 的文件数与总字节。
 
@@ -942,6 +961,10 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 定位链路：cycle.runMaintenancePass → maintenance-ledger → sourceEvidence → tool-free review → 逐项证据/内容与父作用域版本验收 → privateUpdate → 回读/intent恢复。memu_status的maintenance行显示当前绑定库pending/deferred/blocked/retry及原因；缺证据不是已兑现。历史审计先运行 scripts/audit-memory-lifecycle.mjs --help，明确指定home，仅读不写。
 
+**活动日志判读（2026-12-02）**：`reason: commitment-overdue` 是入队原因，不是复查受阻的原因。新的「维护复查」活动同时带 `blockedReason`、`reviewResult`、`nextReviewAt` 与 `retryAt`，例如 `read-only-restriction-unproven` 表示不能证明子代理的空工具限制已安装，`no-inherited-route` 表示没有可继承的模型路由。原日志只显示 `blocked` 时，不能据此反推具体宿主故障；查当前库的 maintenance 状态或等待下一次带原因的记录。`deferred` 的细分结果区分没有证据与证据未变；按持久化时间退避，不会标成已完成，也不因每次扫描重建子代理。日志不记录源对话或模型异常正文。
+
+`inbound 无批次 · human=false · waiting=N` 只说明有排队输入，却没有本步可召回的新批次，不足以证明召回失败。新的明细用 `recallable`、`awaitingNativeAdmission` 与 `memoryAdmitted` 区分可召回项、尚未获宿主证明的原生输入及已有记忆接纳凭据的输入；等待人类消息接纳是 info / ok，保留原队列，不冒充新用户输入。真实召回失败仍 warn 并写 binding 的 `lastRecallError`。`actual=unverified` 则表示记忆块的真实 token 用量尚未单独核验；整请求的缓存读取/提示 token 不能拿来判定记忆块超预算。相关守卫见 `tests/maintenance.test.mjs`、`tests/inbound.test.mjs` 与 `tests/turn-token-budget.test.mjs`。
+
 媒体链路：captureMessageMedia保留来源occurrence → selectMediaOccurrences仅选本批 → buildMediaInjection完整SHA打包 → proposal/actions.media → markInjectedRefs按接纳消费 → rollback精确恢复。消费后附件权限来自同会话/库/context/incarnation且未撤回的接纳凭据，不是整个blob池。lastMediaOmittedCount表示预算省略，原用户图仍保留。
 
 预设补正：用全部已读取配置事件求当前选择，证据仍safePrefix；明确null不回退；worker epoch预设不符/未知换新，resume重新挂载。墙分页按原始消费offset推进，不因重复整页判尾，但仍不等同并发一致快照。
@@ -962,6 +985,30 @@ port 入口固定受限读取，secret、context/knownBy 边界和不具备读�
 
 仍然串味时按这个顺序查：①侧栏域选择器下面那行提示——`describeDomainScope` 会报当前口径、同域可读库清单与「本库 N 条无域旧记忆对所有域可见」；逐条核对是否来自这些旧条目，需要隔离时由用户补 `domain` 或 `context`，不能用 `secret` 代替作用域。②两个角色共用一个库且都没设 `memoryContext.characterId`：角色这一维是 opt-in，域隔离不管它，填侧栏「消息与角色作用域」里的不同角色 ID；旧条目不会因后来填写角色而自动归属该角色。③`general` 域不是硬边界（`detectDomain` 对带文件夹的会话回 `coding`，没设域的会话回 `general`），想看严格分离就别把会话留在 `general`。
 
+新会话的记忆选择弹窗也可填写同一组频道/角色/世界线/分支 ID，并随所选库确认保存；不必先关弹窗再找侧栏。确认会核对作用域返回值，失败保留输入供重试；「稍后」不写入这组草稿，「记住选择」也不复制角色身份到别的会话。侧栏开关整行误触的原因是原生 label 包住 button，已改为普通容器，只有按钮或键盘激活会修改范围。守卫：`tests/new-session-gate.test.mjs`、`tests/client-render.test.mjs` 与真实浏览器脚本 `scripts/check-scope-diagnostics-browser.mjs`。
+
 **曾遗漏的读取入口**：只修 `privateRecall` / 列表仍不够，按 id 读原文、锚点冲突关联、压缩回放、日期/承诺提醒、cue、整理 worker 目录与预召回都直接读过索引。它们现在复用 `privateDomainFilter`，与角色 context 取交集，并在排序/限额之前过滤；RT 热路径也按 mixed 单向宽判定，隔离开关进入派生缓存键。词典只复用库资格，不复用「普通记忆非空」的裁剪；Linux 项目路径不可统一转小写。
 
 相关回归：tests/domain-isolation.test.mjs（同库异域、跨库同域、角色叠加、原文/注入/worker、提醒限额、RT 热冷一致、开关缓存、纯词典源、POSIX/Windows 项目路径）；旧口径的机制用例（crossLibraryRecall、词典作用域、记忆墙、benchmark）在文件顶部固定 `domainIsolation: false`。
+
+### 3.56 归档后删不掉、原图查找慢与图谱生命周期不一致
+
+**症状**：删除报 `maintenance persistence: journal parent mismatch at line 40`；重发图片时在 APPDATA / LOCALAPPDATA 递归搜 SHA 前缀；图片记忆或词条使用次数不增长；单节点叠加“没有边”提示，归档条目仍在图谱。
+
+**落点与修复**：旧 journal 没有 baseIdentity，新版直接追加 identity 记录，读取器误判格式交界为 parent mismatch。现在完整核对 checksum、parent、sequence、generation；混合流采用首个 identity，追加前 checkpoint，保留全部已验证意图。真实链损坏仍拒写，不可删除日志或手改哈希绕过。
+
+后台整理此前把图片压成 `[图片/附件]`，丢失引用；精确读取也未返回 attachments。现在按来源消息与接纳凭据提取本窗引用，fork / worker 都传递，单条/批量/更新 schema 都明确附件字段。召回事实后用 `memu_private_recall action=attachment query=<id>` 获取核验过的 filePath，发送工具直接用。旧条目从未关联的附件，需要原始证据重新关联，不能靠提示词或计数自动修回。
+
+**多模态整理补充（2026-12-02）**：纯图片不能记成 `no-human-turn`；真人计数、价值判定和回合缓存均保留图片证据。每窗最多八张、合计 ≤3MB，超出的后续消息留待下一窗；图片拆窗不能从完整回合缓存读入窗外内容。`consolidation-image-admission` 表示宿主附件准入不可用/拒收/缺图；`consolidation-image-unavailable` 表示当前范围缺少有效收图凭据或原图；`consolidation-image-limit` 表示单条消息或图片字节超过预算。三者均不推进游标，走正常退避重试。主模型与整理模型须支持图片，无独立识图 API。下一条纯文字用户输入也可补投上一条用户消息被预算省略的引用，两条注入路径都遵守相同归属与作用域校验。守卫见 `tests/consolidation-images.test.mjs` 和 `tests/media-injection.test.mjs`。
+
+文本/图片的成功显式读取口径一致，首段、自然搜索、取原图计数，续页、列表、拒绝、缺件/损坏不计。词典 query 只计最终返回项。永久删除不再新增正文撤销副本，最后一处引用删除时立即清图片及元数据；归档和共享原图保留，占用失败留 pending 与警告供后续写入重试。安全备份和旧版副本不追溯清除。
+
+私有/全局图谱统一排除 archived/suppressed/expired/pending_review/superseded 及其边，过滤策略写入拓扑修订使旧缓存失效。孤立节点是合法图，不覆盖“没有边”提示。会话工具收敛为 11 项，后台七工具和显式旧集成保留兼容。
+
+**守卫**：`tests/maintenance-compat.test.mjs`（39 条旧前缀、line 40 混合流、真损坏不改证据）、`tests/media-recall.test.mjs`（授权、整理、无目录遍历取图、计数、缺失/损坏、共享/归档删除）、`tests/usage-counts.test.mjs`、`tests/compact-tools.test.mjs`、`tests/graph-overview.test.mjs`、`tests/client-render.test.mjs`；`scripts/check-memory-repair-browser.mjs` 以真实 RPC / bundle 验证中英文桌面与窄屏。
+
+### 3.56 新会话 / 未选择对话不弹记忆选择窗
+
+**领域选择命中范围**：弹窗与侧边栏的领域行使用非 label 容器，select 有独立可访问名称；收窄控件宽度本身挡不住外层 label 转发空白点击。`scripts/check-scope-diagnostics-browser.mjs` 使用真实浏览器验证空白/提示区域不聚焦、不展开领域控件，并验证词典跨库切换及写入无 403、错误会话凭据仍被服务端拒绝。
+
+先核对客户端的新旧会话闸：首次非空列表里的已有内容会话属于历史基线，绑定缺字段或开关不同都不能让它进入弹窗 RPC；观察到空白或基线后新增的会话才可询问。否则把「没选过域」当成「新会话」，就会升级后重问所有老会话。合格的新会话再看 `getSessionPromptState`：`shouldPrompt:false` 表示文件夹两层关闭；`newSessionPromptDismissed` 只在会话或文件夹已定好范围时静默套默认值，不能覆盖明确开关。`domainSource:'chosen'` 作为已答凭据，不靠字段缺失判断新旧。`tests/new-session-gate.test.mjs` 覆盖已开/已关/无绑定的老会话、首次异步列表、首条消息竞态、插件新增会话及已有选择保留；桌面浏览器脚本同时断言历史会话无 RPC、无弹窗、无绑定变化。

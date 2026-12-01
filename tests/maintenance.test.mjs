@@ -11,6 +11,7 @@ const memory = await import('../lib/memory.js')
 const ledger = await import('../lib/maintenance-ledger.js')
 const runner = await import('../lib/maintenance-runner.js')
 const cycle = await import('../lib/cycle.js')
+const activity = await import('../lib/activity-log.js')
 const NOW = Date.parse('2026-11-29T08:00:00Z')
 const DAY = 86_400_000
 const iso = now => new Date(now).toISOString()
@@ -19,6 +20,7 @@ test.beforeEach(() => {
   homes.push(home)
   process.env.DSH_MEMU_MEMORY_HOME = home
   process.env.DSH_MEMU_HOME = home
+  activity.resetActivityLogCache()
   state.updateSettings({ sleepConsolidation: true, consolidationModelMode: 'inherit' })
 })
 test.after(() => { for (const dir of homes) fs.rmSync(dir, { recursive: true, force: true }) })
@@ -344,6 +346,38 @@ test('runtime restriction blocking persists until its scheduled retry instead of
   assert.equal(rows()[0].state, 'blocked')
   assert.equal(rows()[0].blockedReason, 'read-only-restriction-unproven')
   assert.equal(rows()[0].lastError, 'read-only-restriction-unproven')
+  const events = activity.listEvents({ sessionId: binding.sessionId, kind: 'check' })
+  assert.equal(events.length, 1, 'a scheduled block does not emit another warning each sweep')
+  assert.equal(events[0].ok, false)
+  assert.equal(events[0].level, 'warn')
+  assert.match(events[0].message, /read-only-restriction-unproven/)
+  assert.equal(events[0].detail.reason, 'commitment-overdue', 'candidate reason is distinct from the actual blocker')
+  assert.equal(events[0].detail.blockedReason, rows()[0].blockedReason)
+  assert.equal(events[0].detail.nextReviewAt, rows()[0].nextReviewAt)
+  assert.equal(events[0].detail.retryAt, null)
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+})
+
+test('deferred and failed review activity keeps the real outcome and persisted retry clock without source text', async () => {
+  const binding = library(); put(binding)
+  const source = 'A private source discussed the repair battery task.'
+  await runner.runMaintenancePass(host({ transcript: eventsFor(source), answer: keepOpen }), { now: NOW })
+  await runner.runMaintenancePass(host({ transcript: eventsFor(source), answer: keepOpen }), { now: NOW + DAY + 1 })
+  const deferred = activity.listEvents({ sessionId: binding.sessionId, kind: 'check' })[0]
+  assert.equal(deferred.detail.result, 'deferred')
+  assert.equal(deferred.detail.reviewResult, 'unchanged-evidence')
+  assert.equal(deferred.detail.nextReviewAt, rows()[0].nextReviewAt)
+  assert.equal(deferred.ok, true)
+  const failed = library('retry-detail'); put(failed)
+  await runner.runMaintenancePass(host({ reason: 'failed' }), { now: NOW })
+  const event = activity.listEvents({ sessionId: failed.sessionId, kind: 'check' })[0]
+  const item = rows().find(item => item.libraryId === failed.libraryId)
+  assert.equal(event.detail.reviewResult, 'review-turn-failed')
+  assert.equal(event.detail.state, 'retry')
+  assert.equal(event.detail.retryAt, item.retryAt)
+  assert.ok(Date.parse(event.detail.retryAt) > NOW)
+  assert.equal(event.ok, false)
+  assert.ok(!JSON.stringify(activity.listEvents()).includes(source))
 })
 
 test('malformed and wrong-shaped ledgers are quarantined and never overwritten as an empty queue', async () => {

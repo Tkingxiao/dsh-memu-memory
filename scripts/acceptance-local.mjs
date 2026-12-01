@@ -588,19 +588,17 @@ await auto('E-10', 'the settings pane hears a settings write made in another win
   assert.ok(cases >= 5, 'the settings heartbeat test file only ran ' + cases + ' cases')
   return cases + ' cases: seeded beat, stamp-only write, channel wake, hidden silence, no-channel fallback'
 })
-await auto('E-7', 'reviewed desktop/mobile/theme screenshots exist and the shared UI keeps its layout guards', async () => {
+await auto('E-7', 'desktop/theme evidence exists and the shared UI keeps its layout guards', async () => {
   const { default: sharp } = await import('sharp')
   const folder = path.join(ROOT, 'assets', 'screenshots')
   const desktop = await sharp(path.join(folder, 'webui-memory.jpg')).metadata()
-  const mobile = await sharp(path.join(folder, 'mobile.jpg')).metadata()
   const dark = await sharp(path.join(folder, 'webui-dark.jpg')).stats()
   assert.ok(desktop.width >= 1000)
-  assert.ok(mobile.width <= 480 && mobile.height >= 700)
   assert.ok(dark.channels.some(channel => channel.stdev > 10), 'dark screenshot must not be blank')
   const client = fs.readFileSync(path.join(ROOT, 'lib', 'client.js'), 'utf8')
   assert.match(client, /prefers-reduced-motion/)
   assert.match(client, /dshm-card-actions>div\{flex-wrap:wrap/)
-  return 'visual review recorded 2026-10-28; desktop/mobile/dark evidence checked, not a substitute for future visual review'
+  return 'historical desktop/dark evidence checked; current UI still needs focused desktop browser verification'
 })
 // ------------------------------------------------ statistics
 
@@ -756,16 +754,21 @@ await auto('G-3', 'the README states install, privacy, limits and license', asyn
   return 'README carries install, privacy, limits and license'
 })
 
-await auto('G-4', 'the README includes the reviewed UI screenshots', async () => {
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
-  const chinese = fs.readFileSync(path.join(ROOT, 'README.zh.md'), 'utf8')
-  for (const name of ['webui-memory', 'settings', 'drawer', 'relations', 'stats', 'webui-dark', 'mobile']) {
-    const relative = `assets/screenshots/${name}.jpg`
-    assert.ok(readme.includes(relative), `${relative} is not linked from README.md`)
-    assert.ok(chinese.includes(relative), `${relative} is not linked from README.zh.md`)
-    assert.ok(fs.statSync(path.join(ROOT, relative)).size > 1000, `${relative} is empty`)
+await auto('G-4', 'both READMEs retain desktop screenshots without narrow-screen images', async () => {
+  const screenshots = ['webui-memory', 'drawer', 'relations', 'settings', 'stats', 'webui-dark', 'libraries']
+  for (const name of ['README.md', 'README.zh.md']) {
+    const text = fs.readFileSync(path.join(ROOT, name), 'utf8')
+    const sources = [...text.matchAll(/\bsrc="([^"]+)"/gi)].map(match => match[1])
+    assert.ok(sources.includes('assets/icon-256.png'), `${name} lost the plugin icon`)
+    assert.equal(sources.filter(source => source.startsWith('https://img.shields.io/')).length, 5, `${name} lost its badges`)
+    assert.deepEqual(sources.filter(source => source.startsWith('assets/screenshots/')).sort(),
+      screenshots.map(shot => `assets/screenshots/${shot}.jpg`).sort(), `${name} must retain all seven desktop screenshots only`)
+    for (const source of sources.filter(source => source.startsWith('assets/'))) {
+      assert.ok(fs.existsSync(path.join(ROOT, source)), `${name} has a missing local image: ${source}`)
+    }
+    assert.ok(text.includes('docs/') && text.includes('LICENSE'), `${name} lost its documentation or license link`)
   }
-  return 'the wall, drawer, relations, settings, stats, dark and narrow screenshots are linked in both READMEs'
+  return 'both languages retain the icon, seven desktop screenshots and documentation/license links; no narrow-screen image'
 })
 for (const [id, file, title] of [
   ['J-1', 'tests/audit-safety.test.mjs', 'storage, isolation, review and bounded recall regressions'],

@@ -233,6 +233,60 @@ test('the settings page renders every page instead of a blank panel', async () =
   }
 })
 
+test('engine installation settings live on the engine page with rolling mirrors enabled by default', async () => {
+  const ctx = fakeCtx()
+  globalThis.__dshMemuExports.apply(ctx)
+  const settings = registrations.filter(row => row.slot === 'settings.section').pop()
+  const props = { ctx, t: key => key }
+  const first = await renderPage(settings.component, props, undefined, { remount: true })
+  collectPageHook()
+  for (const effect of first.effects) effect.fn()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await new Promise(resolve => setTimeout(resolve, 0))
+
+  const controls = []
+  walkNodes((await renderPage(settings.component, props, 0)).tree, node => {
+    if (node.props?.['aria-label']) controls.push(node)
+  })
+  for (const label of ['memoryMode', 'autoInstall', 'pipIndexes', 'engineSource', 'engineUvMirror', 'enginePythonMirror', 'engineAllowUnpinned']) {
+    assert.equal(controls.filter(node => node.props['aria-label'] === label).length, 1, label)
+    assert.ok(!treeText((await renderPage(settings.component, props, 2)).tree).includes(label), `${label} must not remain on memory settings`)
+  }
+  const toggle = controls.find(node => node.props['aria-label'] === 'engineAllowUnpinned')
+  assert.equal(toggle.props['aria-checked'], true, 'missing settings use the enabled default')
+  toggle.props.onClick()
+  const updated = []
+  walkNodes((await renderPage(settings.component, props, 0)).tree, node => {
+    if (node.props?.['aria-label'] === 'engineAllowUnpinned') updated.push(node)
+  })
+  assert.equal(updated[0].props['aria-checked'], false, 'the engine-page toggle still supports opting out')
+  updated[0].props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 300))
+})
+
+test('session, integration and policy settings stay in separate sibling sections', async (t) => {
+  const { nodes } = await renderVectorSettings(t, {}, {}, 2)
+  const sections = nodes.filter(node => node.type?.name === 'Section')
+  const groups = [
+    ['settingsGroupSession', ['newSessionPrompt', 'newSessionDefault', 'sidebarSettings']],
+    ['settingsGroupIntegration', ['inboundToolNames']],
+    ['policyReadonly', ['activeMemoryMinScore', 'activeMemoryStarvationMinutes', 'activeMemoryCooldownMinutes',
+      'activeMemoryRecallCooldownMinutes', 'unpinBudgetPerSession', 'unpinCooldownMinutes']],
+  ]
+  for (const [title, labels] of groups) {
+    const matches = sections.filter(node => node.props.title === title)
+    assert.equal(matches.length, 1, title)
+    const grid = matches[0].props.children
+    assert.equal(grid.props.className, 'dshm-settings-grid')
+    assert.deepEqual(grid.props.children.map(row => row.props.label), labels, `${title} contains only its own fields`)
+  }
+  for (const section of sections) {
+    const grid = section.props.children
+    if (grid?.props?.className !== 'dshm-settings-grid') continue
+    assert.ok(!grid.props.children.some(row => row?.type?.name === 'Section'), `${section.props.title} nests another settings section`)
+  }
+})
+
 test('entity reviews live on MemU memories, not diagnostics, and graph entry stays available', () => {
   const src = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   const memories = src.slice(src.indexOf('const memoriesBlock ='), src.indexOf('const graphBlock ='))
@@ -288,6 +342,17 @@ async function graphStudioHarness(call, libraries) {
   }
   return { render, pick, close: () => { for (const value of previous.values()) value.cleanup?.() } }
 }
+
+test('graph studio renders an isolated memory without an empty-edge overlay', async () => {
+  const model = buildGraphOverview({ nodes: [{ id: 'mem-only', title: 'Isolated memory', kind: 'memory' }], edges: [] })
+  const view = await graphStudioHarness(async (endpoint, payload) => endpoint === 'getGraph' ? selectGraphOverview(model, payload) : {}, [{ id: 'lib-isolated', name: 'Isolated' }])
+  try {
+    const tree = await view.render(true)
+    const canvas = view.pick(tree, node => node.type?.name === 'GraphCanvas')[0]
+    assert.deepEqual(canvas.props.graph.nodes.map(node => node.id), ['mem-only'])
+    assert.equal(view.pick(tree, node => String(node.props?.className || '').split(' ').includes('dshm-gs-empty')).length, 0)
+  } finally { view.close() }
+})
 
 test('graph studio pages all libraries and filters custom domains without merging identities', async () => {
   const libraries = [{ id: 'lib-a', name: 'A' }, { id: 'lib-b', name: 'B' }], calls = []
@@ -518,6 +583,47 @@ test('the sidebar tab renders with the two-layer header', async () => {
   assert.ok(!text.includes('[object Object]'), 'sidebar rendered an object as text')
   // The domain picker lists ids, translated through the label map.
   assert.match(text, /dmCoding/, 'domain picker did not render its options')
+  const rows = []
+  walkNodes(tree, node => { if (node.props?.className === 'dshm-session-switch') rows.push(node) })
+  assert.equal(rows.length, 2)
+  for (const row of rows) {
+    assert.equal(row.type, 'div', 'the row must not be a native label that activates its switch')
+    assert.equal(row.props.onClick, undefined)
+    assert.equal(row.props.children[0].type, 'span')
+    const toggle = row.props.children[1]
+    const button = toggle.type(toggle.props)
+    assert.equal(button.type, 'button')
+    assert.equal(button.props.role, 'switch')
+    assert.ok(button.props['aria-label'])
+  }
+})
+
+test('diagnostic observations show their full metadata without empty context or failure retry advice', () => {
+  const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const technical = source.slice(source.indexOf('      const diagTechnical ='), source.indexOf('      const fetchDiagnosticReport ='))
+  const row = source.slice(source.indexOf('      const diagEventRow ='), source.indexOf('      const diagFilters ='))
+  const render = new Function('h', 'Button', 'Tag', 'S', 'diagTone', 'diagLevelLabel', 't', 'diagLayerNames', 'diagMuted', 'diagBusy',
+    technical + row + '\nreturn diagEventRow')(
+    makeElement, 'button', 'span', { item: {}, muted: {}, ghost: {} }, () => undefined, level => level, key => key, { plugin: 'plugin' }, {}, false,
+  )
+  const entry = { id: 'event-1', level: 'info', scope: 'token-budget', code: 'MEMU_TOKEN_BUDGET', message: 'Memory token budget observation',
+    layer: 'plugin', context: {}, source: 'injection-turn', operation: 'accounting', at: '2026-12-01T08:00:00Z',
+    retry: { retryable: false, afterMs: null }, versions: { plugin: '1.4.6' }, detail: { estimated: 925 }, lastAtMs: 10 }
+  const tree = render(entry)
+  const text = treeText(tree)
+  assert.ok(text.includes('diagReportComponent'))
+  assert.ok(!text.includes('diagReportLayer'))
+  assert.ok(!text.includes('diagReportRetryManual'))
+  const details = []
+  walkNodes(tree, node => { if (node.type === 'details') details.push(node) })
+  assert.equal(details.length, 1, 'empty context does not render a meaningless {} section')
+  const complete = details[0].props.children[1].props.children
+  for (const value of ['injection-turn', 'accounting', '1.4.6', 'estimated', '925', 'event-1']) assert.ok(complete.includes(value), value)
+  assert.ok(!complete.includes('lastAtMs'))
+  const failure = treeText(render({ ...entry, level: 'error', error: { code: 'ENOENT', stack: 'at index.js:1:2' }, context: { turn: 3 } }))
+  assert.ok(failure.includes('diagReportLayer'))
+  assert.ok(failure.includes('diagReportRetryManual'))
+  assert.ok(failure.includes('ENOENT') && failure.includes('index.js:1:2'))
 })
 
 test('sidebar folder labels and tooltips omit full paths on either platform', async () => {
@@ -1281,6 +1387,33 @@ test('the sidebar and the settings page hand out the same WebUI button', async (
   assert.ok(!text.includes('openSettingsShort'), 'the second WebUI label came back')
 })
 
+test('sidebar distinguishes folder ceilings from a conversation opt-out', async () => {
+  const original = RPC_ANSWERS.getSidebarState
+  try {
+    for (const blocked of [false, true]) {
+      const folder = { scopeKey: '/proj/demo', useLibrary: !blocked, useGlobal: !blocked }
+      RPC_ANSWERS.getSidebarState = { ...original,
+        binding: { ...original.binding, useLibrary: false, useGlobal: false },
+        folder, effective: { folder, useLibrary: false, useGlobal: false, enabled: false },
+      }
+      const ctx = fakeCtx()
+      globalThis.__dshMemuExports.apply(ctx)
+      const tab = registrations.filter(r => r.slot === 'sidebar.right.pane.tab').pop()
+      const props = { ctx, t: key => key, sessionId: 'probe-session' }
+      const wrapper = tab.component(props)
+      const component = typeof wrapper.type === 'function' ? wrapper.type : tab.component
+      const innerProps = typeof wrapper.type === 'function' ? wrapper.props : props
+      const first = await renderPage(component, innerProps, undefined, { remount: true })
+      for (const effect of first.effects) effect.fn()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      const text = treeText((await renderPage(component, innerProps)).tree)
+      assert.ok(text.includes(blocked ? 'folderNoMemory' : 'conversationNoMemory'))
+      assert.ok(!text.includes(blocked ? 'conversationNoMemory' : 'folderNoMemory'))
+    }
+  } finally { RPC_ANSWERS.getSidebarState = original }
+})
+
 test('every pick-one-of-these control uses the same tab strip', async () => {
   // The settings rail, the prompt scope, the browser's active/archived split and
   // the memory backend are one widget (dshm-nav-item). They used to be three
@@ -1968,6 +2101,7 @@ test('the memory wall filters by domain and names every card domain', async () =
     for (const effect of effects) effect.fn()
     await settle()
     const asked = rpcCalls.filter((call) => call.endpoint === 'browseWall')
+    assert.ok(asked.every(call => call.payload.limit === 100), 'wall first pages and filter resets request 100 rows')
     assert.equal(asked[asked.length - 1].payload.domain, 'rp', 'picking a domain asks the server instead of trimming the page in the browser')
     view = collect((await renderPage(settings.component, props, 9)).tree)
     assert.deepEqual(view.domainTags, [], 'once filtered, cards stop repeating the same domain')
@@ -2053,9 +2187,11 @@ test('the better-sidebar memory tab writes to the conversation its tab belongs t
   await new Promise((resolve) => setTimeout(resolve, 0))
   await new Promise((resolve) => setTimeout(resolve, 0))
 
-  const asked = rpcCalls.filter((call) => call.endpoint === 'getSidebarState').map((call) => call.payload?.sessionId)
+  const sidebarCalls = rpcCalls.filter((call) => call.endpoint === 'getSidebarState')
+  const asked = sidebarCalls.map((call) => call.payload?.sessionId)
   assert.ok(asked.includes('session-of-this-tab'), 'the panel must read the conversation its tab belongs to')
   assert.ok(!asked.includes('session-on-screen'), 'the on-screen conversation must not override the tab scope')
+  assert.ok(sidebarCalls.every((call) => call.payload?.limit === 60), 'the sidebar explicitly requests at most 60 preview rows')
 })
 
 // 首帧不许断言：数据还没回来时，`binding` 为 null 既可能是「真的没绑定」也可能是

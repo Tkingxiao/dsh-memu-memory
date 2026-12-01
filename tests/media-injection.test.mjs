@@ -123,6 +123,30 @@ test('whole-line budget returns only represented IDs, retains omissions and late
   assert.equal(queue(f).length, 0)
 })
 
+for (const route of ['native', 'inbound']) test(`${route}: a text-only next human turn can admit the previously omitted image reference`, async () => {
+  const f = fixture('next-human-' + route)
+  const human = user('first-' + route, ['A', 'B'], 'Please retain both screenshots and their complete error messages. '.repeat(10))
+  await capture(f, human)
+  const prior = state.getSettings().injectionTotalTokens
+  state.updateSettings({ injectionTotalTokens: 160 })
+  try {
+    const first = await propose(f, [human])
+    assert.ok(pluginOf(first))
+    await admit(f, pluginOf(first))
+    await admit(f, human)
+    assert.equal(queue(f).length, 1)
+    const omitted = queue(f)[0].sha256
+    const nextHuman = user('second-' + route, [], 'Keep the other screenshot too.')
+    if (route === 'inbound') inbound.ingestInboundBatch({ sessionId: f.id, session: f.session, ctx,
+      batch: batch('second-batch-' + route, [nextHuman]) })
+    const second = await propose(f, route === 'native' ? [nextHuman] : [], route === 'native' ? 1 : 2, 2)
+    assert.ok(pluginOf(second), textOf(second))
+    assert.ok(textOf(second).includes(omitted))
+    await admit(f, pluginOf(second))
+    assert.equal(queue(f).length, 0)
+  } finally { state.updateSettings({ injectionTotalTokens: prior }) }
+})
+
 test('cancelled and unadmitted closed-turn proposals retain all occurrences for retry', async () => {
   const f = fixture('cancel'), human = user('cancel-user', ['A'])
   await capture(f, human)

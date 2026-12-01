@@ -5,6 +5,7 @@ logs/
 *.log
 *.tgz
 coverage/
+.tmp/
 .tmp-*
 .DS_Store
 %SystemDrive%/

@@ -168,12 +168,23 @@ test('token diagnostic schema keeps fixed attribution and readable counters acro
     assert.ok(!JSON.stringify(value).includes('original-'))
   }
   assertMetrics(entry.detail)
+  assert.equal(entry.operation, 'accounting')
+  assert.equal(entry.context.turn, 1)
+  assert.equal(entry.context.limit, 2000)
+  assert.equal(entry.context.sessionRef, context.diagnosticRef('original-session-id'))
+  assert.match(entry.action, /No repair or retry is required/)
+  assert.doesNotMatch(entry.action, /plugin failure/)
   assertMetrics(environment.collectDiagnosticReport().diagnostics.items[0].detail)
   const script = `const e = await import(${JSON.stringify(pathToFileURL(path.resolve('lib/environment-check.js')).href)}); console.log(e.collectDiagnosticReport().text)`
   const output = execFileSync(process.execPath, ['--import', './tests/loader-register.mjs', '--input-type=module', '-e', script], {
     env: { ...process.env, DSH_MEMU_HOME: home, DSH_MEMU_MEMORY_HOME: home }, encoding: 'utf8', maxBuffer: 1024 * 1024,
   })
-  assertMetrics(JSON.parse(output).diagnostics.items[0].detail)
+  const restarted = JSON.parse(output).diagnostics.items[0]
+  assertMetrics(restarted.detail)
+  assert.equal(restarted.context.turn, 1)
+  assert.equal(restarted.context.estimated, entry.detail.estimated)
+  assert.equal(restarted.operation, 'accounting')
+  assert.match(restarted.action, /No repair or retry is required/)
   const injected = context.diagnosticDetail('MEMU_TOKEN_BUDGET', { ...metrics, estimator: 'budget.estTokens original-dialogue-value', calibration: 'unverified original-dialogue-value',
     reason: metrics.reason + ' original-dialogue-value', estimated: 'worker: original-dialogue-value',
     ratioBuckets: { latin: { messages: 'original-dialogue-value', status: 'unverified original-dialogue-value' } },
@@ -215,6 +226,8 @@ test('known failure layers, correlation and dedupe retain the latest context', (
   assert.equal(second.context.sessionId, context.diagnosticRef('second-session'))
   assert.equal(second.error.code, error.code)
   assert.ok(second.versions.plugin)
+  assert.equal(diagnostics.listDiagnostics({ q: second.correlationId }).total, 1)
+  assert.equal(diagnostics.listDiagnostics({ q: 'embed' }).total, 1)
 })
 
 test('normal no-database downgrade is informational and does not raise alerts', () => {

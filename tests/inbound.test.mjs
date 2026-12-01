@@ -16,6 +16,7 @@ const inject = await import('../lib/inject.js')
 const memory = await import('../lib/memory.js')
 const cycle = await import('../lib/cycle.js')
 const budget = await import('../lib/budget.js')
+const activity = await import('../lib/activity-log.js')
 test.after(() => { state.flushState(); fs.rmSync(home, { recursive: true, force: true }) })
 
 function fixture(name) {
@@ -202,6 +203,26 @@ test('native admission compares canonical attachment fields while rejecting a ch
   inbound.noteNativeUserMessages(f.id, [human], { admitted: true })
   assert.equal(state.getSessionBinding(f.id).inbound.pending[0].nativeAdmitted, true)
   assert.equal(inbound.selectRecallableInbound(state.getSessionBinding(f.id)).length, 1)
+})
+
+test('unadmitted native backlog logs an admission wait without reporting a recall failure or consuming input', async () => {
+  const f = fixture('unadmitted-backlog-detail')
+  const input = batch('old-native', 'private human input must not appear in diagnostics')
+  input.producer = 'host.user'
+  inbound.ingestInboundBatch({ sessionId: f.id, batch: input })
+  const before = structuredClone(state.getSessionBinding(f.id).inbound.pending)
+  assert.deepEqual((await continueStep(f)).messages, [])
+  const events = activity.listEvents({ sessionId: f.id, kind: 'system' }).filter(event => event.message.includes('inbound 无批次'))
+  assert.equal(events.length, 1)
+  assert.equal(events[0].ok, true)
+  assert.equal(events[0].level, 'info')
+  assert.equal(events[0].detail.reason, 'awaiting-human-admission')
+  assert.equal(events[0].detail.awaitingNativeAdmission, 1)
+  assert.equal(events[0].detail.recallable, 0)
+  assert.equal(events[0].detail.memoryAdmitted, 0)
+  assert.ok(!JSON.stringify(events).includes(input.messages[0].content[0].text))
+  assert.deepEqual(state.getSessionBinding(f.id).inbound.pending, before)
+  assert.equal(state.getSessionBinding(f.id).lastRecallError, undefined)
 })
 
 test('continuation image references are saved and disclosed before the next model step without fabricating a user event', async () => {

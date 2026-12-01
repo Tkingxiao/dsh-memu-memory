@@ -546,7 +546,7 @@ async function parent() {
     const safeState = { version: 1, settings: { memoryBackend: 'api', vectorSource: 'local', memoryMode: 'local', autoInstallEngine: false,
       sleepConsolidation: false, autoCurateEveryHours: 0, autoRepairEntityFragments: false, salientWake: 'off', retentionDryRun: true,
       crossLibraryRecall: false, relevanceThreshold: 0, randomCueChance: 0, habitsInjection: false, consolidationTurnLog: 'off',
-      visionCaptionEnabled: false, autoLinkMode: 'off' }, libraries: {}, sessions: {}, workspacePolicies: {}, cycle: { entityRepairVersion: 1 } }
+      autoLinkMode: 'off' }, libraries: {}, sessions: {}, workspacePolicies: {}, cycle: { entityRepairVersion: 1 } }
     const databases = { global: { ...active.databases.global }, libraries: {} }, config = {
       hostAnchor: path.join(installation, 'node_modules/@deepseek-ai/dsh/package.json'), fingerprint: profile.fingerprint,
       catalogId: profile.catalogId, dimension: profile.dimension, fixtures: [], databases: { global: active.databases.global.path } }

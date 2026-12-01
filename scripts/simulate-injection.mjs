@@ -216,20 +216,29 @@ let titleCardBodyLineMax = 0
 let sendFailures = 0
 let midTurnInjections = 0
 const turnBudgets = []
+let recallProbeId = null
+let recallProbeDelivered = false
 
 let history = []
 for (let turn = 1; turn <= parsed.turns; turn += 1) {
+  // A new, unrelated fact cannot already be consumed by the first-turn anchor.
+  if (turn === 4) recallProbeId = seed({ title: '北塔观测站信号校准', content: '北塔观测站信号校准需要把天线偏置调整为三度。' })
   const known = new Set(history)
   history = [...history, {
     id: `u-${turn}`,
     role: 'user',
     source: { kind: 'user' },
-    content: [{ type: 'text', text: PROMPTS[(turn - 1) % PROMPTS.length] }],
+    content: [{ type: 'text', text: turn === 4 ? '北塔观测站信号校准时天线偏置要怎么调？' : PROMPTS[(turn - 1) % PROMPTS.length] }],
   }]
   const out = await preStep({ agent, turn, step: 1, signal: { aborted: false } }, async () => ({ kind: 'enter', messages: history }))
   let messages = Array.isArray(out?.messages) ? out.messages : history
   let turnHadInjection = messages.length > history.length
   for (const message of messages.filter((item) => !known.has(item))) {
+    if (recallProbeId && message.source?.kind === 'plugin:dsh-memu-memory') {
+      for (const block of textOf(message).matchAll(/<memory-context\b[^>]*>([\s\S]*?)<\/memory-context>/g)) {
+        if (block[1].includes(`[${recallProbeId}]`)) recallProbeDelivered = true
+      }
+    }
     const analysis = mock.analyzeMessage({ role: 'user', content: textOf(message) })
     for (const key of mock.MARKER_KEYS) {
       const count = Number(analysis.markers?.[key] || 0)
@@ -320,6 +329,8 @@ const summary = {
   roundsWithBlock,
   titleCardBodyLineMax,
   uniqueInjectedIds: uniqueInjected,
+  recallProbe: { id: recallProbeId, delivered: recallProbeDelivered,
+    admitted: Boolean(recallProbeId && finalBinding?.acceptedMemoryMessages?.some(record => record.admittedAt && record.refs?.some(ref => ref.id === recallProbeId))) },
   sendFailures,
   toolSteps: parsed.toolSteps,
   midTurnInjections,

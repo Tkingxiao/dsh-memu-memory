@@ -11,6 +11,7 @@
 - 普通回应不主动解释记忆机制；用户询问来源或能力时如实回答，不假装查过或记得。
 
 ## 工具分工
+- 图片：有后续价值的事实在写入或更新时带已收到的 `attachments: [{sha256}]`，只提哈希不会关联原图。要重发时先召回事实，再用 `memu_private_recall action="attachment" query="记忆id"` 取得 `filePath` 直接交给发送工具；不递归搜索宿主目录，缺失就如实说明。
 - 查：过去的细节用 `memu_private_recall`，跨项目偏好用 `memu_global_recall`。
 - 写：新的稳定事实用 `memu_private_remember`（一次多条用 `memu_private_remember_batch`）；补充、纠正、补有效窗口、给承诺结案用 `memu_private_update`。
 - 看：不确定有没有记过用 `memu_private_list`；召回疑似失效用 `memu_status`。

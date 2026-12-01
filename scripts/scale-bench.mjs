@@ -74,6 +74,9 @@ if (args.includes('--cold')) {
     const { recallCache } = await import('../lib/recall-cache.js')
     state.updateSettings({ memoryBackend: 'agent', autoLinkMode: 'off' })
     const lib = state.createLibrary({ name: `scale-${count}`, cwd: path.join(home, 'workspace') })
+    const sessionId = `scale-session-${count}`
+    state.ensureSession(sessionId, { cwd: path.join(home, 'workspace'), libraryId: lib.id })
+    state.setSessionBinding(sessionId, { domainOverride: 'general' })
     const random = randomSource(seed)
     const syllables = [...'今天我们一起回到海边看星星讨论工作学习计划朋友旅行音乐家庭生活记忆城市春天花园雨水故事约定生日咖啡程序测试']
     const domains = ['general', 'work', 'study', 'life', 'rp', 'coding']
@@ -116,6 +119,12 @@ if (args.includes('--cold')) {
       blobs[sha] = { sha256: sha, ext: 'png', mime: 'image/png', missing: true, bytes: 0 }
     }
     paths.writeJson(path.join(paths.indexDir(), `${lib.id}.media.json`), { version: 1, blobs, totals: { count: 1, bytes: png.length } })
+    // Optional opaque image payloads exercise backup I/O, without decoding images.
+    const attachmentMiB = Number(arg('--attachment-mib', '0'))
+    for (let i = 0; i < attachmentMiB; i++) {
+      const bytes = Buffer.alloc(1024 * 1024, i % 256)
+      fs.writeFileSync(path.join(media, digest(bytes) + '.png'), bytes)
+    }
     let rtBuild = { skipped: 'off-or-not-requested' }
     if (args.includes('--build-rt') && rtMode !== 'off') {
       const start = performance.now()
@@ -133,6 +142,10 @@ if (args.includes('--cold')) {
       await memory.privateRecall({ libraryId: lib.id, query: `海边计划 ${i < 0 ? count : i}`, topK: 8 })
     })
     metrics.privateList = await timed('privateList', () => memory.privateList({ libraryId: lib.id, preferIndex: true, limit: 40 }))
+    metrics.sidebar = await timed('sidebar', async () => {
+      const view = await dispatch({}, 'getSidebarState', { sessionId })
+      if (!view.private?.items?.length || view.private.items.length > 60) throw new Error('sidebar probe did not return a bounded populated page')
+    })
     metrics.browseWall = await timed('browseWall', () => dispatch({}, 'browseWall', { libraryId: lib.id, limit: 40, offset: 0 }))
     metrics.getGraph = await timed('getGraph', () => graph.getGraph({ libraryId: lib.id, limit: 200, depth: 1, offset: 0 }))
     metrics.getGraphOverview = typeof graph.getGraphOverview === 'function'
@@ -143,7 +156,17 @@ if (args.includes('--cold')) {
       const result = await memory.privateRemember({ libraryId: lib.id, title: nonce.slice(0, 24), content: nonce + digest(nonce), domain: 'general', confidence: 0.8 })
       if (!result?.id || result.deduped) throw new Error('remember probe did not insert a real new memory')
     }, samples, false)
-    process.stdout.write(JSON.stringify({ count, rtMode, rtBuild, rtService: rtService.rtServiceDiagnostics(), fixture: { seed, epoch, cjkRatio: [0.6, 0.95], length: [40, 600], domains: 6, visibilityBands: ['secret', 'shared', 'shared+character'], attachmentRatio: 0.1, missingAttachmentRatio: 0.3, entities: Math.floor(count * 0.3), edges: count + Math.floor(count * 0.2), lexiconTerms: 5000 }, metrics, rssBytes: process.memoryUsage().rss, peakRssBytes: process.resourceUsage().maxRSS * 1024, cache: { recall: recallCache.stats(), index: state.indexCacheStats?.(), lexical: memory.lexicalCacheStats?.() } }))
+    metrics.archive = await timed('archive', async i => {
+      const target = id((i + 1) * 29 + 1)
+      await dispatch({}, 'archiveMemory', { libraryId: lib.id, id: target })
+      if (state.readPrivateIndex(lib.id).entries[target]?.status !== 'archived') throw new Error('archive did not persist')
+    }, samples, false)
+    metrics.delete = await timed('delete', async i => {
+      const target = id(i * 29)
+      const result = await dispatch({}, 'deleteMemory', { libraryId: lib.id, id: target, confirmed: true })
+      if (!result.safety || state.readPrivateIndex(lib.id).entries[target]) throw new Error('delete did not persist with a fresh backup')
+    }, samples, false)
+    process.stdout.write(JSON.stringify({ count, rtMode, rtBuild, rtService: rtService.rtServiceDiagnostics(), fixture: { seed, epoch, cjkRatio: [0.6, 0.95], length: [40, 600], domains: 6, visibilityBands: ['secret', 'shared', 'shared+character'], attachmentRatio: 0.1, missingAttachmentRatio: 0.3, attachmentMiB, entities: Math.floor(count * 0.3), edges: count + Math.floor(count * 0.2), lexiconTerms: 5000 }, metrics, rssBytes: process.memoryUsage().rss, peakRssBytes: process.resourceUsage().maxRSS * 1024, cache: { recall: recallCache.stats(), index: state.indexCacheStats?.(), lexical: memory.lexicalCacheStats?.() } }))
   } finally {
     await rtService?.closeRtIndexService()
     // This exact path is created by this process; no caller-supplied home is removed.
@@ -151,10 +174,13 @@ if (args.includes('--cold')) {
   }
 } else {
   if (!Number.isInteger(samples) || samples < 3 || !Number.isSafeInteger(seed)) throw new Error('--samples must be >=3; --seed must be an integer')
-  const allowed = new Set(['all', 'coldLoad', 'hotRead', 'hotMutableLoad', 'lexicalRecall', 'privateList', 'browseWall', 'getGraph', 'getGraphOverview', 'remember'])
+  const allowed = new Set(['all', 'coldLoad', 'hotRead', 'hotMutableLoad', 'lexicalRecall', 'privateList', 'sidebar', 'browseWall', 'getGraph', 'getGraphOverview', 'remember', 'archive', 'delete'])
   if (operations.some(name => !allowed.has(name))) throw new Error('invalid --operations')
   const sizes = String(arg('--sizes', '1000,5000,20000,100000')).split(',').map(Number)
   if (sizes.some(n => !Number.isSafeInteger(n) || n < 10 || n > 1_000_000)) throw new Error('invalid --sizes')
+  const attachmentMiB = Number(arg('--attachment-mib', '0'))
+  if (!Number.isSafeInteger(attachmentMiB) || attachmentMiB < 0 || attachmentMiB > 256) throw new Error('invalid --attachment-mib')
+  if ((selected('archive') || selected('delete')) && sizes.some(n => n <= samples * 29 + 1)) throw new Error('archive/delete require sizes > samples * 29 + 1')
   const label = arg('--label', 'scale')
   const output = path.resolve(root, arg('--out', `logs/scale-bench-${label}-${new Date().toISOString().replace(/[:.]/g, '-')}`))
   const provenanceFiles = ['package.json', 'scripts/scale-bench.mjs', ...fs.readdirSync(path.join(root, 'lib'), { recursive: true })
@@ -167,7 +193,7 @@ if (args.includes('--cold')) {
   const result = { label, startedAt: new Date().toISOString(), node: process.version, platform: process.platform, seed, samples, operations, sourceFingerprint: fingerprint(), sourceFiles: provenanceFiles, indexCow: process.env.DSH_MEMU_INDEX_COW ?? 'default', gold: false, notes: ['Synthetic performance only; not retrieval-quality validation.', 'Cold timers include first index read/parse/normalization, exclude module startup; separate process per sample.', 'firstCallMs is the pre-sample call with source already loaded; it is not a cold-process first screen.', 'Recall clears result cache per sample; corpus cache is warm after warmup.', 'remember includes real dedupe, full JSON persistence, sidecars and activity; it is not constant-time.', 'Host imports use repository loader stubs; storage, memory functions and RPC handlers are real.'], results: [] }
   for (const count of sizes) {
     console.error(`scale-bench ${label}: ${count} entries`)
-    result.results.push(child(['--worker', '--count', String(count), '--samples', String(samples), '--seed', String(seed), '--operations', operations.join(','), '--rt-mode', rtMode, ...(args.includes('--build-rt') ? ['--build-rt'] : [])]))
+    result.results.push(child(['--worker', '--count', String(count), '--samples', String(samples), '--seed', String(seed), '--operations', operations.join(','), '--rt-mode', rtMode, '--attachment-mib', String(attachmentMiB), ...(args.includes('--build-rt') ? ['--build-rt'] : [])]))
     result.sourceFingerprintAfter = fingerprint()
     result.sourceStable = result.sourceFingerprintAfter === result.sourceFingerprint
     fs.mkdirSync(path.dirname(output), { recursive: true })

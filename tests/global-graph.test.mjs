@@ -42,7 +42,7 @@ function seed() {
 test('global graph exposes global entries and their links without private entities', () => {
   seed()
   const graph = getGlobalGraph({ limit: 200 })
-  assert.deepEqual(graph.nodes.map((node) => node.id).sort(), ['g1', 'g2', 'g4', 'g5'])
+  assert.deepEqual(graph.nodes.map((node) => node.id).sort(), ['g1', 'g2', 'g4'])
   assert.ok(!graph.nodes.some((node) => node.id === 'g3'), 'suppressed entries are hidden')
   assert.equal(graph.scope, 'global')
   for (const node of graph.nodes) {
@@ -51,7 +51,7 @@ test('global graph exposes global entries and their links without private entiti
   }
   assert.deepEqual(
     graph.edges.map((edge) => [edge.from, edge.to, edge.kind]).sort(),
-    [['g1', 'g2', 'related'], ['g4', 'g5', 'refines']],
+    [['g1', 'g2', 'related']],
   )
   assert.equal(graph.nodes.find((node) => node.id === 'g1').degree, 1)
 })

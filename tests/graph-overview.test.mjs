@@ -21,6 +21,33 @@ function fixture(count, connected = true) {
     edges: connected ? Array.from({ length: count - 1 }, (_, i) => ({ from: `n-${String(i).padStart(6, '0')}`, to: `n-${String(i + 1).padStart(6, '0')}`, kind: 'relation' })) : [], domains: ['rp'] }
 }
 
+test('private and global graph reads exclude archived endpoints in detail, classic, viewport and cached overviews', () => {
+  const binding = state.ensureSession('graph-archive-filter', { cwd: path.join(home, 'archive-filter') })
+  const active = { title: 'still active', status: 'active', domain: 'general', visibility: 'shared',
+    links: [{ to: 'mem-retired', kind: 'relation', id: 'active-retired' }] }
+  const retired = { title: 'must disappear', status: 'active', domain: 'general', visibility: 'shared', links: [] }
+  state.savePrivateIndex(binding.libraryId, { entries: { 'mem-active': active, 'mem-retired': retired } })
+  state.saveGlobalIndex({ entries: { 'mem-active': { ...active, links: [{ ...active.links[0], kind: 'related' }] }, 'mem-retired': retired } })
+  const readers = [args => getGraph({ libraryId: binding.libraryId, ...args }),
+    args => getGraphOverview({ libraryId: binding.libraryId, layout: 'classic', ...args }),
+    args => getGraphOverview({ libraryId: binding.libraryId, bbox: getGraphOverview({ libraryId: binding.libraryId }).bbox, zoom: 1, ...args }), getGlobalGraph,
+    args => getGlobalGraphOverview({ layout: 'classic', ...args }),
+    args => getGlobalGraphOverview({ bbox: getGlobalGraphOverview().bbox, zoom: 1, ...args })]
+  for (const read of readers) assert.ok(read({}).nodes.some(node => node.id === 'mem-retired'))
+  state.updatePrivateIndex(binding.libraryId, index => { index.entries['mem-retired'].status = 'archived' })
+  state.updateGlobalIndex(index => { index.entries['mem-retired'].status = 'archived' })
+  for (const read of readers) {
+    const result = read({})
+    assert.deepEqual(result.nodes.map(node => node.id), ['mem-active'])
+    assert.deepEqual(result.edges, [])
+    assert.equal(read({ focusId: 'mem-active' }).nodes.some(node => node.id === 'mem-retired'), false)
+  }
+  assert.throws(() => getGraph({ libraryId: binding.libraryId, focusId: 'mem-retired' }), /unknown|inaccessible/)
+  assert.throws(() => getGraphOverview({ libraryId: binding.libraryId, focusId: 'mem-retired' }), /unknown|inaccessible/)
+  assert.throws(() => getGlobalGraph({ focusId: 'mem-retired' }), /unknown|inaccessible/)
+  assert.throws(() => getGlobalGraphOverview({ focusId: 'mem-retired' }), /unknown|inaccessible/)
+})
+
 test('components, cluster IDs, geometry and edge ordering are independent of input order', () => {
   const data = fixture(2200), original = structuredClone(data)
   const a = buildGraphOverview(data, { revision: 'r1' })
@@ -556,7 +583,7 @@ test('session permission filtering precedes clustering, domains, counts and edge
   assert.throws(() => getGraphOverview({ libraryId: otherLibrary, exec }), /not bound/)
 })
 
-test('memory lifecycle status survives overview projection for management feedback', () => {
+test('overview preserves active lifecycle status and excludes archived management rows', () => {
   const binding = state.ensureSession('p4-status-session', { cwd: path.join(home, 'status-private'), agentPreset: 'rp' })
   const libraryId = binding.libraryId
   state.savePrivateIndex(libraryId, { entries: {
@@ -566,7 +593,7 @@ test('memory lifecycle status survives overview projection for management feedba
   const metadata = getGraphOverview({ libraryId })
   const management = getGraphOverview({ libraryId, bbox: metadata.bbox, zoom: 1, limit: 3000 })
   assert.equal(management.nodes.find(node => node.id === 'active').status, 'active')
-  assert.equal(management.nodes.find(node => node.id === 'archived').status, 'archived')
+  assert.equal(management.nodes.some(node => node.id === 'archived'), false)
 })
 
 test('global overview hides existing suppressed targets and preserves deleted placeholders', async () => {

@@ -33,7 +33,7 @@ test('scale bench isolates caller home and reports excluded or missing operation
     assert.equal(row.count, 10)
     assert.equal(row.metrics.hotRead.samples, 3)
     assert.ok(row.metrics.hotRead.p95Ms >= row.metrics.hotRead.p50Ms)
-    for (const name of ['coldLoad', 'hotMutableLoad', 'lexicalRecall', 'privateList', 'browseWall', 'getGraph', 'remember']) {
+    for (const name of ['coldLoad', 'hotMutableLoad', 'lexicalRecall', 'privateList', 'sidebar', 'browseWall', 'getGraph', 'remember', 'archive', 'delete']) {
       assert.equal(row.metrics[name].unavailable, true)
       assert.match(row.metrics[name].reason, /not measured/)
     }
@@ -43,6 +43,21 @@ test('scale bench isolates caller home and reports excluded or missing operation
     assert.match(fs.readFileSync(output + '.md', 'utf8'), /not measured/)
     assert.deepEqual(fs.readdirSync(callerHome), ['sentinel.txt'])
     assert.equal(fs.readFileSync(path.join(callerHome, 'sentinel.txt'), 'utf8'), 'untouched')
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('lifecycle scale probes include real RPC persistence and pre-delete backups in a disposable home', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-lifecycle-scale-'))
+  try {
+    const output = path.join(root, 'result')
+    const run = spawnSync(process.execPath, [script, '--sizes', '100', '--samples', '3', '--operations', 'sidebar,archive,delete', '--attachment-mib', '1', '--out', output], {
+      encoding: 'utf8', timeout: 60000,
+    })
+    assert.equal(run.status, 0, run.stderr)
+    const report = JSON.parse(fs.readFileSync(output + '.json', 'utf8'))
+    for (const operation of ['sidebar', 'archive', 'delete']) assert.equal(report.results[0].metrics[operation].samples, 3)
+    assert.equal(report.results[0].fixture.attachmentMiB, 1)
+    assert.equal(report.sourceStable, true)
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 

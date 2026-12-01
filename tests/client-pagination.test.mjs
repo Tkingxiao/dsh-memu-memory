@@ -209,17 +209,18 @@ test('entity merge and exclusion require matching second clicks and send the rev
 })
 
 test('wall and library fetch one first page and only continue at a real bottom intersection', async () => {
-  for (const [method, rowsKey, nextLimit] of [['browseWall', 'items', 300], ['browseLibrary', 'files', 120]]) {
+  for (const [method, rowsKey, firstLimit, nextLimit] of [['browseWall', 'items', 100, 300], ['browseLibrary', 'files', 60, 120]]) {
     const ui = client(), calls = []
-    const pager = ui.render(ui.useMemoryPages, { method, rowsKey, nextLimit, payload: { libraryId: 'lib-a' },
+    const pager = ui.render(ui.useMemoryPages, { method, rowsKey, firstLimit, nextLimit, payload: { libraryId: 'lib-a' },
       call: async (_method, args) => { calls.push(args); return { [rowsKey]: rows(args.offset, Math.min(args.limit, 500 - args.offset)), total: 500, snapshotRevision: 'r1' } } })
     let value = await pager.flush()
     assert.equal(calls.length, 1, method + ' must not drain the library in the background')
-    assert.equal(value.data[rowsKey].length, 60)
+    assert.equal(calls[0].limit, firstLimit)
+    assert.equal(value.data[rowsKey].length, firstLimit)
     const first = value.data[rowsKey][0]
-    const more = ui.render(ui.MemoryPageMore, { pager: value, loaded: 60, t: key => key })
+    const more = ui.render(ui.MemoryPageMore, { pager: value, loaded: firstLimit, t: key => key })
     await more.flush()
-    assert.equal(more.value.props.key, JSON.stringify([value.pageKey, 0, 60]), 'the sentinel must not become a moving browser scroll anchor')
+    assert.equal(more.value.props.key, JSON.stringify([value.pageKey, 0, firstLimit]), 'the sentinel must not become a moving browser scroll anchor')
     const observer = ui.observers.at(-1), node = observer.node
     assert.equal(observer.options.rootMargin, '0px')
     observer.callback([{ isIntersecting: false }])
@@ -228,13 +229,13 @@ test('wall and library fetch one first page and only continue at a real bottom i
     observer.callback([{ isIntersecting: true }]); observer.callback([{ isIntersecting: true }])
     value = await pager.flush()
     assert.equal(calls.length, 2, 'overlapping intersections share one in-flight request')
-    assert.equal(calls[1].offset, 60)
+    assert.equal(calls[1].offset, firstLimit)
     assert.equal(calls[1].limit, nextLimit)
     assert.equal(calls[1].snapshotRevision, 'r1')
     assert.equal(value.data[rowsKey][0], first, 'appending preserves existing card objects and keys')
     assert.equal(node.scrollTop, 450, 'appending never changes the scroll container')
     assert.equal(more.draw({ pager: value, loaded: value.data[rowsKey].length, t: key => key }).props.key,
-      JSON.stringify([value.pageKey, 0, 60 + nextLimit]))
+      JSON.stringify([value.pageKey, 0, firstLimit + nextLimit]))
     observer.callback([{ isIntersecting: true }])
     await tick()
     assert.equal(calls.length, 2, 'queued notifications from the previous sentinel cannot drain another page')
@@ -461,6 +462,39 @@ test('lexicon ignores an old domain reply before effects commit and keeps the ne
   await tick()
   tree = await panel.flush()
   assert.ok(pick(tree, node => node.type === 'strong').some(node => node.props.children === 'new'))
+  panel.close()
+})
+
+test('lexicon switching and writing use management authorization even with an unrelated live session', async () => {
+  const ui = client(), calls = []
+  const panel = ui.render(ui.LexiconPanel, { t: key => key, sessionId: 'bound-to-b', libraries: [{ id: 'lib-a' }, { id: 'lib-b' }],
+    call: async (method, args) => {
+      assert.equal(args.sessionId, undefined, 'a management selector cannot reuse a session credential for a different library')
+      calls.push({ method, args })
+      return method === 'lexiconList' ? { items: [{ id: 'term-1', term: 'term', meaning: 'definition', status: 'active' }], total: 1 } : {}
+    } })
+  const button = label => pick(tree, node => node.type?.name === 'Button' && node.props.children === label)[0]
+  let tree = await panel.flush()
+  for (const libraryId of ['lib-b', 'lib-a']) {
+    pick(tree, node => node.type === 'select' && ['lib-a', 'lib-b'].includes(node.props.value))[0].props.onChange({ target: { value: libraryId } })
+    tree = await panel.flush()
+    assert.equal(calls.at(-1).args.libraryId, libraryId)
+  }
+  button('lexiconEdit').props.onClick()
+  tree = await panel.flush()
+  button('save').props.onClick()
+  tree = await panel.flush()
+  assert.equal(calls.find(row => row.method === 'lexiconUpdate').args.libraryId, 'lib-a')
+  button('lexiconNew').props.onClick()
+  tree = await panel.flush()
+  for (const [key, value] of [['lexiconTerm', 'new term'], ['lexiconMeaning', 'new definition']]) {
+    pick(tree, node => ['input', 'textarea'].includes(node.type) && node.props['aria-label'] === key)[0].props.onChange({ target: { value } })
+    tree = await panel.flush()
+  }
+  button('lexiconCreate').props.onClick()
+  await panel.flush()
+  assert.equal(calls.find(row => row.method === 'lexiconAdd').args.libraryId, 'lib-a')
+  assert.equal(calls.filter(row => row.method === 'lexiconList').length >= 5, true)
   panel.close()
 })
 

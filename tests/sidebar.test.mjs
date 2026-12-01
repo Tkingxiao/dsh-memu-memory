@@ -62,13 +62,69 @@ test('a large library still returns a bounded first screen', async () => {
     }
   })
   const started = Date.now()
-  const view = await dispatch({}, 'getSidebarState', { sessionId: 'sidebar-2', limit: 100 })
+  const view = await dispatch({}, 'getSidebarState', { sessionId: 'sidebar-2' })
   const elapsed = Date.now() - started
   // 1500ms，不是 500ms：这条守的是「首屏不能退化成列会话 / 全量扫描」那种**秒级**形状
   // 这不是精细性能基线；预算只守住首屏不是秒级退化，真正 O(n²) 的实现仍会越界。
   assert.ok(elapsed < 1500, `500-entry library took ${elapsed}ms`)
   assert.equal(view.private.active, 500)
-  assert.equal(view.private.items.length, 100, 'the payload is capped, the count is not')
+  assert.equal(view.private.items.length, 60, 'the default payload is capped, the count is not')
+  assert.equal(view.private.shown, 60)
+  const larger = await dispatch({}, 'getSidebarState', { sessionId: 'sidebar-2', limit: 100 })
+  assert.equal(larger.private.items.length, 100, 'explicit API page sizes remain supported')
+})
+
+test('sidebar clones only a bounded page and keeps full authorized counts', async t => {
+  const binding = state.ensureSession('sidebar-bounded-work', { cwd: path.join(home, 'bounded-work') })
+  state.setSessionBinding('sidebar-bounded-work', { domainOverride: 'rp', memoryContext: { characterId: 'A' } })
+  const other = state.ensureSession('sidebar-bounded-other', { cwd: path.join(home, 'bounded-other') })
+  state.setSessionBinding('sidebar-bounded-other', { domainOverride: 'rp' })
+  const entry = (i, extra = {}) => ({ title: `row ${i}`, content: 'body'.repeat(100), domain: 'rp',
+    layer: i % 2 ? 'must_remember' : 'long_term', openLoop: i % 3 === 0, marginalized: i % 5 === 0,
+    status: 'active', context: { characterId: 'A' }, updatedAt: new Date(2026, 0, 1, 0, 0, i).toISOString(), ...extra })
+  state.savePrivateIndex(binding.libraryId, { entries: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`mem-bound-${i}`, entry(i)])) })
+  state.savePrivateIndex(other.libraryId, { entries: {
+    'mem-cross-visible': entry(900),
+    'mem-other-role': entry(901, { context: { characterId: 'B' } }),
+    'mem-other-domain': entry(902, { domain: 'coding' }),
+    'mem-held': entry(903, { status: 'pending_review' }),
+    'mem-archived': entry(904, { status: 'archived' }),
+  } })
+  const nativeClone = globalThis.structuredClone
+  const cloneSizes = []
+  const clone = t.mock.method(globalThis, 'structuredClone', (value, ...args) => {
+    if (value?.entries) cloneSizes.push(Object.keys(value.entries).length)
+    if (Array.isArray(value) && value.some(row => row?.entry)) cloneSizes.push(value.length)
+    return nativeClone(value, ...args)
+  })
+  const view = await dispatch({}, 'getSidebarState', { sessionId: 'sidebar-bounded-work', limit: 12 })
+  clone.mock.restore()
+  assert.equal(view.private.total, 201)
+  assert.equal(view.private.active, 201)
+  assert.equal(view.private.pinned, 100)
+  assert.equal(view.private.openLoop, 68)
+  assert.equal(view.private.marginalized, 41)
+  assert.equal(view.private.shown, 12)
+  assert.equal(view.private.items[0].id, 'mem-cross-visible')
+  assert.equal(view.private.items[0].libraryId, other.libraryId)
+  assert.ok(view.private.items.every(row => !['mem-other-role', 'mem-other-domain', 'mem-held', 'mem-archived'].includes(row.id)))
+  assert.ok(cloneSizes.every(size => size <= 12), `sidebar cloned ${cloneSizes.join(',')} rows`)
+  const again = await dispatch({}, 'getSidebarState', { sessionId: 'sidebar-bounded-work', limit: 3 })
+  assert.equal(again.private.pinned, 100, 'counts are independent of page size and reuse the same filtered directory')
+  state.setSessionBinding('sidebar-bounded-work', { memoryContext: { characterId: 'B' } })
+  const switched = await dispatch({}, 'getSidebarState', { sessionId: 'sidebar-bounded-work', limit: 3 })
+  assert.deepEqual(switched.private.items.map(row => row.id), ['mem-other-role'], 'a cached page never crosses role scope')
+})
+
+test('single-library sidebar previews are complete when isolation is disabled', async () => {
+  const binding = state.ensureSession('sidebar-no-isolation', { cwd: path.join(home, 'no-isolation') })
+  state.savePrivateIndex(binding.libraryId, { entries: { 'mem-single': { content: 'single', status: 'active' } } })
+  state.updateSettings({ domainIsolation: false, crossLibraryRecall: false })
+  try {
+    const view = await dispatch({}, 'getSidebarState', { sessionId: 'sidebar-no-isolation' })
+    assert.equal(view.private.crossLibrary, true, 'current scope has already been resolved; no legacy list RPC is needed')
+    assert.deepEqual(view.private.items.map(row => row.id), ['mem-single'])
+  } finally { state.updateSettings({ domainIsolation: true }) }
 })
 
 // 列表投影里有两处「每条记忆都重来一次全量读盘」：可见性判断每条重查一次

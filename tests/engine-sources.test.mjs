@@ -53,8 +53,8 @@ test('source order follows the preference, with custom URLs first and deduped', 
   const auto = resolveEngineSources({ settings: {}, env: {}, platform: 'win32', arch: 'x64', libc: 'gnu' })
   assert.deepEqual(auto.uv.map((s) => s.id), ['ustc', 'official'])
   assert.deepEqual(auto.python.map((s) => s.id), ['ustc', 'official'])
-  assert.equal(auto.allowUnpinned, false)
-  assert.match(describeSources(auto), /^pinned; uv: USTC mirror/)
+  assert.equal(auto.allowUnpinned, true)
+  assert.match(describeSources(auto), /^pinned\+newest-allowed; uv: USTC mirror/)
 
   const official = resolveEngineSources({ settings: { engineSource: 'official' }, env: {}, platform: 'win32', arch: 'x64', libc: 'gnu' })
   assert.deepEqual(official.uv.map((s) => s.id), ['official', 'ustc'])
@@ -83,15 +83,19 @@ test('source order follows the preference, with custom URLs first and deduped', 
   assert.deepEqual(envWins.uv.map((s) => s.id), ['custom', 'ustc', 'official'])
 })
 
-test('the unpinned opt-in only comes from settings or the explicit env flag', () => {
-  const off = resolveEngineSources({ settings: {}, env: {}, platform: 'win32', arch: 'x64', libc: 'gnu' })
+test('rolling mirrors default on, with explicit settings and environment opt-outs', () => {
+  const off = resolveEngineSources({ settings: { engineAllowUnpinned: false }, env: {}, platform: 'win32', arch: 'x64', libc: 'gnu' })
   assert.equal(off.allowUnpinned, false)
   assert.equal(off.pinned.uv, UV_VERSION)
   assert.equal(off.pinned.python, MANAGED_PYTHON)
+  assert.match(describeSources(off), /^pinned; uv: USTC mirror/)
 
+  assert.equal(resolveEngineSources({ env: {}, platform: 'win32', arch: 'x64', libc: 'gnu' }).allowUnpinned, true)
   assert.equal(resolveEngineSources({ settings: { engineAllowUnpinned: true }, env: {}, platform: 'win32', arch: 'x64', libc: 'gnu' }).allowUnpinned, true)
+  assert.equal(resolveEngineSources({ settings: { engineAllowUnpinned: false }, env: { DSH_MEMU_ALLOW_UNPINNED: '1' }, platform: 'win32', arch: 'x64', libc: 'gnu' }).allowUnpinned, true)
   assert.equal(resolveEngineSources({ settings: {}, env: { DSH_MEMU_ALLOW_UNPINNED: '1' }, platform: 'win32', arch: 'x64', libc: 'gnu' }).allowUnpinned, true)
   assert.equal(resolveEngineSources({ settings: { engineAllowUnpinned: true }, env: { DSH_MEMU_ALLOW_UNPINNED: '0' }, platform: 'win32', arch: 'x64', libc: 'gnu' }).allowUnpinned, false)
+  assert.equal(resolveEngineSources({ settings: {}, env: { DSH_MEMU_ALLOW_UNPINNED: '0' }, platform: 'win32', arch: 'x64', libc: 'gnu' }).allowUnpinned, false)
   assert.equal(resolveEngineSources({ settings: {}, env: { DSH_MEMU_ALLOW_UNPINNED: 'yes' }, platform: 'win32', arch: 'x64', libc: 'gnu' }).allowUnpinned, true)
 })
 
