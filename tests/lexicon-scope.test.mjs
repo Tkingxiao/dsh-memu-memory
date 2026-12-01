@@ -18,6 +18,9 @@ process.env.DSH_MEMU_HOME = home
 
 const state = await import('../lib/state.js')
 const lexicon = await import('../lib/lexicon.js')
+// 1.4.6 起默认「按域隔离」（settings.domainIsolation）；本文件钉的是词典侧
+// crossLibraryRecall 的 opt-in 口径，所以先固定回 1.4.5 的库隔离行为。
+state.updateSettings({ domainIsolation: false })
 const scope = await import('../lib/lexicon-scope.js')
 const inject = await import('../lib/inject.js')
 const { registerTools } = await import('../lib/tools.js')

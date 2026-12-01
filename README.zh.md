@@ -27,7 +27,7 @@
 
 默认**本地优先**。`agent` 后端把完整正文放在 JSON 索引里、用词法检索——不需要 Python、embedding 服务或 API key。`api` 后端才把检索交给可选的、锁定版本的 MemU 引擎（向量）。MemU 是「想要就用」的后端，不是插件能否启动的前提。
 
-> **版本：** 1.4.4。使用说明见 [`docs/`](docs/)，开发索引见 [`AGENTS.md`](AGENTS.md)。升级前请备份 `~/.dsh/dsh-memu-memory`；存储与集成边界见[兼容性与边界](#兼容性与边界)。
+> **版本：** 1.4.6。使用说明见 [`docs/`](docs/)，开发索引见 [`AGENTS.md`](AGENTS.md)。升级前请备份 `~/.dsh/dsh-memu-memory`；存储与集成边界见[兼容性与边界](#兼容性与边界)。
 
 ## 界面
 
@@ -64,7 +64,8 @@
 - **来源是事实，不是文风。** 每条记忆带 `source` / `source_kind`（`user_said` / `assistant_said` / `told` / `imagined` / `inferred` / `tool`）、`speaker_id`、`confidence`、`accuracy` 与说出口径。模糊的推断不能冒充原话，助手自己的承诺和计划也不能记成用户说的。
 - **矛盾不会被悄悄合并。** 普通矛盾仍进入 `pending_review`：不注入、不召回，只出现在复核队列，等人或整理作业裁决。写入方明确把两种说法标成同一事实的版本（`conflicts_with`）时，两条都保持 active、一起召回并注入一张冲突卡；显式 `supersedes` 才退休旧条，正文不删。
 - **移植读取有身份边界。** 无会话适配器通过 `dsh-memu-memory/port` 读取时，列表与召回只返回具备读取资格、非 secret、且不受频道/角色/世界/分支/knownBy 限制的条目；原始引擎结果和不可见关系占位不外泄。原始索引与删除生命周期能力保留在内部管理面，WebUI 仍可管理 secret、归档和待复核条目。契约见 [移植说明](docs/mcp-porting.md)。
-- **秘密不进自动召回。** `secret`、群聊频道、角色、世界线、剧情分支与 `knownBy` 共同约束读写；`secret` 永远不会被自动注入，但同文件夹里**主动检索仍然读得到**——它挡的是「自己冒出来」，不是保险箱。真正把同一文件夹里的两段对话隔开的是 `context` 作用域（`channelId` / `characterId` / `worldId` / `branchId`）；两边都没填就是同一个作用域，这正是「文件夹」的含义。旧的 `visibility: 'session'` 级别已删除：读到就按 `shared` 处理、`context` 原样保留，仍存着该级别的库用 `node scripts/migrate-visibility.mjs` 重写（`--apply` 才写，先备份）。
+- **域和角色共同限定记忆。** 默认开启按域隔离，精确原文读取、锚点、压缩回放、日期提醒与整理上下文都遵守同一判定。同域召回可以跨文件夹共享；Coding 还按项目收窄，Mixed 单向读取 RP / Coding。同域里的不同角色仍须在侧栏「消息与角色作用域」填写不同的 `characterId`，频道 / 世界线 / 分支与 `knownBy` 继续收窄。无域旧记忆保持共享，升级不代替用户分类；关闭域隔离则恢复按库读取。详见[作用域语义](docs/memory-semantics.md#815-域隔离默认与跨库召回关闭域隔离时的备选)。
+- **秘密不进自动输出。** `secret` 条目仍可在允许的域与 context 内主动检索。旧的 `visibility: 'session'` 读时归一为 `shared` 并保留 `context`；`node scripts/migrate-visibility.mjs` 仅在 `--apply` 且备份后重写存量。
 - **人与故事是有结构的。** 群聊用稳定的 `speakerId` / `channelId`，不拿显示名当身份；RP 用 `characterId` / `worldId` / `branchId` 隔离知识。关系边有理由和置信度，实体改名不动记忆正文，关系当前状态（熟悉、信任、温度、边界、承诺）是带证据和历史快照。
 - **关联只来自已确认的实体与字段证据。** 设置里的「自动关联」默认只出候选、不写边；你确认过的实体名/别名才会把已有记忆的提及连起来（`entity-mention`），冲突/取代/同 `fact_key` 的相邻版本则建立字段证据边。词面相似、共享 token 与向量永远不建边；候选队列在节点图页审核。旧库的统计噪声边用 `node scripts/rebuild-auto-links.mjs` 先 dry-run、确认后 `--apply`（自动备份）清理；删掉的自动边会写进抑制表，不会复活。
 - **图片是指针加描述，不是假装能看图。** 附件按 SHA-256 去重、有配额、分三级留存；没有描述时只记「收到一张图片」，绝不编造画面。
@@ -247,7 +248,7 @@ npx --package dsh-memu-memory dsh-memu-memory-setup
 | `memu_private_link_suggest` | 为本轮整理写入的 id 刷新确定性边（已确认实体提及 / 字段证据），只返回不确定候选 |
 | `memu_private_entity_merge_suggest` | 分批读取相似实体候选，并附带当前可见的关联记忆摘要和关系证据；名称只用于发现候选 |
 | `memu_private_entity_merge_decide` | 使用当前 review token 和可见证据，对单个候选合并、排除或暂缓；置信度不足时转为暂缓 |
-| `memu_lexicon_search` | 搜索当前会话可见的有效词条：绑定私库与全局词典，开启跨库时含同域库；归档与墓碑词条不返回 |
+| `memu_lexicon_search` | 搜索准入的私有与全局词典：按域隔离时包含同域词典，即使该库没有普通记忆；旧口径才由跨库开关决定 |
 | `memu_lexicon_propose` | 在绑定私库新增或更新词条，不写全局词典；普通条目即时有效，敏感触发词仍仅由用户管理 |
 | `memu_global_recall` / `memu_global_list` | 按 domain 读取全局记忆；recall 支持片段或带版本的精确 id 正文页，不扩大既有准入 |
 | `memu_status` | 存储健康、同步心跳、召回状态与图片回合状态 |
@@ -278,6 +279,7 @@ npx --package dsh-memu-memory dsh-memu-memory-setup
 - **图片是用户主动选择的隐私数据。** 只采集宿主已准入的附件；`secret` 条目的附件不会通过只读路由返回；`never_say` 的 caption 不会回显。视觉描述服务默认启用，但只有在你配置端点后才会发送图片，可能产生费用；不会自动使用宿主凭据。
 - **网络。** 没有遥测。外部请求只发生在：(a) 可选引擎安装器从你配置的镜像下载 Python 包/uv；(b) 你配置的 embedding 端点；(c) 可选的远程总结模型；(d) 你配置的视觉端点（默认启用；未配置端点前不会发起请求）。默认后端的记忆操作不发起外部请求。
 - **Shell 与文件系统。** 可选引擎安装器在私有 venv 里使用 Python/pip（必要时用插件目录内的锁定 uv），不修改系统 Python、不装全局包、不改 `PATH`。记忆写入只发生在数据目录内；配置写入使用临时文件 + rename。
+- **备份按运行时验证 venv。** Linux 的 Python 符号链接可正常使用，前提是 `sys.prefix` 指向所选的 `engine/` 内 venv。非空 SQLite 仍须在线快照并通过完整性检查；失败探测下一次立即重试，解释器或 venv 配置修复后会重新校验已缓存的成功结果。
 - **删除。** 归档只是移出检索；永久删除是另一个受保护的、只对已归档条目开放的动作。删除对话只解绑，不删除记忆库。删除记忆库需要确认，并会先备份。
 
 ## 长工具回合中的外部消息

@@ -11,6 +11,9 @@ process.env.DSH_MEMU_HOME = home
 
 const paths = await import('../lib/paths.js')
 const state = await import('../lib/state.js')
+// These per-library injection fixtures intentionally keep the legacy source scope.
+// Domain sharing, including dictionary-only libraries, is covered in domain-isolation.
+state.updateSettings({ domainIsolation: false })
 const lexicon = await import('../lib/lexicon.js')
 const inject = await import('../lib/inject.js')
 const inbound = await import('../lib/inbound.js')

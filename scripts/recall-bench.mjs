@@ -573,6 +573,11 @@ export async function runBenchmark(options = {}) {
     const memory = await import(pathToFileURL(path.join(ROOT, 'lib', 'memory.js')).href)
     const inject = await import(pathToFileURL(path.join(ROOT, 'lib', 'inject.js')).href)
     const budget = await import(pathToFileURL(path.join(ROOT, 'lib', 'budget.js')).href)
+    // 基准的可比性押在「每个样本只读自己的库」上，并有一项 isolation=0 的断言。
+    // 1.4.6 起产品默认按域隔离、同域跨库共享，同 subclass 的样本会互相并进来，
+    // 那不是检索质量的差异而是作用域政策的差异。所以基准固定回库隔离口径，
+    // 域隔离的行为由 tests/domain-isolation.test.mjs 覆盖。
+    state.updateSettings({ domainIsolation: false })
 
     for (const sample of samples) {
       const sampleNow = Date.parse(sample.time)

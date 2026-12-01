@@ -7,6 +7,10 @@ import path from 'node:path'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-safety-'))
 process.env.DSH_MEMU_HOME = home
 const state = await import('../lib/state.js')
+// 1.4.6 起默认「按域隔离」（settings.domainIsolation）。本文件的夹具假设
+// 「一个文件夹=一个库、只读当前库」，属于 1.4.5 口径下写成的机制用例；域隔离
+// 自己的行为见 tests/domain-isolation.test.mjs。
+state.updateSettings({ domainIsolation: false })
 const memory = await import('../lib/memory.js')
 const inject = await import('../lib/inject.js')
 const rpc = await import('../lib/rpc.js')

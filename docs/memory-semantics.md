@@ -99,6 +99,7 @@
 - 会话侧是 `binding.memoryContext`（+ `sceneTime`），入口 RPC `setMemoryContext`（侧边栏「记忆上下文」表单，`lib/client.js` 的 `contextScope`）。**它不由宿主自动提供**：没填就是 `{}`，等于整个文件夹共享——两个会话都没填，它们在记忆层就是同一个上下文。
 - 写端只能收紧：`{...binding.memoryContext, ...传入 context}`；改边界或放宽一律 `memory context cannot widen or change the bound conversation`（传空字符串也算放宽）。
 - 读端严格相等：条目有某边界字段 → 必须等于当前会话同名字段；条目没有 → 不限制；`knownBy` 有值且不含当前角色 → 不可见。**宽会话看不到窄条目**（条目 `characterId=hero`、会话没设角色 → 不等 → 看不到）。
+- **与域隔离的关系**：`context`（`characterId` 等）是「同库里按角色/世界线」的一维，`domain` 是「按领域」的一维；入口（`settings.domainIsolation`，默认开）见 §8.15。两者可以叠加——同库同域不同角色仍然互相看不到，跨库同域的角色（没设 `context`）则会共享。
 - **存储不按上下文分库**：一个文件夹 = 一个库 = `index/<libraryId>.json` 一个文件，所有上下文条目同库共存，靠每条 entry 的 `context` 字段区分、读取时过滤。于是「同群组不同角色」是同一个文件里 `characterId` 不同的两条，「不同群组同角色」是 `channelId` 不同的两条，互相都看不到。
 - 去重与矛盾检测也按上下文分组（`sameFactContext` = 五个 IDENTITY 全等）：只有 context 完全一致才算「同一件事」；不同 `speakerId` 的同标题不算矛盾，不同世界/分支的两种说法可以并存。
 - 记忆墙 `browseLibrary` 不带 session，显示整库——这是唯一能编辑「别处上下文」条目的通路，也是修可见范围的兜底入口。
@@ -200,7 +201,19 @@
 
 **实体主节点合并（工单 F）。** 同一记忆库里写法不同的实体（例如 `林眠` / `林眠儿`）可以合并到主节点。`suggestEntityMerges({libraryId})` 是纯读：同 `kind` 且「归一化后短方（≥2 字）被包含」或「短方 ≥3 字且编辑距离 ≤2」时给出 `{sourceId(短), targetId(长), reason}`，稳定排序、上限20；这些只是供整理 worker 和用户复核的候选，不代表实体同一。裁决遵循上面的证据规则。`mergeEntities({libraryId,targetId,sourceIds})` 在实体文件锁内一次完成：别名取并集（含来源实体的名字）并 cap 30（超出部分在返回值 `droppedAliases` 里报告，不静默丢）；私有索引里所有 `links[].to === sourceId` 改指 target，同 `(to, kind)` 冲突按既有替换规则去重；关系快照按端点对重键，与主节点侧冲突时**保留主节点侧**并计入 `relationships.conflicts`；来源实体删除后再 `pruneOrphanEntities` 兜底（主节点受保护）。合并**不删除任何记忆**，只改指向；活动日志记 `kind:'write' op:'entity-merge'`，失败留 warn。kind 不同的合并请求直接拒绝。WebUI 记忆页呈现 `hold` 队列，DSH 侧边栏提醒用户处理，图谱管理保留候选核对及人工操作；诊断页只报告故障，不承担候选裁决。人工合并、排除使用二次确认并给出操作回执。跨库、全局↔私有归并不做。
 
-### 8.15 跨库召回（默认关闭）
+### 8.15 域隔离（默认）与跨库召回（关闭域隔离时的备选）
+
+**1.4.6 起隔离单位是「域」，不是库（文件夹）。** `settings.domainIsolation` 默认开启，判据只有一处：`lib/memory.js` 的 `domainEntryVisible` / `projectEntryVisible`（`entryInDomainScope` 是两者的合体）。召回、精确原文读取、`privateList`、记忆墙、锚点及冲突扩展、压缩回放、日期/承诺提醒、cue 和整理 worker 的目录/预召回/短期简报均受同一道域闸约束；`context` 继续独立收窄，先过滤再占候选额度。带过滤结果的召回、列表和词典缓存随隔离开关变化失效，RT 热路径与关闭 RT 的口径一致。下面这些口径同时成立：
+
+- **同域共享**：同域的记忆跨会话、跨文件夹共享。候选源恒为「当前库 + 同域库」（`memorySourcesFor`），不再要求先打开 `crossLibraryRecall`；没有可见条目的外部库不并进来（`sourceContributes`），所以常见的单库会话仍走单库路径、`recallRoute` 不变。
+- **不同域不召回**：当前绑定库不再享受「主源不按域过滤」的豁免——同一个文件夹里 coding 与 rp 互相读不到。
+- **mixed 单向宽**：`mixed` 会话看得见 `rp` / `coding` / `mixed`；反过来不行。这条只在域隔离开启时成立。
+- **无域存量不动**：`entry.domain` 缺失、或等于 `universal` / `personal` / `general` 的条目对所有域可见；升级不重标、不删除。代价是升级前写的无域条目会出现在所有域里——这是「不动存量」的已知副作用。
+- **`general` 不是硬边界**：`domainOf()` 在没设域时回退 `general`，没声明域的老会话把它当「未声明」处理，既不再按域过滤自己的库，也不会因为同域去并别人的库（否则升级当天每个未配置会话都会整片串库）。
+- **coding 按项目收窄**：编码域（以及 mixed 读 coding 条目时）除了域还要过项目——带 `project:<名字>` 标签的按 cwd 匹配，没标签的条目算「它所在库的项目」，只有同一个文件夹的编码会话读得到。POSIX 路径保留大小写区别（`/srv/Project` 与 `/srv/project` 是不同项目），Windows 盘符与 UNC 路径忽略大小写。rp / general 不做这一步，所以它们的记忆才真跨文件夹。
+- **提示**：侧栏域选择器下方给出当前口径、同域可读库与「本库 N 条无域旧记忆对所有域可见」（`describeDomainScope`）。
+
+关闭 `domainIsolation` 后回到 1.4.5 的「一个文件夹 = 一个库」口径，跨文件夹读取由下面的开关决定。**以下为关闭域隔离时的跨库召回口径。**
 
 `settings.crossLibraryRecall` 打开后，`privateRecall` 会把**同领域**的其它私有库候选合并进本次召回；自动召回（`buildRecall`）、`memu_private_recall`、`memu_private_list` 与侧栏私有列表走同一套作用域，因此一次开关同时覆盖它们。**词典走同一条作用域**（锚点摘要、本回合匹配、`memu_lexicon_search`）——见 §8.16。显式传 `libraryId` 的库浏览器（`browseLibrary` / 记忆浏览）仍只显示该库，否则“我正在看哪个库”就没有答案。
 
@@ -217,9 +230,9 @@
 
 词典与记忆是两条链（锚点摘要 / B 通道匹配 / `memu_lexicon_search` 对 `privateRecall`），但「这个会话看得见哪些词条」必须与 §8.15 同一个答案，否则同一个开关下记忆跨文件夹、词典不跨，用户读到的是半套同步。作用域由 `lib/lexicon-scope.js` 一处回答，三份数据、三套过滤：
 
-- **当前绑定库**：主源。条目**不**按 domain 过滤（保持旧行为），也是模型与整理链路**唯一**的写入目标。
+- **当前绑定库**：主源，也是模型与整理链路**唯一**的写入目标。域隔离开启时同样按域与项目过滤；关闭时不按 domain 过滤（保持旧行为）。
 - **全局词典**：`data/lexicon/global.json`，保留存储名 `global`（`lexicon.GLOBAL_LEXICON_ID`；私有库 id 恒为 `lib_<hex>`，撞不上）。与全局记忆同构——每个会话都读得到，**只有用户能写**：全局 curator 见到词典 op 一律拒绝（§8.3），`memu_lexicon_propose` 没有全局路径。开关是 `useGlobal`（文件夹 + 会话两层天花板），与 `crossLibraryRecall` 无关；私有记忆整个关掉时，这一页仍只剩全局词典可读。条目过滤复用 `appliesToDomain`：`universal` / `personal` 恒可见，写了别的领域的词条只在那个领域可见，**没有 domain 的词条按通用处理**（全局词典由用户手写，不戳领域）。
-- **同域其它库**：只有 `crossLibraryRecall === true` 才进候选，资格判定直接复用 `memory.js` 的 `crossLibrarySources`（同领域、非整理 fork、文件夹没关私有记忆、未归档），条目再按 `entry.domain` 过滤——与 §8.15「旧条目没有 domain 时随库放行」同口径。新词条落 `domain`：`memu_lexicon_propose` 恒打当前会话领域；RPC `lexiconAdd` 只在带 `sessionId` 且写私有库时打，写全局词典不打。
+- **同域其它库**：域隔离开启时自动进候选；关闭时才要求 `crossLibraryRecall === true`。复用 `memorySourcesFor` 的库资格（同领域、非整理 fork、文件夹没关私有记忆、未归档），但不以普通记忆索引是否有条目裁剪：只有词典的库也能贡献词条。条目再走 §8.15 的域/项目判据，context 另行收窄。新词条落 `domain`：`memu_lexicon_propose` 恒打当前会话领域；RPC `lexiconAdd` 只在带 `sessionId` 且写私有库时打，写全局词典不打。
 
 **合并与优先级**：源序 = 当前库 → 同域库 → 全局（「私有优先、全局补充」）。同一个规范词面只保留第一份，所以全局词典与私有库撞词时私有解释胜出，注入里一行不重复。B 通道的跨源命中用词典核心的 `rankLexiconHits` 重排——排序尺子仍只有那一把，合并方不自定顺序。只有一个来源时不去重（一本词典内部允许同词面跨 scope 共存），保持旧行为。
 

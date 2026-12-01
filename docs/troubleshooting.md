@@ -25,6 +25,7 @@
 整库变空 → §3.3                    明明写了少一条 → §3.4
 面板不刷新 → §3.5                  UI 错位 / 悬停提示没了 → §3.6
 提示词改了不生效 → §3.7            引擎装不上 / 检索变差 → §3.8
+Linux 备份误报 venv 在 engine 外 / 修复后仍备份失败 → §3.8
 待复核的记忆被用上 → §3.9          改了没反应 / 没有 memu_* → §3.10
 待发区冒出整理提示 → §3.11         新对话读不到文件夹记忆 → §3.12
 注入整段没了 → §3.13               日期语义错 / 看不见日期 → §3.14
@@ -148,6 +149,8 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 **落点，可能的原因**：`lib/engine.js` 的安装链（Python 顺序、镜像顺序、venv 残留 pip、`downloads/` 未清）；以及 `verifyEngine` 用的是 `os.tmpdir()` 里的**空库**，一个打不开真实 DB 的版本也能过它。修法：**切换前对真实库做只读 smoke**（`list-files --json --db <real>`）并**先备份**（含 `state.json` + `index/*.json`，只备 sqlite 等于没备）；备份存在前不跑任何可能触发 alembic 迁移的命令。
 
 **守卫**：`tests/engine.test.mjs`、`tests/backup.test.mjs`；排查按 §9.3。
+
+**Linux 备份误拒绝正常 venv**：`venv/bin/python3` 常是指向系统基础解释器的符号链接，不能用解释器的 realpath 必须位于 `engine/` 来判定隔离。`lib/backup.js` 调用 venv 内路径，并校验 venv 目录 realpath 在 `engine/` 内、运行时 `sys.prefix` 与该候选 venv 一致且能导入 sqlite3；指向 engine 外的 venv 目录、全局 prefix 或其它候选的 prefix 仍拒绝。失败探测不缓存，解释器或 `pyvenv.cfg` 指纹改变、快照失败时丢弃成功缓存。守卫：`tests/backup.test.mjs` 的符号链接、越界目录、错误 prefix、原地修复与缓存失效用例；设置 `DSH_MEMU_BACKUP_REAL_ENGINE=1` 可验真实 venv + WAL 在线快照。无需复制 Python 二进制，也不退回直接复制非空数据库。
 
 **「fetch failed」怎么读（2026-12）**：`lib/managed-runtime.js` 下载 uv 用的是 Node 内置 fetch，`TypeError: fetch failed` 只是外壳，真实原因在 `cause.code`（`ECONNRESET` / `UND_ERR_CONNECT_TIMEOUT` / `ENOTFOUND` / 证书错误）。安装日志现在逐源打印结果并带 cause。国内镜像（USTC `github-release/astral-sh/uv`、`python-build-standalone`）**只保留最新 tag**，所以默认 pinned 的 `0.13.6` / `3.12.14` 在镜像里根本不存在：要么在设置页开「允许镜像提供最新版本」（改用镜像 `sha256.sum` 校验），要么 `apt install python3-pip` 后用 `DSH_MEMU_PYTHON` 指定系统解释器。平台/架构不对（比如 musl 被当成 glibc）用 `DSH_MEMU_LIBC` 纠正；不支持的架构会在下载前就报明确错误。**守卫**：`tests/engine-sources.test.mjs`（源顺序、平台与 musl、摘要/latest 解析、cause 透传）、`tests/managed-runtime.test.mjs`（全源失败时错误必须列出每个源与真实 cause）。
 
@@ -946,3 +949,13 @@ port 入口固定受限读取，secret、context/knownBy 边界和不具备读�
 开启文件夹私库时，只为该规范化 scope 下且没有显式 useLibrary:false 的未绑定会话回填库；Windows 测试必须以 normalizeCwd 构造绑定键，不能让大小写差异跳过待测循环。模型深校验使用 BigInt 纳秒 stat 指纹，只有成功结论进入缓存；失败后修复文件应可立即重检，低精度磁盘元数据碰撞也不能固化失败。相应用例在 tests/state.test.mjs、tests/browser.test.mjs、tests/embedding-download.test.mjs。
 
 长会话 injectedAt 随 injectedIds 收敛到 400 项；在途召回只共享计算、不共享可变结果（tests/state.test.mjs、tests/recall-cache.test.mjs）。CI 的 Linux/Windows 验证分别保存完整 logs 工件；本地失败也应读取对应日志，不能仅凭未抛异常判断通过。若本地 worker 的 fetch 失败原因为 `bad port`，这是 OS 随机端口碰到 Fetch 禁用列表，尚未请求到健康服务；对应测试在启动前过滤禁用端口、最多分配 8 次，socket 其它错误照常失败，真实 GET /health 鉴权与响应断言不变。
+
+### 3.55 两个角色 / 两个域的记忆互相串（同文件夹里 A 的记忆出现在 B）
+
+先分清是哪一层在漏：`domainOf(binding)` 决定域，`memoryContext.characterId` 决定角色。1.4.6 起默认 `settings.domainIsolation = true`：隔离单位是域，条目一律按 `entry.domain` 过滤，当前绑定库也不例外（`entryInDomainScope` 一处判据），所以同文件夹里 coding 与 rp 互相读不到；同域则跨会话、跨文件夹共享（`memorySourcesFor` → `crossLibrarySources` → `sourceContributes`）。
+
+仍然串味时按这个顺序查：①侧栏域选择器下面那行提示——`describeDomainScope` 会报当前口径、同域可读库清单与「本库 N 条无域旧记忆对所有域可见」；逐条核对是否来自这些旧条目，需要隔离时由用户补 `domain` 或 `context`，不能用 `secret` 代替作用域。②两个角色共用一个库且都没设 `memoryContext.characterId`：角色这一维是 opt-in，域隔离不管它，填侧栏「消息与角色作用域」里的不同角色 ID；旧条目不会因后来填写角色而自动归属该角色。③`general` 域不是硬边界（`detectDomain` 对带文件夹的会话回 `coding`，没设域的会话回 `general`），想看严格分离就别把会话留在 `general`。
+
+**曾遗漏的读取入口**：只修 `privateRecall` / 列表仍不够，按 id 读原文、锚点冲突关联、压缩回放、日期/承诺提醒、cue、整理 worker 目录与预召回都直接读过索引。它们现在复用 `privateDomainFilter`，与角色 context 取交集，并在排序/限额之前过滤；RT 热路径也按 mixed 单向宽判定，隔离开关进入派生缓存键。词典只复用库资格，不复用「普通记忆非空」的裁剪；Linux 项目路径不可统一转小写。
+
+相关回归：tests/domain-isolation.test.mjs（同库异域、跨库同域、角色叠加、原文/注入/worker、提醒限额、RT 热冷一致、开关缓存、纯词典源、POSIX/Windows 项目路径）；旧口径的机制用例（crossLibraryRecall、词典作用域、记忆墙、benchmark）在文件顶部固定 `domainIsolation: false`。

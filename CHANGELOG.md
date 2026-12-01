@@ -1,5 +1,18 @@
 # 更新日志 / Changelog
 
+## [1.4.6] - 2026-12-01
+
+- **隔离单位从「库（文件夹）」换成「域」**：新增 `settings.domainIsolation`（默认开启）。开启后候选源恒为「当前库 + 同域库」（`memorySourcesFor`），每一条都按 `entry.domain` 过滤（`entryInDomainScope`），**当前绑定库不再享受「主源不按域过滤」的豁免**——同一个文件夹里 coding 与 rp 互相读不到，两个角色/两个域的记忆不再串味。
+- 同域跨会话、跨文件夹共享；`mixed` 单向宽（看得见 rp / coding，反之不行）；编码域额外按项目收窄（`project:<名字>` 按 cwd 匹配，没标签的条目算它所在库的项目）；没有 `domain` 的存量条目仍按通用处理，升级不重标、不删除。
+- `general` 不当硬边界：`domainOf()` 在没设域时回退 `general`，未声明域的会话仍按文件夹单库读，不会因为「同域」去并别人的库（否则升级当天每个未配置会话都会整片串库）。
+- 只有真有可见条目的外部库才并入（`sourceContributes`），所以常见的单库会话仍走单库路径、`recallRoute` 不变；精确 id 读取在「别的库没有这条 id」时跳过该库，不再把整次读取打成失败。
+- 记忆墙与词典作用域走同一处判据（`lib/lexicon-scope.js` 改为 `entryInDomainScope`），侧栏域选择器下方新增一行提示：当前口径、同域可读库清单、本库有多少条无域旧记忆对所有域可见（`describeDomainScope`）。
+- 设置页新增「按域隔离」开关与中英文案；`domainIsolation` 进入 `setSettings` / `resetSettings` 白名单。关闭后回到 1.4.5 的「一个文件夹 = 一个库」，跨文件夹读取仍由 `crossLibraryRecall` 决定。
+- 补齐域过滤的读取入口：精确原文、锚点及冲突扩展、压缩回放、日期/承诺提醒、cue、整理 worker 的目录/预召回/短期简报均与角色 context 取交集；提醒先过滤再占限额。RT 热路径修正 mixed 跨库读取，隔离开关进入记忆/列表/词典派生缓存键。
+- 同域词典不再依赖所在库有普通记忆；POSIX 项目路径保留大小写，Windows 盘符与 UNC 仍忽略大小写。
+- Linux 备份允许正常的 venv Python 符号链接，以候选 venv 的真实目录与运行时 `sys.prefix` 判定隔离；失败探测不缓存，原地修复解释器/配置或快照失败后重新校验，仍只用 SQLite 在线备份，不借用全局 Python、不直接复制非空库。
+- 新增与扩展 `tests/domain-isolation.test.mjs`、`tests/backup.test.mjs` 回归；旧口径的机制用例（crossLibraryRecall、词典作用域、记忆墙、benchmark、audit-safety、inject-conflict）固定 `domainIsolation: false`。文档见 `docs/memory-semantics.md` §8.15–8.16 与 `docs/troubleshooting.md` §3.8、§3.55。
+
 ## [1.4.5] - 2026-12-01
 
 - 维护日志升级兼容：读取端接受缺少 `baseIdentity` 的旧格式记录（新版本不再因升级把老库判成损坏、每 5 分钟刷一条 `DSH_MEMU_MAINTENANCE_JOURNAL_INVALID`）；快照被外部替换时改为「恢复的图像胜过预写日志」——不重放旧日志，而是把 journal 隔离为 `*.superseded-*` 并按磁盘数据重新锚定，写入立即解锁（旧契约是永久拒绝，导致一次复制/重装/旧版写入就把库锁死）。锚点与数据对不上（无法验证内容）时仍 fail-closed，另提供显式修复动作「repair-maintenance-journal」，原件另存为 `*.repaired-*`，诊断页可直接点击。

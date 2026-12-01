@@ -9,6 +9,10 @@ process.env.DSH_HOME = home
 process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
 const state = await import('../lib/state.js')
+// 1.4.6 起默认「按域隔离」（settings.domainIsolation）。本文件的夹具假设
+// 「一个文件夹=一个库、只读当前库」，属于 1.4.5 口径下写成的机制用例；域隔离
+// 自己的行为见 tests/domain-isolation.test.mjs。
+state.updateSettings({ domainIsolation: false })
 const lexicon = await import('../lib/lexicon.js')
 const scope = await import('../lib/lexicon-scope.js')
 const memory = await import('../lib/memory.js')

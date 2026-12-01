@@ -611,6 +611,121 @@ test('a global interpreter is never borrowed, and a shim is caught by sys.prefix
   } finally { releaseRoot(root) }
 })
 
+test('a valid POSIX venv may link its interpreter outside engine', { skip: process.platform === 'win32' && 'POSIX interpreter symlinks' }, async () => {
+  const root = tempRoot('linked-python')
+  try {
+    seed(root, 'live')
+    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
+    const engine = fakeEngine(root)
+    const base = path.join(root, 'base-python')
+    fs.writeFileSync(base, 'base interpreter')
+    fs.unlinkSync(engine.python)
+    fs.symlinkSync(base, engine.python)
+    const calls = []
+    const created = await backup.createBackup({ pythonExec: fakeInterpreter(engine.venv, { calls }) })
+    assert.equal(fs.lstatSync(engine.python).isSymbolicLink(), true)
+    assert.ok(calls.every(call => call.cmd === engine.python), 'the venv path is invoked, not its resolved target')
+    assert.ok(fs.readFileSync(path.join(created.dir, 'libraries', 'lib-a.sqlite3'), 'latin1').includes('ENGINE-SNAPSHOT'))
+  } finally { releaseRoot(root) }
+})
+
+test('a prefix inside engine must belong to the exact candidate venv', async () => {
+  const root = tempRoot('sibling-prefix')
+  try {
+    seed(root, 'live')
+    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
+    fakeEngine(root)
+    const sibling = path.join(root, 'engine', '9.9.9', 'other-prefix')
+    fs.mkdirSync(sibling)
+    const calls = []
+    await assert.rejects(backup.createBackup({ pythonExec: fakeInterpreter(sibling, { calls }) }),
+      { code: 'DSH_MEMU_BACKUP_ENGINE_REQUIRED' })
+    assert.ok(calls.length > 0)
+    assert.ok(calls.every(call => call.args.length === 2), 'a sibling prefix cannot take a snapshot')
+    assert.equal(backup.scanBackups().length, 0)
+  } finally { releaseRoot(root) }
+})
+
+test('a venv directory resolving outside engine is refused before execution', async () => {
+  const root = tempRoot('escaped-venv')
+  try {
+    seed(root, 'live')
+    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
+    const outside = path.join(root, 'outside-engine')
+    const bin = path.join(outside, process.platform === 'win32' ? 'Scripts' : 'bin')
+    fs.mkdirSync(bin, { recursive: true })
+    fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'python.exe' : 'python3'), '')
+    const engineDir = path.join(root, 'engine', '9.9.9')
+    fs.mkdirSync(engineDir, { recursive: true })
+    const venv = path.join(engineDir, 'venv')
+    fs.symlinkSync(outside, venv, process.platform === 'win32' ? 'junction' : 'dir')
+    fs.writeFileSync(path.join(root, 'engine', 'current.json'), JSON.stringify({ version: '9.9.9', venv }))
+    const calls = []
+    await assert.rejects(backup.createBackup({ pythonExec: fakeInterpreter(venv, { calls }) }),
+      { code: 'DSH_MEMU_BACKUP_ENGINE_REQUIRED' })
+    assert.deepEqual(calls, [])
+  } finally { releaseRoot(root) }
+})
+
+test('failed interpreter probes are retried after an in-place repair without a reset', async () => {
+  const root = tempRoot('probe-retry')
+  try {
+    seed(root, 'live')
+    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
+    const engine = fakeEngine(root)
+    let healthy = false
+    let probes = 0
+    const healthyRun = fakeInterpreter(engine.venv)
+    const run = (cmd, args) => {
+      if (args.length === 2) {
+        probes += 1
+        if (!healthy) return { status: 0, stdout: JSON.stringify({ ok: false, prefix: engine.venv, error: 'temporary failure' }) }
+      }
+      return healthyRun(cmd, args)
+    }
+    await assert.rejects(backup.createBackup({ pythonExec: run }), { code: 'DSH_MEMU_BACKUP_ENGINE_REQUIRED' })
+    healthy = true
+    const created = await backup.createBackup({ pythonExec: run })
+    assert.ok(created.name)
+    assert.equal(probes, 2, 'even a transient repair with unchanged metadata gets a new probe')
+  } finally { releaseRoot(root) }
+})
+
+test('successful probes are reused until the interpreter or venv configuration changes', async () => {
+  const root = tempRoot('probe-refresh')
+  try {
+    seed(root, 'live')
+    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
+    const engine = fakeEngine(root)
+    const calls = []
+    const run = fakeInterpreter(engine.venv, { calls })
+    await backup.createBackup({ pythonExec: run })
+    await backup.createBackup({ pythonExec: run })
+    assert.equal(calls.filter(call => call.args.length === 2).length, 1)
+    fs.writeFileSync(engine.python, 'repaired interpreter')
+    await backup.createBackup({ pythonExec: run })
+    assert.equal(calls.filter(call => call.args.length === 2).length, 2)
+    fs.writeFileSync(path.join(engine.venv, 'pyvenv.cfg'), 'home = repaired-base')
+    await backup.createBackup({ pythonExec: run })
+    assert.equal(calls.filter(call => call.args.length === 2).length, 3)
+  } finally { releaseRoot(root) }
+})
+
+test('a failed snapshot invalidates a previously successful interpreter probe', async () => {
+  const root = tempRoot('snapshot-reprobe')
+  try {
+    seed(root, 'live')
+    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
+    const engine = fakeEngine(root)
+    const calls = []
+    await backup.createBackup({ pythonExec: fakeInterpreter(engine.venv, { calls }) })
+    await assert.rejects(backup.createBackup({ pythonExec: fakeInterpreter(engine.venv, { calls, snapshot: 'io-error' }) }),
+      { code: 'DSH_MEMU_BACKUP_SNAPSHOT_FAILED' })
+    await backup.createBackup({ pythonExec: fakeInterpreter(engine.venv, { calls }) })
+    assert.equal(calls.filter(call => call.args.length === 2).length, 2)
+  } finally { releaseRoot(root) }
+})
+
 test('an engine that cannot prove its snapshot fails the whole backup', async () => {
   for (const [snapshot, expected] of [
     ['io-error', /disk I\/O error/],
@@ -723,6 +838,7 @@ test('a real venv interpreter folds a real live WAL into the backup', async (t) 
     assert.equal(built.status, 0, 'the venv was created: ' + String(built.stderr || ''))
     const python = process.platform === 'win32' ? path.join(venv, 'Scripts', 'python.exe') : path.join(venv, 'bin', 'python3')
     assert.equal(fs.existsSync(python), true)
+    if (process.platform === 'linux') assert.equal(fs.lstatSync(python).isSymbolicLink(), true, 'the real Linux venv uses a base-interpreter symlink')
     fs.writeFileSync(path.join(root, 'engine', 'current.json'), JSON.stringify({ version, venv, python }))
 
     seed(root, 'real')

@@ -10,6 +10,22 @@ process.env.DSH_MEMU_MEMORY_HOME = home
 
 const state = await import('../lib/state.js')
 const { privateRecall, privateList } = await import('../lib/memory.js')
+// 1.4.6 起默认「按域隔离」（settings.domainIsolation）；本文件钉的是
+// crossLibraryRecall 这条 opt-in 机制本身（RRF、secret 排除、缺分数降级…），
+// 所以先固定回 1.4.5 的库隔离口径。域隔离的行为见 tests/domain-isolation.test.mjs。
+state.updateSettings({ domainIsolation: false })
+// 1.4.6 起默认「按域隔离」（settings.domainIsolation）；本文件钉的是
+// crossLibraryRecall 这条 opt-in 机制本身（RRF、secret 排除、缺分数降级…），
+// 所以先固定回 1.4.5 的库隔离口径。域隔离的行为见 tests/domain-isolation.test.mjs。
+state.updateSettings({ domainIsolation: false })
+// 1.4.6 起默认「按域隔离」（settings.domainIsolation）；本文件钉的是
+// crossLibraryRecall 这条 opt-in 机制本身（RRF、secret 排除、缺分数降级…），
+// 所以先固定回 1.4.5 的库隔离口径。域隔离的行为见 tests/domain-isolation.test.mjs。
+state.updateSettings({ domainIsolation: false })
+// 1.4.6 起默认「按域隔离」（settings.domainIsolation）；本文件钉的是
+// crossLibraryRecall 这条 opt-in 机制本身（RRF、secret 排除、缺分数降级…），
+// 所以先固定回 1.4.5 的库隔离口径。域隔离的行为见 tests/domain-isolation.test.mjs。
+state.updateSettings({ domainIsolation: false })
 
 test.after(() => {
   state.flushState()

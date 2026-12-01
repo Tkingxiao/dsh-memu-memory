@@ -165,7 +165,7 @@ test('a shadow joint-score mismatch returns the oracle ids and reaches binding d
   const binding = state.getSessionBinding(w.primary.sessionId)
   const gateKey = JSON.stringify([true, false, null, w.primary.sessionId,
     binding.memoryContext ?? null, binding.sceneTime ?? null, binding.scopeKey ?? null,
-    binding.domainOverride ?? binding.domain ?? null])
+    binding.domainOverride ?? binding.domain ?? null, memory.domainIsolationEnabled()])
   const context = service.getRtQueryView({ index: state.readPrivateIndex(w.primary.libraryId),
     libraryId: w.primary.libraryId, cacheKey: `cross:primary:${gateKey}`, isVisible: () => true })
   const original = context.view.queryPostings
@@ -199,7 +199,7 @@ test('evidence-only shadow differences retain source scores and reach binding di
   const binding = state.getSessionBinding(w.primary.sessionId)
   const gateKey = JSON.stringify([true, false, null, w.primary.sessionId,
     binding.memoryContext ?? null, binding.sceneTime ?? null, binding.scopeKey ?? null,
-    binding.domainOverride ?? binding.domain ?? null])
+    binding.domainOverride ?? binding.domain ?? null, memory.domainIsolationEnabled()])
   const context = service.getRtQueryView({ index: state.readPrivateIndex(w.primary.libraryId),
     libraryId: w.primary.libraryId, cacheKey: `cross:primary:${gateKey}`, isVisible: () => true })
   const original = context.view.queryPostings

@@ -38,3 +38,57 @@ test('knownBy is a character knowledge boundary, not a relationship score', asyn
   assert.equal((await memory.privateRecall({ exec: exec('a'), query: record.id })).files.length, 0)
   assert.ok(!(await memory.privateList({ exec: exec('a') })).files.some(file => file.name === record.id))
 })
+
+test('sidebar role scopes are inherited by writes and isolate recall, previews, anchors and worker catalogs', async () => {
+  const { buildAnchor, buildRecall } = await import('../lib/inject.js')
+  const { memoryCatalogEvent } = await import('../lib/private.js')
+  const cwd = path.join(home, 'role-scope-roundtrip')
+  for (const role of ['a', 'b']) {
+    const sessionId = 'role-scope-' + role
+    state.ensureSession(sessionId, { cwd })
+    await dispatch({}, 'setMemoryContext', { sessionId, context: { channelId: 'same-room', characterId: 'role-' + role, worldId: 'same-world', branchId: 'same-branch' } })
+    state.setSessionBinding(sessionId, { useGlobal: false })
+  }
+  state.updateSettings({ memoryBackend: 'agent' })
+  const a = await memory.privateRemember({ exec: exec('role-scope-a'), title: 'RoleScopeBeacon amber compass', content: 'RoleScopeBeacon: the amber compass is kept in the northern lighthouse.' })
+  const b = await memory.privateRemember({ exec: exec('role-scope-b'), title: 'RoleScopeBeacon violet violin', content: 'RoleScopeBeacon: the violet violin belongs to the southern theater.' })
+  assert.equal(a.entry.context.characterId, 'role-a', 'normal writes inherit the saved role without a model-supplied context')
+  assert.equal(b.entry.context.characterId, 'role-b')
+  for (const crossLibraryRecall of [false, true]) {
+    state.updateSettings({ crossLibraryRecall })
+    for (const [role, own, other] of [['a', a, b], ['b', b, a]]) {
+      const sessionId = 'role-scope-' + role
+      const binding = state.getSessionBinding(sessionId)
+      assert.deepEqual((await memory.privateRecall({ exec: exec(sessionId), query: own.id })).files.map(file => file.name), [own.id])
+      assert.equal((await memory.privateRecall({ exec: exec(sessionId), query: other.id })).files.length, 0)
+      assert.throws(() => memory.readMemoryByRef({ exec: exec(sessionId), id: other.id }), /not eligible/)
+      for (const purpose of ['automatic', 'explicit']) {
+        const recalled = await memory.privateRecall({ exec: exec(sessionId), query: 'RoleScopeBeacon', relevanceThreshold: 0, purpose })
+        assert.deepEqual(recalled.files.map(file => file.name), [own.id])
+      }
+      const preview = await dispatch({}, 'getSidebarState', { sessionId })
+      assert.deepEqual(preview.private.items.map(item => item.id), [own.id])
+      const listed = await memory.privateList({ exec: exec(sessionId), preferIndex: true })
+      assert.deepEqual(listed.files.map(file => file.name), [own.id])
+      const anchor = buildAnchor(binding, state.getSettings(), sessionId)
+      assert.ok(anchor.ids.includes(own.id))
+      assert.ok(!anchor.ids.includes(other.id))
+      const recall = await buildRecall(binding, 'RoleScopeBeacon', 1, state.getSettings(), exec(sessionId), sessionId)
+      assert.ok(recall.ids.includes(own.id))
+      assert.ok(!recall.ids.includes(other.id))
+      const catalog = JSON.stringify(memoryCatalogEvent({ ...binding, sessionId }))
+      assert.ok(catalog.includes(own.id))
+      assert.ok(!catalog.includes(other.id))
+    }
+  }
+})
+
+test('choosing a role does not relabel or delete existing unscoped memories', async () => {
+  state.updateSettings({ crossLibraryRecall: false })
+  const sessionId = 'legacy-scope'
+  const original = state.ensureSession(sessionId, { cwd: path.join(home, 'legacy-scope') })
+  const old = await memory.privateRemember({ exec: exec(sessionId), title: 'Unscoped shared note', content: 'A note written before the conversation has any role boundary.' })
+  await dispatch({}, 'setMemoryContext', { sessionId, context: { characterId: 'role-a' } })
+  assert.deepEqual((await memory.privateRecall({ exec: exec(sessionId), query: old.id })).files.map(file => file.name), [old.id])
+  assert.deepEqual(state.loadPrivateIndex(original.libraryId).entries[old.id].context, {})
+})

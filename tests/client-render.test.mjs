@@ -565,6 +565,102 @@ test('the sidebar context-scope card cannot be flex-shrunk and keeps a two-colum
   assert.match(src, /\.dshm-scope-form\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/, 'four scope fields must wrap into two readable columns')
 })
 
+test('the sidebar scope form follows its saved conversation context and refreshes after saving', async () => {
+  const answer = structuredClone(RPC_ANSWERS.getSidebarState)
+  answer.binding.memoryContext = { characterId: 'role-a', worldId: 'shared-world' }
+  const ctx = fakeCtx({ answers: { getSidebarState: answer } })
+  globalThis.__dshMemuExports.apply(ctx)
+  const tab = registrations.filter(item => item.slot === 'sidebar.right.pane.tab').at(-1)
+  const wrapper = tab.component({ ctx, t: key => key, sessionId: 'probe-session' })
+  const first = await renderPage(wrapper.type, wrapper.props, undefined, { remount: true })
+  for (const effect of first.effects) effect.fn()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const readScope = async () => {
+    const view = await renderPage(wrapper.type, wrapper.props)
+    let scope
+    walkNodes(view.tree, node => {
+      if (node.type?.name !== 'ContextScope') return
+      scope = node
+      return false
+    })
+    assert.ok(scope, 'the real sidebar must contain the scope form')
+    return scope
+  }
+  const a = await readScope()
+  assert.equal(typeof a.props.onChanged, 'function', 'saving the scope must refresh this sidebar immediately')
+  assert.equal(a.props.key, JSON.stringify(['probe-session', answer.binding.memoryContext]))
+  answer.binding.memoryContext = { characterId: 'role-b', worldId: 'shared-world' }
+  await a.props.onChanged()
+  const b = await readScope()
+  assert.equal(b.props.binding.memoryContext.characterId, 'role-b')
+  assert.notEqual(b.props.key, a.props.key, 'uncontrolled inputs must remount when the persisted context changes')
+})
+
+function contextScopeHarness({ binding = { libraryId: 'lib-1', memoryContext: {} }, call, onChanged = async () => {} } = {}) {
+  const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const definition = source.slice(source.indexOf('    function ContextScope('), source.indexOf('    function SessionActionsPanel('))
+  const cleanups = [], notices = [], notifications = []
+  const runtime = {
+    useState: value => [value, next => notices.push(next)],
+    useRef: value => ({ current: value }),
+    useEffect: fn => { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup) },
+  }
+  const Component = new Function('React', 'h', 'Button', 'notifyMemoryWrite', 'FormData', definition + '\nreturn ContextScope')(
+    runtime, makeElement, 'button', (...args) => notifications.push(args), class { constructor(values) { this.get = key => values[key] } },
+  )
+  const tree = Component({ binding, sessionId: 'scope-session', call, onChanged, t: key => key })
+  let form
+  walkNodes(tree, node => { if (node.type === 'form') form = node })
+  return { notices, notifications, unmount: () => cleanups.forEach(fn => fn()),
+    submit: values => form.props.onSubmit({ preventDefault() {}, currentTarget: values }) }
+}
+
+test('scope saves verify the returned context and preserve fields not shown by the form', async () => {
+  const calls = [], order = []
+  const memoryContext = { characterId: 'role-a', speakerId: 'human', knownBy: ['role-a'], occurredAt: '2026-12-01T08:00:00.000Z' }
+  const form = contextScopeHarness({ binding: { libraryId: 'lib-1', memoryContext, sceneTime: '2026-12-01T08:00:00.000Z' },
+    call: async (method, payload) => { calls.push({ method, payload }); return { memoryContext: payload.context } },
+    onChanged: async () => order.push('refresh'),
+  })
+  await form.submit({ characterId: ' role-b ', worldId: 'story' })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].method, 'setMemoryContext')
+  assert.deepEqual(calls[0].payload, { sessionId: 'scope-session',
+    context: { ...memoryContext, channelId: '', characterId: 'role-b', worldId: 'story', branchId: '' }, sceneTime: '2026-12-01T08:00:00.000Z' })
+  assert.deepEqual(order, ['refresh'])
+  assert.deepEqual(form.notifications, [['context', 'lib-1']])
+  assert.equal(form.notices.at(-1), 'saved')
+})
+
+test('scope save mismatches and failed refreshes never report success', async () => {
+  for (const mismatched of [true, false]) {
+    const form = contextScopeHarness({
+      call: async (_method, payload) => ({ memoryContext: mismatched ? { characterId: 'role-a' } : payload.context }),
+      onChanged: async () => false,
+    })
+    await form.submit({ characterId: 'role-b' })
+    assert.ok(!form.notices.includes('saved'), 'an acknowledged request alone does not prove the scope was applied')
+    assert.ok(form.notices.some(value => value === 'contextNotApplied' || value === 'contextRefreshFailed'))
+  }
+})
+
+test('an unmounted scope form cannot refresh another conversation or publish late feedback', async () => {
+  for (const failed of [false, true]) {
+    let resolve, reject, refreshed = 0
+    const reply = new Promise((yes, no) => { resolve = yes; reject = no })
+    const form = contextScopeHarness({ call: () => reply, onChanged: async () => { refreshed++ } })
+    const pending = form.submit({ characterId: 'role-a' })
+    form.unmount()
+    const before = form.notices.slice()
+    if (failed) reject(new Error('old session failure'))
+    else resolve({ memoryContext: { characterId: 'role-a' } })
+    await pending
+    assert.equal(refreshed, 0)
+    assert.deepEqual(form.notices, before)
+  }
+})
+
 test('consolidation alerts keep identity separate from actions when expanded', async () => {
   const ctx = fakeCtx()
   globalThis.__dshMemuExports.apply(ctx)
