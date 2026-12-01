@@ -73,6 +73,20 @@ test('cause chains and stack call sites survive while arbitrary exception prose 
   assert.match(context.diagnosticError(new Error('original-dialogue-value')).message, /withheld/)
 })
 
+test('redacted file URL call sites survive repeated diagnostic projections', () => {
+  for (const location of [pathToFileURL(path.join(home, 'loader.js')).href, 'file://<data>/loader.js', 'file://<user>/loader.js', 'file://<plugin>/loader.js']) {
+    const error = new Error('original-dialogue-value')
+    error.stack = `Error: original-dialogue-value\n    at original-dialogue-value (${location}:12:3)`
+    const shaped = context.diagnosticError(error)
+    assert.match(shaped.stack, /loader\.js:12:3/)
+    const repeated = context.diagnosticError(context.diagnosticError(shaped))
+    assert.equal(repeated.stack, shaped.stack)
+    assert.equal(context.diagnosticValue({ stack: shaped.stack }).stack, shaped.stack)
+    assert.ok(!JSON.stringify(repeated).includes('original-dialogue-value'))
+    assert.ok(!repeated.stack.includes(home))
+  }
+})
+
 test('technical words never authorize free exception, cause, detail or process output', () => {
   const body = 'original-dialogue-value with private facts and an unlabelled credential'
   for (const prefix of ['worker:', 'runtime:', 'engine:', 'vector:', 'python:', 'failed to load runtime;', 'ModuleNotFoundError:', 'ENOENT:']) {

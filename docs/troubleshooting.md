@@ -26,6 +26,8 @@
 面板不刷新 → §3.5                  UI 错位 / 悬停提示没了 → §3.6
 提示词改了不生效 → §3.7            引擎装不上 / 检索变差 → §3.8
 Linux 备份误报 venv 在 engine 外 / 修复后仍备份失败 → §3.8
+Windows 完整备份显示 unknown / 删除误报 redirected path → §3.8
+诊断报告多次读取后丢失调用栈文件与行号 → §3.45
 待复核的记忆被用上 → §3.9          改了没反应 / 没有 memu_* → §3.10
 待发区冒出整理提示 → §3.11         新对话读不到文件夹记忆 → §3.12
 注入整段没了 → §3.13               日期语义错 / 看不见日期 → §3.14
@@ -151,6 +153,8 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 **守卫**：`tests/engine.test.mjs`、`tests/backup.test.mjs`；排查按 §9.3。
 
 **Linux 备份误拒绝正常 venv**：`venv/bin/python3` 常是指向系统基础解释器的符号链接，不能用解释器的 realpath 必须位于 `engine/` 来判定隔离。`lib/backup.js` 调用 venv 内路径，并校验 venv 目录 realpath 在 `engine/` 内、运行时 `sys.prefix` 与该候选 venv 一致且能导入 sqlite3；指向 engine 外的 venv 目录、全局 prefix 或其它候选的 prefix 仍拒绝。失败探测不缓存，解释器或 `pyvenv.cfg` 指纹改变、快照失败时丢弃成功缓存。守卫：`tests/backup.test.mjs` 的符号链接、越界目录、错误 prefix、原地修复与缓存失效用例；设置 `DSH_MEMU_BACKUP_REAL_ENGINE=1` 可验真实 venv + WAL 在线快照。无需复制 Python 二进制，也不退回直接复制非空数据库。
+
+**Windows 短路径别名误判为重定向**：临时目录可能经过 `RUNNER~1` 等 8.3 路径，native realpath 返回长名，不能与未解析的配置路径直接比字符串。`lib/backup.js:isBackupDirectoryPath` 只解析配置数据根目录，再要求备份位于其真实 `backups/<name>` 位置；`backups/` 和备份条目的符号链接或 junction 仍不计为完整，也不删除。守卫：`tests/backup.test.mjs` 的 canonical aliases 与 redirected backups root 用例。
 
 **「fetch failed」怎么读（2026-12）**：`lib/managed-runtime.js` 下载 uv 用的是 Node 内置 fetch，`TypeError: fetch failed` 只是外壳，真实原因在 `cause.code`（`ECONNRESET` / `UND_ERR_CONNECT_TIMEOUT` / `ENOTFOUND` / 证书错误）。安装日志现在逐源打印结果并带 cause。国内镜像（USTC `github-release/astral-sh/uv`、`python-build-standalone`）**只保留最新 tag**，所以默认 pinned 的 `0.13.6` / `3.12.14` 在镜像里根本不存在：要么在设置页开「允许镜像提供最新版本」（改用镜像 `sha256.sum` 校验），要么 `apt install python3-pip` 后用 `DSH_MEMU_PYTHON` 指定系统解释器。平台/架构不对（比如 musl 被当成 glibc）用 `DSH_MEMU_LIBC` 纠正；不支持的架构会在下载前就报明确错误。**守卫**：`tests/engine-sources.test.mjs`（源顺序、平台与 musl、摘要/latest 解析、cause 透传）、`tests/managed-runtime.test.mjs`（全源失败时错误必须列出每个源与真实 cause）。
 
@@ -825,6 +829,8 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 - **落盘位置**：`~/.dsh/dsh-memu-memory/diagnostics/events.jsonl`（2MB 轮转到 `events.1.jsonl`），与 `logs/activity.jsonl` 分开；同一 `(scope, code, message)` 60 秒内只累加 `count`，维修动作无论成功失败都记一行 `MEMU_DIAGNOSTIC_REPAIRED` / `MEMU_DIAGNOSTIC_REPAIR_FAILED`。
 
 **自己查的顺序**：先看诊断页环境自检的红项（它们决定"能不能修"），再看诊断记录里最新一条的 `detail`——`stderrTail` / `changedFields` / `busy.owner`+`busy.ageMs` 通常直接点名坏在哪。锁类问题不要手动删 `*.lock`：诊断页的「释放遗留锁」会先核对 pid 是否还活着、锁是否超过 60 秒，只清能证明是遗弃的（手动删可能拆掉另一个插件副本正在用的事务）。
+
+**调用栈在反复读取后丢失**：Linux 的 `file:///home/<用户名>/…` 脱敏为 `file://<user>/…`，二次投影仍须识别该文件位置，不能只接受原始 `file:///` 前缀。`lib/diagnostic-context.js:stackFrames` 同时识别原始与已脱敏前缀，继续移除异常正文和函数显示名。守卫：`tests/diagnostic-report.test.mjs` 的 redacted file URL 重复投影用例，以及 `diagnostic-wiring`、`inject-guide` 的实际调用点断言。
 
 **守卫**：`tests/diagnostics.test.mjs`（去重计数、独立落盘、脱敏、告警确认后不再弹、修复双向记账、锁四种遗弃判据、三种摘要算法兼容、镜像漂移 vs 身份变更）、`tests/environment-check.test.mjs`（缺什么报什么、安全/手动分组、`confirmed` 门禁）、`tests/client-render.test.mjs` 的逐页探针（14 页）。
 

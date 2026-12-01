@@ -11,6 +11,7 @@
 - 补齐域过滤的读取入口：精确原文、锚点及冲突扩展、压缩回放、日期/承诺提醒、cue、整理 worker 的目录/预召回/短期简报均与角色 context 取交集；提醒先过滤再占限额。RT 热路径修正 mixed 跨库读取，隔离开关进入记忆/列表/词典派生缓存键。
 - 同域词典不再依赖所在库有普通记忆；POSIX 项目路径保留大小写，Windows 盘符与 UNC 仍忽略大小写。
 - Linux 备份允许正常的 venv Python 符号链接，以候选 venv 的真实目录与运行时 `sys.prefix` 判定隔离；失败探测不缓存，原地修复解释器/配置或快照失败后重新校验，仍只用 SQLite 在线备份，不借用全局 Python、不直接复制非空库。
+- 跨平台发布验证补齐两处兼容：Windows 数据根目录的 8.3 短路径别名不再把完整备份误判为重定向，备份目录与子目录的链接仍拒绝；Linux 用户目录脱敏后的 `file://<user>/…` 调用栈在再次投影、复制诊断报告时保留文件与行号。
 - 新增与扩展 `tests/domain-isolation.test.mjs`、`tests/backup.test.mjs` 回归；旧口径的机制用例（crossLibraryRecall、词典作用域、记忆墙、benchmark、audit-safety、inject-conflict）固定 `domainIsolation: false`。文档见 `docs/memory-semantics.md` §8.15–8.16 与 `docs/troubleshooting.md` §3.8、§3.55。
 
 ## [1.4.5] - 2026-12-01

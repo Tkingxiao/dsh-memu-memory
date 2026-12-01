@@ -128,6 +128,48 @@ function statusOf(name) {
   return entry ? entry.status : null
 }
 
+test('backup guards accept canonical aliases of the configured data root', async (t) => {
+  const root = tempRoot('root-alias')
+  const nativeRealpath = fs.realpathSync.native
+  const realRoot = nativeRealpath(root)
+  const canonical = path.join(path.dirname(realRoot), path.basename(realRoot) + '-canonical')
+  t.mock.method(fs.realpathSync, 'native', (file, ...args) => {
+    const real = nativeRealpath(file, ...args)
+    const relative = path.relative(realRoot, real)
+    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative)) ? path.join(canonical, relative) : real
+  })
+  try {
+    seed(root, 'root alias')
+    const keep = await backup.createBackup({ keep: 10 })
+    const drop = await backup.createBackup({ keep: 10 })
+    assert.equal(statusOf(keep.name), 'complete')
+    assert.equal(statusOf(drop.name), 'complete')
+    assert.equal(backup.deleteBackupEntry(drop.name).deleted, drop.name)
+    assert.equal(fs.existsSync(drop.dir), false)
+    assert.equal(fs.existsSync(keep.dir), true)
+    assert.deepEqual(backup.pruneBackups({ keep: 0 }).deleted, [keep.name])
+  } finally {
+    t.mock.restoreAll()
+    releaseRoot(root)
+  }
+})
+
+test('a redirected backups root is never counted or deleted', async () => {
+  const root = tempRoot('redirected-root')
+  try {
+    seed(root, 'linked root')
+    const created = await backup.createBackup({ keep: 10 })
+    const backups = path.join(root, 'backups')
+    const outside = path.join(root, 'redirected-backups')
+    fs.renameSync(backups, outside)
+    fs.symlinkSync(outside, backups, process.platform === 'win32' ? 'junction' : 'dir')
+    assert.equal(statusOf(created.name), 'unknown')
+    assert.throws(() => backup.deleteBackupEntry(created.name), /redirected path/)
+    assert.deepEqual(backup.pruneBackups({ keep: 0 }).deleted, [])
+    assert.ok(fs.existsSync(path.join(outside, created.name, 'state.json')))
+  } finally { releaseRoot(root) }
+})
+
 test('retention keeps only the newest three complete backups', async () => {
   const root = tempRoot('keep3')
   try {
