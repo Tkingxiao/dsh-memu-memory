@@ -825,7 +825,7 @@ test('backup checkpoint hooks and snapshot copying run under the same maintenanc
 
 test('independent writer processes serialize patch sequences without losing either prepared intent', async () => {
   journalFixture()
-  const source = 'const ledger = await import("./lib/maintenance-ledger.js"); for (let i = 0; i < 8; i++) ledger.mutateMaintenanceLedger(data => { data.items[process.argv[1] + i] = { state: "inflight", applyIntent: { action: process.argv[1] }, lease: { jobId: process.argv[1] + i, until: "2027-01-01T00:00:00.000Z" } }; });'
+  const source = 'const ledger = await import("./lib/maintenance-ledger.js"); const { retryStoreWrite } = await import("./lib/paths.js"); for (let i = 0; i < 8; i++) await retryStoreWrite(() => ledger.mutateMaintenanceLedger(data => { data.items[process.argv[1] + i] = { state: "inflight", applyIntent: { action: process.argv[1] }, lease: { jobId: process.argv[1] + i, until: "2027-01-01T00:00:00.000Z" } }; }));'
   const run = name => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['--import', './tests/loader-register.mjs', '--input-type=module', '-e', source, name],
       { cwd: process.cwd(), env: { ...process.env, DSH_MEMU_HOME: home, DSH_MEMU_MEMORY_HOME: home }, stdio: ['ignore', 'ignore', 'pipe'], timeout: 30_000 })

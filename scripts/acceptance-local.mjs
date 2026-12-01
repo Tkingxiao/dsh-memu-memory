@@ -564,9 +564,13 @@ await auto('E-9', 'the sidebar hears about a write no other reload announced', a
   assert.equal(typeof second.stamp, 'string', 'the fingerprint is a string this process did not have to write')
   // The counter lives in module memory, so a write from another instance moves the
   // fingerprint and nothing else — that is the case the sidebar used to miss.
-  fs.writeFileSync(path.join(home, 'index', lib.id + '.json'), JSON.stringify(state.loadPrivateIndex(lib.id), null, 2))
+  const external = state.loadPrivateIndex(lib.id)
+  external.entries['mem-e9-external'] = { id: 'mem-e9-external', content: 'written by another instance', layer: 'long_term', status: 'active' }
+  fs.writeFileSync(path.join(home, 'index', lib.id + '.json'), JSON.stringify(external, null, 2))
   const third = await dispatch({}, 'getSidebarState', { sessionId: 'sess-e9', revisionOnly: true })
+  assert.equal(third.revision, second.revision, 'an external write does not change the in-process revision')
   assert.notEqual(third.stamp, second.stamp, 'a write from outside this module still changes the fingerprint')
+  assert.equal(state.loadPrivateIndex(lib.id).entries['mem-e9-external']?.content, 'written by another instance')
   return 'revision ' + first.revision + ' -> ' + second.revision + ', stamp moved across instances'
 })
 
