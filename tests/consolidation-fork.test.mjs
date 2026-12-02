@@ -14,6 +14,7 @@ const state = await import('../lib/state.js')
 const activity = await import('../lib/activity-log.js')
 const ledger = await import('../lib/consolidation-ledger.js')
 const graph = await import('../lib/graph.js')
+const { snapshotHash } = await import('../lib/consolidation-snapshot.js')
 const forkModel = await import('../lib/fork-model.js')
 const { dataDir, setWarnSink } = await import('../lib/paths.js')
 const { retireWorker } = await import('../lib/worker-pool.js')
@@ -174,6 +175,48 @@ function host({ live = false, whenIdle = null, parentOptions = { provider: 'test
   }
   return ctx
 }
+
+test('a cursor ahead of the transcript recovers only from a matching checked snapshot and processes the new tail', async () => {
+  const id = 'cursor-verified-recovery'
+  const binding = state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
+  const ctx = host({ live: true, transcriptSize: 12, extraEvents: [{ seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Remember that the battery repair is scheduled for Friday.' }] } }] })
+  const events = (await ctx.get('sessionQuery').readSession(id)).events
+  const snapshot = { fromSeq: 0, throughSeq: 2, eventCount: 3, hash: snapshotHash(events, 0, 2) }
+  ledger.beginJob({ sessionId: id, jobId: 'verified-original', snapshot, binding })
+  assert.equal(ledger.completeJob({ sessionId: id, jobId: 'verified-original', snapshot, covered: snapshot, status: 'completed' }).advanced, true)
+  state.setSessionBinding(id, { lastSleepSeq: 11902 })
+  const result = await requestPrivateConsolidation(ctx, id)
+  assert.equal(result.ok, true, result.error)
+  assert.notEqual(result.skipped, 'no-new-events')
+  assert.equal(result.snapshot.fromSeq, 3)
+  assert.equal(state.getSessionBinding(id).lastSleepSeq, 11)
+  assert.equal(ledger.sessionState(id).checked.throughSeq, 11)
+  const recovery = activity.listEvents({ sessionId: id, kind: 'check' }).find(event => event.detail?.reasonCode === 'cursor-recovered')
+  assert.equal(recovery.detail.previousSeq, 11902)
+  assert.equal(recovery.detail.throughSeq, 2)
+})
+
+for (const defect of ['missing', 'changed', 'incomplete', 'active-lease']) test('an ahead cursor preserves data without a proven recovery point: ' + defect, async () => {
+  const id = 'cursor-unverified-' + defect
+  const binding = state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
+  const ctx = host({ live: true })
+  if (defect !== 'missing') {
+    const events = (await ctx.get('sessionQuery').readSession(id)).events
+    const snapshot = { fromSeq: 0, throughSeq: 2, eventCount: defect === 'incomplete' ? 4 : 3, hash: defect === 'changed' ? 'not-the-source-hash' : snapshotHash(events, 0, 2) }
+    ledger.beginJob({ sessionId: id, jobId: id, snapshot, binding })
+    ledger.completeJob({ sessionId: id, jobId: id, snapshot, covered: snapshot, status: 'completed' })
+    if (defect === 'active-lease') ledger.beginJob({ sessionId: id, jobId: 'other-job', snapshot, binding })
+  }
+  state.setSessionBinding(id, { lastSleepSeq: 11902 })
+  const before = ledger.sessionState(id)
+  const result = await requestPrivateConsolidation(ctx, id)
+  assert.equal(result.ok, false)
+  assert.equal(result.settled, false)
+  assert.equal(result.reasonCode, 'cursor-ahead-of-snapshot')
+  assert.equal(state.getSessionBinding(id).lastSleepSeq, 11902)
+  assert.equal(ctx.rec.created.length, 0)
+  assert.deepEqual(ledger.sessionState(id), before)
+})
 
 for (const runner of ['fork', 'worker']) test(`${runner} entity review inherits its conversation model and verifies decisions without moving transcript state`, async () => {
   state.updateSettings({ consolidationRunner: runner, consolidationModelMode: 'host', consolidationModel: 'maintenance/other', consolidationReasoningEffort: 'low' })

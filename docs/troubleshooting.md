@@ -58,6 +58,7 @@ mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3
 库从列表消失但仍在写入 / 召回正常 → §3.46
 同名新会话整段没有规则消息 / 锚点迟到很久 → §3.47
 欠账一直提醒却不结案 / 过期草稿越积越多 → §3.48
+维护一直 no-inherited-route / 整理一直 no-new-events → §3.53
 侧栏记忆开关关了没效果（刷新变回开 / 照样注入）→ §3.50
 打开侧栏/WebUI 要等、进去先空白 → §3.51
 归档/永久删除等待久、备份越大越慢 → §3.51
@@ -962,6 +963,10 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 定位链路：cycle.runMaintenancePass → maintenance-ledger → sourceEvidence → tool-free review → 逐项证据/内容与父作用域版本验收 → privateUpdate → 回读/intent恢复。memu_status的maintenance行显示当前绑定库pending/deferred/blocked/retry及原因；缺证据不是已兑现。历史审计先运行 scripts/audit-memory-lifecycle.mjs --help，明确指定home，仅读不写。
 
 **活动日志判读（2026-12-02）**：`reason: commitment-overdue` 是入队原因，不是复查受阻的原因。新的「维护复查」活动同时带 `blockedReason`、`reviewResult`、`nextReviewAt` 与 `retryAt`，例如 `read-only-restriction-unproven` 表示不能证明子代理的空工具限制已安装，`no-inherited-route` 表示没有可继承的模型路由。原日志只显示 `blocked` 时，不能据此反推具体宿主故障；查当前库的 maintenance 状态或等待下一次带原因的记录。`deferred` 的细分结果区分没有证据与证据未变；按持久化时间退避，不会标成已完成，也不因每次扫描重建子代理。日志不记录源对话或模型异常正文。
+
+**旧绑定与超前游标（2026-12-03，0.2.2-rc.5 现场）**：同库按登记顺序取第一条 binding，会反复选中已经不在宿主目录中的旧会话；其它会话虽然提供了证据，旧会话没有 events 和路由，复查仍报 `no-inherited-route`。`maintenance-runner` 现按最近活跃排序，优先会话不可读时将复查与事件路由一起转交同库有资格的可读会话；`maintenance-review` 优先读取公开 `session.requestHeader().config`，再读 options 和历史请求，不 resume 父会话、不猜默认模型。换源可重开旧的路由/快照阻塞，但在途租约和持久应用意图固定原会话。
+
+现场另见 `lastSleepSeq=11902`，现有日志只到 `7585`，自动整理因此错误返回 `no-new-events`。`private.js` 在判断新事件前核对账本已完成段：边界、事件数和 `snapshotHash` 必须与现有原文完全一致，且没有有效租约，才能将超前兼容游标恢复到已核验边界，再正常逐窗整理；不删除记忆、不丢弃账本。无凭证、原文改变、范围不完整或仍有租约时报告 `cursor-ahead-of-snapshot` 并退避，不能标成完成。正常游标仍只前进。守卫：`tests/maintenance.test.mjs` 的旧绑定/可读源/请求路由/换源重试/意图固定，以及 `tests/consolidation-fork.test.mjs` 的凭证恢复和拒绝猜测用例。
 
 `inbound 无批次 · human=false · waiting=N` 只说明有排队输入，却没有本步可召回的新批次，不足以证明召回失败。新的明细用 `recallable`、`awaitingNativeAdmission` 与 `memoryAdmitted` 区分可召回项、尚未获宿主证明的原生输入及已有记忆接纳凭据的输入；等待人类消息接纳是 info / ok，保留原队列，不冒充新用户输入。真实召回失败仍 warn 并写 binding 的 `lastRecallError`。`actual=unverified` 则表示记忆块的真实 token 用量尚未单独核验；整请求的缓存读取/提示 token 不能拿来判定记忆块超预算。相关守卫见 `tests/maintenance.test.mjs`、`tests/inbound.test.mjs` 与 `tests/turn-token-budget.test.mjs`。
 

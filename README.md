@@ -27,7 +27,7 @@
 
 It is **local-first by default**. The default `agent` backend stores full text in JSON indexes and recalls lexically — no Python, no embedding service, no API key. The `api` backend switches recall to the optional, pinned MemU engine (vector search). MemU is a plugin for people who want it, not a requirement for the plugin to start.
 
-> **Version:** 1.4.7. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
+> **Version:** 1.4.8. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
 
 ## Screenshots
 
@@ -76,6 +76,8 @@ All screenshots are the real WebUI on isolated example data, not anyone's memori
 ### Lifecycle maintenance and media delivery
 
 An independent maintenance queue can review existing open commitments, unfinished threads and ended validity windows even without a new conversation turn. It obeys private scope and disclosure boundaries, rotates work fairly, records insufficient evidence, and uses a tool-free reviewer followed by revision-checked application. Deadline passage alone never proves an unfulfilled promise. Assistant-only completion claims require confirmation. `memu_status` reports the bound library's queue counts; background model review follows `sleepConsolidation`.
+
+Reviews prefer recently active eligible conversations and inherit the live request's model route, falling back to a readable conversation in the same authorized library when an old session is unavailable. If a consolidation cursor exceeds the current transcript, recovery requires an exact match to a completed ledger snapshot; without that proof, the plugin reports `cursor-ahead-of-snapshot` and leaves the cursor unchanged.
 
 `open_loop` no longer invents a commitment or borrows an event date as a deadline. Update patches keep omitted fields; `clear_commitment_due` and `clear_commitment` provide explicit clearing through the host's single-type tool schema. Media bytes remain SHA-deduplicated, while each message occurrence keeps its identity: duplicate display rows merge within a block, new messages can resend the same image, and only displayed occurrences are consumed after host admission.
 

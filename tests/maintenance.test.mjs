@@ -21,7 +21,7 @@ test.beforeEach(() => {
   process.env.DSH_MEMU_MEMORY_HOME = home
   process.env.DSH_MEMU_HOME = home
   activity.resetActivityLogCache()
-  state.updateSettings({ sleepConsolidation: true, consolidationModelMode: 'inherit' })
+  state.updateSettings({ sleepConsolidation: true, consolidationModelMode: 'inherit', consolidationReasoningEffort: 'inherit' })
 })
 test.after(() => { for (const dir of homes) fs.rmSync(dir, { recursive: true, force: true }) })
 
@@ -40,11 +40,11 @@ const eventsFor = text => [
   { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Acknowledged the battery repair update.' }] } } },
   { seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } },
 ]
-function host({ transcript = eventsFor('I completed the repair battery task this morning.'), answer, restrict = 'safe', archived = [], beforeReply = null, reason = 'completed', toolAttempt = false } = {}) {
+function host({ transcript = eventsFor('I completed the repair battery task this morning.'), parent = { options: { provider: 'test', model: 'test' } }, answer, restrict = 'safe', archived = [], beforeReply = null, reason = 'completed', toolAttempt = false } = {}) {
   const handlers = new Set(), records = new Map()
   const seen = { created: [], followups: [], restrictions: [], reads: [], disposed: [], parentFollowups: 0 }
   const agents = {
-    get(id) { return records.get(id) || { options: { provider: 'test', model: 'test' }, followup() { seen.parentFollowups++ } } },
+    get(id) { return records.get(id) || (typeof parent === 'function' ? parent(id) : parent) },
     async create(spec) {
       seen.created.push(spec)
       assert.equal(spec.meta.agentPreset, null)
@@ -88,6 +88,72 @@ function host({ transcript = eventsFor('I completed the repair battery task this
 }
 function keepOpen(task) { const item = task.assigned[0]; return { results: [{ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'keep_open' }] } }
 function rows() { return Object.values(ledger.loadMaintenanceLedger().items) }
+
+function share(binding, sessionId, lastTurnAt) {
+  state.ensureSession(sessionId, { cwd: path.join(home, 'a'), libraryId: binding.libraryId, agentPreset: 'must-never-mount' })
+  return state.setSessionBinding(sessionId, { useLibrary: true, lastTurnAt: iso(lastTurnAt) })
+}
+
+test('maintenance selects a recently active session ahead of more than four stale bindings', async () => {
+  const binding = library(); put(binding)
+  for (let i = 0; i < 5; i++) share(binding, 'stale-' + i, NOW - 5 * DAY)
+  share(binding, 'current-session', NOW - 60_000)
+  const ctx = host({ parent: id => id === 'current-session' ? { options: { provider: 'current', model: 'current-model' } } : null,
+    transcript: id => { if (id !== 'current-session') throw new Error('session "' + id + '" not found'); return eventsFor('I completed the repair battery task this morning.') } })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  assert.equal(rows()[0].sessionId, 'current-session')
+  assert.equal(ctx.seen.created[0].agentOptions.provider, 'current')
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.closed_by, 'current-session')
+})
+
+test('an unreadable preferred session falls back to a readable session and its recorded route', async () => {
+  const binding = library(); put(binding)
+  share(binding, 'missing-newest', NOW - 60_000)
+  const route = { provider: 'recorded', model: 'recorded-model', reasoningEffort: 'high', maxTokens: 4096 }
+  const ctx = host({ parent: null, transcript: id => {
+    if (id === 'missing-newest') throw new Error('session "missing-newest" not found')
+    return [...eventsFor('I completed the repair battery task this morning.'), { seq: 3, type: 'request/header', data: { header: { config: route } } }]
+  } })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  assert.equal(rows()[0].sessionId, binding.sessionId)
+  assert.deepEqual(ctx.seen.created[0].agentOptions, route)
+  assert.equal(state.getSessionBinding('missing-newest').sessionGone, undefined, 'a failed read never deletes or disables its binding')
+})
+
+test('maintenance inherits the live request header instead of stale parent options', async () => {
+  const binding = library(); put(binding)
+  const route = Object.freeze({ provider: 'selected', model: 'selected-model', reasoningEffort: 'low', maxTokens: 8192 })
+  const ctx = host({ parent: { agent: { options: { provider: 'old', model: 'old-model' }, session: { requestHeader: () => ({ config: route }) } } } })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  assert.deepEqual(ctx.seen.created[0].agentOptions, route)
+})
+
+test('a changed review session reopens an old route block before its cooldown without guessing a model', async () => {
+  const binding = library(); put(binding)
+  const ctx = host({ parent: null })
+  assert.equal((await runner.runMaintenancePass(ctx, { now: NOW })).blocked, 1)
+  assert.equal(rows()[0].blockedReason, 'no-inherited-route')
+  assert.equal(ctx.seen.created.length, 0)
+  share(binding, 'new-review-session', NOW)
+  const recovered = host({ parent: id => id === 'new-review-session' ? { options: { provider: 'new', model: 'new-model' } } : null })
+  assert.equal((await runner.runMaintenancePass(recovered, { now: NOW + 1 })).applied, 1)
+  assert.equal(rows()[0].sessionId, 'new-review-session')
+})
+
+test('rescans never retarget an active maintenance lease or a prepared apply intent', () => {
+  const candidate = { libraryId: 'fixture-lib', memoryId: 'fixture-memory', reason: 'commitment-review', entryRevision: 'revision', sessionId: 'original' }
+  ledger.syncMaintenanceCandidates([candidate], { now: NOW })
+  const item = ledger.claimMaintenanceItem(rows()[0].key, { now: NOW, entryRevision: 'revision' })
+  ledger.syncMaintenanceCandidates([{ ...candidate, sessionId: 'new-session' }], { now: NOW + 1 })
+  assert.equal(rows()[0].sessionId, 'original')
+  ledger.patchMaintenanceItem(item.key, item.lease.jobId, { lease: null, applyIntent: { scopeGeneration: 'original-scope' } })
+  ledger.syncMaintenanceCandidates([{ ...candidate, sessionId: 'new-session' }], { now: NOW + DAY })
+  assert.equal(rows()[0].sessionId, 'original')
+  assert.deepEqual(rows()[0].applyIntent, { scopeGeneration: 'original-scope' })
+})
 
 test('production pass closes only verified source evidence in a root child and preserves ordinary cursors', async () => {
   const binding = library()
