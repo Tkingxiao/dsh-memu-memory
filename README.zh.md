@@ -129,7 +129,7 @@
 
 ### 注入 token 预算
 
-`anchorTokens` 与 `turnTokens` 分别约束锚点与召回内容（均默认 800）。`injectionTotalTokens` 限制同一宿主回合新增的全部记忆 plugin 消息（默认 2000），涵盖 guide、首步、inbound 与中途补充；召回预算与 `midTurnTokens` 是独立子上限，仍服从同 turn 总额。实际记忆块 token 尚未验证，整请求 usage 单独观察，不据此伪造记忆专属校准；详见[预算与测量边界](docs/token-budget.md)。
+`anchorTokens` 与 `turnTokens` 分别约束锚点与召回内容（均默认 800）。`injectionTotalTokens` 限制同一宿主回合新增的全部记忆 plugin 消息（默认 2200），涵盖 guide、首步、inbound 与中途补充；召回预算与 `midTurnTokens` 是独立子上限，仍服从同 turn 总额。额外留出的少量空间用于让通用 guide 与至少 160 token 的最小锚点同时落地。实际记忆块 token 尚未验证，整请求 usage 单独观察，不据此伪造记忆专属校准；详见[预算与测量边界](docs/token-budget.md)。
 
 ### 带时间的记忆（1.2.3）
 
@@ -246,7 +246,7 @@ npx --package dsh-memu-memory dsh-memu-memory-setup
 |---|---|
 | `memu_private_remember` | 写一条事实，或用 `items`（1–8 条）与共享 `defaults` 批量写，支持已验证的图片引用 |
 | `memu_private_recall` | 搜索片段与最多两条词典约定、按 id 分页读正文；`action=list` 浏览元数据，`action=attachment` 按记忆直接取得已验证原图的本地 `filePath` |
-| `memu_private_update` | 编辑，或选 `action=archive`、`unpin`、`feedback`；作用域、复核、理由、配额与冷却守卫保持有效 |
+| `memu_private_update` | 编辑，或选 `action=archive`、`unpin`、`feedback`；归档可用 `ids`（1–64）一次处理已获授权的批次，并逐条报告失败 |
 | `memu_private_link` | 用证据连接记忆/实体，或更新关系快照；可裁决 `memu_private_link_suggest` 的不确定候选；不能删边 |
 | `memu_private_link_suggest` | 为本轮整理写入的 id 刷新确定性边（已确认实体提及 / 字段证据），只返回不确定候选 |
 | `memu_private_entity_merge_suggest` | 分批读取相似实体候选，并附带当前可见的关联记忆摘要和关系证据；名称只用于发现候选 |

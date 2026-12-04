@@ -379,6 +379,31 @@ test('status separates "nobody polled" from "nothing was written"', async () => 
   dispose()
 })
 
+test('private archive batch keeps good rows when another id is held or missing', async () => {
+  const { tools, dispose } = fakeCtx()
+  const sessionId = 'tools-archive-batch'
+  const cwd = path.join(home, sessionId)
+  const binding = state.ensureSession(sessionId, { cwd, agentPreset: 'coding' })
+  const now = new Date().toISOString()
+  state.savePrivateIndex(binding.libraryId, { version: 1, entries: {
+    'mem-archive-live': { title: 'live', content: 'live body', status: 'active', layer: 'long_term', createdAt: now, updatedAt: now },
+    'mem-archive-held': { title: 'held', content: 'held body', status: 'pending_review', layer: 'long_term', createdAt: now, updatedAt: now },
+    'mem-archive-done': { title: 'done', content: 'archived body', status: 'archived', layer: 'long_term', createdAt: now, updatedAt: now },
+  } })
+  const exec = { agent: { session: { header: { id: sessionId, cwd } } } }
+  const archive = tools.find(tool => tool.name === 'memu_private_archive')
+  const result = await archive.execute({ ids: ['mem-archive-live', 'mem-archive-held', 'missing-row', 'mem-archive-done'] }, exec)
+  assert.match(result, /已归档 1 条/)
+  assert.match(result, /mem-archive-held.*require review/)
+  assert.match(result, /missing-row.*unknown memory/)
+  assert.match(result, /mem-archive-done/)
+  const entries = state.loadPrivateIndex(binding.libraryId).entries
+  assert.equal(entries['mem-archive-live'].status, 'archived')
+  assert.equal(entries['mem-archive-held'].status, 'pending_review')
+  assert.equal(entries['mem-archive-done'].status, 'archived')
+  dispose()
+})
+
 test('unpin is the model\'s call, guarded by reason, quota and cooldown', async () => {
   const { tools, dispose } = fakeCtx()
   const binding = state.ensureSession('tools-session', { cwd: path.join(home, 'project-tools'), agentPreset: 'coding' })

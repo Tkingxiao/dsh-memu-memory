@@ -15,7 +15,7 @@ test.after(() => {
 
 test('the settings RPC stores, clamps, and resets injectionTotalTokens', async () => {
   const byDefault = await rpc.dispatch({}, 'getState', {})
-  assert.equal(byDefault.settings.injectionTotalTokens, 2000)
+  assert.equal(byDefault.settings.injectionTotalTokens, 2200)
 
   const saved = await rpc.dispatch({}, 'setSettings', { patch: { injectionTotalTokens: 2400 } })
   assert.equal(saved.injectionTotalTokens, 2400)
@@ -24,7 +24,7 @@ test('the settings RPC stores, clamps, and resets injectionTotalTokens', async (
   assert.equal(clamped.injectionTotalTokens, 160)
 
   const reset = await rpc.dispatch({}, 'resetSettings', {})
-  assert.equal(reset.injectionTotalTokens, 2000)
+  assert.equal(reset.injectionTotalTokens, 2200)
 })
 
 test('the settings RPC rejects a non-numeric injectionTotalTokens', async () => {

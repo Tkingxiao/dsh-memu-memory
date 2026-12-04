@@ -54,8 +54,30 @@ test('merged action dispatch refuses mixed payloads, empty search and an oversiz
   assert.equal(state.loadPrivateIndex(binding.libraryId).entries[id].status, 'active')
   assert.match(await call('memu_private_recall', { action: 'list', query: 'ignored query' }), /unsupported fields/)
   assert.match(await call('memu_private_recall', {}), /query is required/)
+  assert.match(await call('memu_private_update', { action: 'archive', id, ids: [id] }), /either id or ids/)
+  assert.match(await call('memu_private_update', { action: 'update', ids: [id] }), /only for archive/)
+  assert.match(await call('memu_private_update', { action: 'update' }), /id is required/)
   assert.match(await call('memu_private_remember', { items: Array.from({ length: 9 }, () => ({ title: 'x', content: 'y' })) }), /1-8/)
   assert.match(await call('memu_private_remember', { content: 'x', items: [{ title: 'x', content: 'y' }] }), /unsupported fields/)
+})
+
+test('explicitly delegated archive cleanup batches rows and reports partial failures', async () => {
+  const written = await call('memu_private_remember', { items: [
+    { title: '旧计划甲', content: '已经结束的短期计划甲，留作归档批处理测试。' },
+    { title: '旧计划乙', content: '已经结束的短期计划乙，留作归档批处理测试。' },
+  ] })
+  assert.match(written, /新增 2/)
+  const binding = state.getSessionBinding('compact-tools')
+  const entries = state.loadPrivateIndex(binding.libraryId).entries
+  const ids = Object.keys(entries).slice(-2)
+  const reply = await call('memu_private_update', { action: 'archive', ids: [...ids, 'missing-memory', ids[0]] })
+  assert.match(reply, /已归档 2 条/)
+  assert.match(reply, /missing-memory.*unknown memory/)
+  const after = state.loadPrivateIndex(binding.libraryId).entries
+  assert.ok(ids.every(id => after[id].status === 'archived'))
+  const repeated = await call('memu_private_update', { action: 'archive', ids })
+  assert.match(repeated, /已归档 0 条/)
+  assert.match(repeated, /已是归档/)
 })
 
 test('saved guide aliases are translated to available actions without changing unrelated text', () => {

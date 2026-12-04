@@ -15,7 +15,7 @@
 - 查：过去的细节用 `memu_private_recall`，跨项目偏好用 `memu_global_recall`。
 - 写：新的稳定事实用 `memu_private_remember`（一次多条用 `memu_private_remember_batch`）；补充、纠正、补有效窗口、给承诺结案用 `memu_private_update`。
 - 看：不确定有没有记过用 `memu_private_list`；召回疑似失效用 `memu_status`。
-- 不主动调：`memu_private_archive`、`memu_private_unpin`（只在用户明确要求时）、`memu_private_link*`、`memu_lexicon_*`（整理与词库维护）。
+- 不主动调：`memu_private_archive`、`memu_private_unpin`（只在用户明确要求时）；用户明确授权清理后，把已复核的 id 一次放进 `memu_private_update(action=archive, ids=[...])`，不要逐条调用。计划或定时安排本身不算授权。`memu_private_link*`、`memu_lexicon_*` 属于整理与词库维护。
 
 ## 什么时候写
 - 值得记才写：会改变以后回应的稳定事实、约定、偏好与边界；寒暄与过程日志不写。

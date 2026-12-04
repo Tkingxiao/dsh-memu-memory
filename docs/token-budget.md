@@ -85,7 +85,7 @@ node --import ./tests/loader-register.mjs --test tests/token-measurement.test.mj
 node scripts/simulate-injection.mjs --turns 50 --tool-steps 9 --out logs/token-budget-simulation-long-final --json > logs/token-budget-simulation-long-final.log 2>&1
 ```
 
-最终专属验证为 195/195、fail=0、skipped=0、exit=0（含长工具模拟器回归）。50 回合长工具模式驱动 98 条中途补充，单回合新增记忆估算最高 1983 / 2000、超预算 0、告警 0、发送失败 0。标题卡正文续行最大 0；guide 和 anchor 各一次。
+最终专属验证为 195/195、fail=0、skipped=0、exit=0（含长工具模拟器回归）。50 回合长工具模式驱动 98 条中途补充，单回合新增记忆估算最高 1983 / 2200、超预算 0、告警 0、发送失败 0。标题卡正文续行最大 0；guide 和 anchor 各一次。
 
 [模拟器](../scripts/simulate-injection.mjs) 新增 `--tool-steps 0..40`（默认 0，保持旧模拟），长回合模式的 cooldown 设为 0 以便离线复现。输出新增 `token-budget.json`：每个回合的新投放估算、接纳/预留、语言桶及 unverified actual，报告汇总最高值与违规数。标记计数包含中途新增消息；这些都是 fixture 证据，真实 provider usage、运行中宿主 token 归因和实际节省率仍未验证。
 

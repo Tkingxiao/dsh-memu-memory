@@ -40,7 +40,7 @@ const eventsFor = text => [
   { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Acknowledged the battery repair update.' }] } } },
   { seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } },
 ]
-function host({ transcript = eventsFor('I completed the repair battery task this morning.'), parent = { options: { provider: 'test', model: 'test' } }, answer, restrict = 'safe', archived = [], beforeReply = null, reason = 'completed', toolAttempt = false } = {}) {
+function host({ transcript = eventsFor('I completed the repair battery task this morning.'), parent = { options: { provider: 'test', model: 'test' } }, answer, restrict = 'safe', archived = [], beforeReply = null, reason = 'completed', toolAttempt = false, lazyTools = false } = {}) {
   const handlers = new Set(), records = new Map()
   const seen = { created: [], followups: [], restrictions: [], reads: [], disposed: [], parentFollowups: 0 }
   const agents = {
@@ -53,13 +53,18 @@ function host({ transcript = eventsFor('I completed the repair battery task this
       assert.equal(spec.setup, undefined)
       const session = { id: spec.sessionId }
       let restricted = false
-      const record = { ctx: { tools: restrict === 'missing' ? {} : { restrict(specification) {
+      const tools = restrict === 'missing' ? {} : { restrict(specification) {
         seen.restrictions.push(specification)
         assert.deepEqual(specification, { allow: [] })
         if (restrict === 'throw') throw new Error('unavailable')
         restricted = restrict === 'safe'
         return restricted ? () => {} : undefined
-      } } } }
+      } }
+      const childContext = lazyTools ? {
+        get(name) { return name === 'tools' ? tools : null },
+        get tools() { throw new Error('cannot get property "tools" without inject') },
+      } : { tools }
+      const record = { ctx: childContext }
       records.set(spec.sessionId, record)
       return { agent: { session,
         async followup(message) {
@@ -155,11 +160,11 @@ test('rescans never retarget an active maintenance lease or a prepared apply int
   assert.deepEqual(rows()[0].applyIntent, { scopeGeneration: 'original-scope' })
 })
 
-test('production pass closes only verified source evidence in a root child and preserves ordinary cursors', async () => {
+test('production pass closes verified evidence with a lazy-injected tools service and preserves ordinary cursors', async () => {
   const binding = library()
   put(binding)
   state.setSessionBinding(binding.sessionId, { lastSleepSeq: 42, lastSleepAt: '2026-11-10T00:00:00Z' })
-  const ctx = host()
+  const ctx = host({ lazyTools: true })
   const result = await cycle.runMaintenancePass(ctx, { now: NOW })
   assert.equal(result.applied, 1, JSON.stringify(result))
   const entry = state.loadPrivateIndex(binding.libraryId).entries['task-a']

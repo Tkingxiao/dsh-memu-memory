@@ -54,6 +54,18 @@ test('dispatch sends admitted image parts together with the brief', async () => 
   assert.deepEqual(handle.sent[0].content[1], { type: 'image', attachment: { attachmentId: 'att-1' } })
 })
 
+test('dispatch falls back to get when the lazy attachment property is not injected', async () => {
+  const handle = fakeHandle()
+  const attachments = { admitPromptContent: async parts => parts.map(part => part.type === 'image'
+    ? { type: 'image', attachment: { attachmentId: 'att-from-get' } } : part) }
+  const ctx = { get: name => name === 'attachments' ? attachments : null }
+  Object.defineProperty(ctx, 'attachments', { get() { throw new Error('cannot get property "attachments" without inject') } })
+
+  const attached = await dispatchConsolidation(ctx, handle, '任务书', '整理', [IMAGE])
+  assert.equal(attached, 1)
+  assert.equal(handle.sent[0].content[1].attachment.attachmentId, 'att-from-get')
+})
+
 test('refused or partially admitted images cannot start a supposedly complete pass', async () => {
   const handle = fakeHandle()
   const ctx = { attachments: { admitPromptContent: async () => { throw new Error('image too large') } } }

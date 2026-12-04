@@ -882,7 +882,7 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **落点**：这是两条"只提醒不结案"的链。承诺逾期只有注入提醒（`dueCommitments` 与 overdue 兜底腿），整理提示词只教"写 `commitment`"，没教"按证据结案"，于是欠账永远 open。短期草稿过期只改 `status=expired` 退出召回（`isMemoryEligible` 的即时拦截 + `expireShortTerm` 清扫），注释里的"保留供升级"没有期限——`expired` 草稿会永久占索引，只能人工删。
 
-**现在（1.4.1 起）**：`[memory-catalog]` 后带**欠账单列**（`overdueOpenCommitments`，最多 8 条），整理页与 worker 任务书要求"先清欠账再查过时"——open 且已过 `due_at` 的承诺按本窗证据写 `done`/`cancelled`/`expired`，没有证据就保留并写明仍欠着；`valid_to` 已过或已被明确取代的旧条目改 `status=archived` 或补正窗口。周期兜底只提示：`runOverdueReviewPass` 对逾期 ≥7 天的 open 承诺写一条 `check` 活动日志（同一条 7 天内不重复，节流表在 `state.cycle.overdueReviewAt`），**不改 status**；过期草稿在 TTL 之后再留 30 天，由 `archiveExpiredDrafts` 改标 `archived`（不删除，正文仍可升回 `long_term`）。口径见 `docs/memory-semantics.md` §8.9。
+**现在（1.4.1 起）**：`[memory-catalog]` 后带**欠账单列**（`overdueOpenCommitments`，最多 8 条），整理页与 worker 任务书要求"先清欠账再查过时"——open 且已过 `due_at` 的承诺按本窗证据写 `done`/`cancelled`/`expired`，没有证据就保留并写明仍欠着；`valid_to` 已过或已被明确取代的旧条目改 `status=archived` 或补正窗口。周期兜底只提示：`runOverdueReviewPass` 对逾期 ≥7 天的 open 承诺写一条 `check` 活动日志（同一条 7 天内不重复，节流表在 `state.cycle.overdueReviewAt`），**不改 status**；过期草稿在 TTL 之后再留 30 天，由 `archiveExpiredDrafts` 改标 `archived`（不删除，正文仍可升回 `long_term`）。assistant 自主归档仍需用户明确授权；获授权的多条归档应走 `memu_private_update(action=archive, ids=[...])` 单次批量提交，assistant 自己拟定的计划不构成授权。插件按 TTL 自动归档是独立的固定保留规则。口径见 `docs/memory-semantics.md` §8.9。
 
 **怎么确认**：活动日志搜「欠账待结案」「过期草稿归档」；`state.json` 的 `cycle.overdueReviewAt` 是节流表；承诺是否结案只看 `commitment.status`（应被整理改成 `done`/`cancelled`/`expired`，周期任务永远不动它）。想让某条提前结案，直接让 agent 调 `memu_private_update` 或整理一次。
 
@@ -1004,7 +1004,7 @@ port 入口固定受限读取，secret、context/knownBy 边界和不具备读�
 
 后台整理此前把图片压成 `[图片/附件]`，丢失引用；精确读取也未返回 attachments。现在按来源消息与接纳凭据提取本窗引用，fork / worker 都传递，单条/批量/更新 schema 都明确附件字段。召回事实后用 `memu_private_recall action=attachment query=<id>` 获取核验过的 filePath，发送工具直接用。旧条目从未关联的附件，需要原始证据重新关联，不能靠提示词或计数自动修回。
 
-**多模态整理补充（2026-12-02）**：纯图片不能记成 `no-human-turn`；真人计数、价值判定和回合缓存均保留图片证据。每窗最多八张、合计 ≤3MB，超出的后续消息留待下一窗；图片拆窗不能从完整回合缓存读入窗外内容。`consolidation-image-admission` 表示宿主附件准入不可用/拒收/缺图；`consolidation-image-unavailable` 表示当前范围缺少有效收图凭据或原图；`consolidation-image-limit` 表示单条消息或图片字节超过预算。三者均不推进游标，走正常退避重试。主模型与整理模型须支持图片，无独立识图 API。下一条纯文字用户输入也可补投上一条用户消息被预算省略的引用，两条注入路径都遵守相同归属与作用域校验。守卫见 `tests/consolidation-images.test.mjs` 和 `tests/media-injection.test.mjs`。
+**多模态整理补充（2026-12-02）**：纯图片不能记成 `no-human-turn`；真人计数、价值判定和回合缓存均保留图片证据。每窗最多八张、合计 ≤3MB，超出的后续消息留待下一窗；图片拆窗不能从完整回合缓存读入窗外内容。`consolidation-image-admission` 表示宿主附件准入不可用/拒收/缺图；`consolidation-image-unavailable` 表示当前范围缺少有效收图凭据或原图；`consolidation-image-limit` 表示单条消息或图片字节超过预算。三者均不推进游标，走正常退避重试。Cordis 对未注入的 `ctx.attachments` 属性会抛错，派发现在安全探测属性并回退到公开 `ctx.get('attachments')`；只读维护复查对 `tools` 服务采用同样的安全解析，避免惰性属性异常被记成泛化失败。主模型与整理模型须支持图片，无独立识图 API。下一条纯文字用户输入也可补投上一条用户消息被预算省略的引用，两条注入路径都遵守相同归属与作用域校验。守卫见 `tests/consolidation-images.test.mjs`、`tests/maintenance.test.mjs` 和 `tests/media-injection.test.mjs`。
 
 文本/图片的成功显式读取口径一致，首段、自然搜索、取原图计数，续页、列表、拒绝、缺件/损坏不计。词典 query 只计最终返回项。永久删除不再新增正文撤销副本，最后一处引用删除时立即清图片及元数据；归档和共享原图保留，占用失败留 pending 与警告供后续写入重试。安全备份和旧版副本不追溯清除。
 

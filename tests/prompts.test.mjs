@@ -292,6 +292,9 @@ test('every memory guide ships the tool timing map, in all four domains', () => 
       'memu_private_update', 'memu_private_list', 'memu_status', 'memu_private_archive', 'memu_private_unpin']) {
       assert.ok(text.includes(tool), `${domain}: the first-step guide must say when to use ${tool}`)
     }
+    assert.match(text, /ids=\[\.\.\.\]/, `${domain}: explicitly delegated cleanup should batch archive ids`)
+    assert.match(text, /plan or schedule alone|计划或定时安排本身不算授权|计划本身不算授权/i,
+      `${domain}: an assistant-created plan must not grant archive authorization`)
     assert.match(text, /link|lexicon/, `${domain}: consolidation-only tools are fenced off`)
     assert.match(text, /remember_batch/, `${domain}: several facts in one call are pointed at the batch tool`)
   }

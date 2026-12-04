@@ -129,7 +129,7 @@ Diagnostics retain only the latest 100 records in memory and on disk, with no ro
 
 ### Injection token budgets
 
-`anchorTokens` and `turnTokens` bound anchor and recall content independently (default 800 each). `injectionTotalTokens` caps all new memory plugin messages in the same host turn (default 2000), including guide, first-step, inbound and mid-turn additions; recall and `midTurnTokens` remain independent sub-limits within that total. Title cards spend far fewer tokens per entry than full text, so the same budget exposes more memories; the budget itself was deliberately not increased in 1.2.2. Actual memory-block tokens remain unverified: whole-request usage is observed separately and never treated as memory-only calibration; see [token budget and measurement boundaries](docs/token-budget.md).
+`anchorTokens` and `turnTokens` bound anchor and recall content independently (default 800 each). `injectionTotalTokens` caps all new memory plugin messages in the same host turn (default 2200), including guide, first-step, inbound and mid-turn additions; recall and `midTurnTokens` remain independent sub-limits within that total. The small headroom above the general guide keeps the guide and the minimum anchor from competing for the last few tokens. Title cards spend far fewer tokens per entry than full text, so the same budget exposes more memories. Actual memory-block tokens remain unverified: whole-request usage is observed separately and never treated as memory-only calibration; see [token budget and measurement boundaries](docs/token-budget.md).
 
 ### Time-sensitive memory (1.2.3)
 
@@ -246,7 +246,7 @@ The conversation surface contains 11 tools. Listing, batch writes, archive, unpi
 |---|---|
 | `memu_private_remember` | Write one fact or 1–8 `items` with optional shared `defaults`, including verified image references |
 | `memu_private_recall` | Search snippets and up to 2 lexicon rows; read versioned exact-id pages; `action=list` browses metadata, `action=attachment` resolves linked originals directly to verified local `filePath` values |
-| `memu_private_update` | Edit, or choose `action=archive`, `unpin` or `feedback`; the original scope, review, reason, quota and cooldown guards still apply |
+| `memu_private_update` | Edit, or choose `action=archive`, `unpin` or `feedback`; archive accepts `ids` (1–64) for one explicitly authorised batch, with per-row failures reported |
 | `memu_private_link` | Link memories/entities with evidence, or update a relationship snapshot; also adjudicates uncertain `memu_private_link_suggest` candidates; cannot delete edges |
 | `memu_private_link_suggest` | Refresh deterministic edges (confirmed-entity mentions and field evidence) for ids written this consolidation and return only uncertain candidate pairs |
 | `memu_private_entity_merge_suggest` | Read a bounded batch of similar-entity candidates with visible linked-memory summaries and relationship evidence; names are discovery signals only |
