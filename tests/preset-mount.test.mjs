@@ -4,7 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-const { presetSetupFor, resolveConsolidationPreset } = await import('../lib/preset-mount.js')
+const { agentPresetForHeader, presetSetupFor, resolveConsolidationPreset } = await import('../lib/preset-mount.js')
 const { captureSessionSnapshot, snapshotHash } = await import('../lib/consolidation-snapshot.js')
 
 function fakeCtx({ presets = null, agents = null } = {}) {
@@ -16,6 +16,13 @@ function fakeCtx({ presets = null, agents = null } = {}) {
     },
   }
 }
+
+test('host preset headers are strings while absent and empty presets never mount', async () => {
+  for (const value of [null, undefined, '', 42, {}]) assert.equal(agentPresetForHeader(value), '')
+  assert.equal(agentPresetForHeader('custom-preset'), 'custom-preset')
+  const ctx = fakeCtx({ presets: { mount() { assert.fail('empty preset must not mount') } } })
+  await presetSetupFor(ctx, { presetId: '' })({}, {})
+})
 
 test('the setup hook mounts the preset the parent actually runs, and logs the selection', async () => {
   const mounts = []

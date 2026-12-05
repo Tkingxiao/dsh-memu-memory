@@ -39,6 +39,7 @@ Windows 完整备份显示 unknown / 删除误报 redirected path → §3.8
 强词法命中被偏置埋没 / 样板误触发断层 → §3.37
 精确读取分页 / 显式 topK 被扩大 → §3.38
 worker 前置依赖 / 完整包超限 / usage 未知 → §3.39
+worker 退役后永久撞旧编号 / 维护只报 review-failed → §3.57
 整理输出截断 / 改预算后同快照仍冻结 → §3.40
 隐藏记忆增加后可见结果消失 / 必写候选误结算 → §3.41
 全局记忆归档/删除不生效或越权 / 合并稿被误删 → §3.42
@@ -842,6 +843,10 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **技术上下文 `{}` 与 token 信息误报**：旧的 `MEMU_TOKEN_BUDGET` 只填写 detail，没有 context，UI 又把空对象当成有效技术区展示；通用策略还给 info 记录附了「定位插件故障」的建议。现在固定 token schema 的会话引用、回合和预算计数会投影到 context（旧记录也可重建），真正空上下文不再显示。例 `limit=2000 / estimated=925 / remaining=1075` 是预算信息，`memoryActual=null / calibration=unverified` 表示没有记忆块专属实测，不能当作 0 或安装故障。完整技术细节包含事件 ID、时间、来源、操作、版本、detail、已捕获的 error/cause/调用行；可按操作或关联号搜索，分享时用「复制全部」的脱敏支持报告。
 
+**事故诊断补充（2026-12-06）**：固定技术签名（例如 `session header agentPreset must be a string`、`RT_*`）只保留匹配的固定片段，不放行其后的外部正文；未知短异常同样可能含用户内容，仍隐藏正文，但保留 name/code/status、messageLength 与实际捕获的调用位置。旧 binding 字符串没有原始栈，报告的 stack 必须为 null，不能在导出时 new Error 伪造。token 观测的重复窗口单独延长为 24 小时，累计 count 并更新最新回合数据，故障记录仍用 60 秒窗口，总量仍为最近 100 条。宿主身份仅认运行入口的 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-desktop-host` 包祖先，包含限大小、只读的 ASAR 元数据；无法证明时保持 unknown，不扫描 profile 的安装副本猜版本。
+
+`RT_COMPACTION_REQUIRED` 是增量段上限的常规重建请求，服务内按 info 记一次，成功重建后复位；shadow 与 on 都会排队。`queuedRebuilds / startedBuilds / skippedBuilds / builds / failedBuilds / lastRebuildAt / lastRebuildError` 区分排队、执行和结果；均为当前进程观测，不能用重启后的 0 推断历史从未成功。退避期间的新请求保留在队列，到期后自动运行；手动重建成功会移除同库尚未开始的重复任务。支持报告里的 worker degraded 还可能来自持久化 `lastSleepError`，不能单凭旧 RT 告警推断降级来源。守卫：`tests/rt-index-integration.test.mjs` 段满后台重建与实际召回 ID；`tests/diagnostic-report.test.mjs` 的 ASAR、身份、原始栈及隐私守卫。
+
 **自己查的顺序**：先看诊断页环境自检的红项（它们决定"能不能修"），再看诊断记录里最新一条的 `detail`——`stderrTail` / `changedFields` / `busy.owner`+`busy.ageMs` 通常直接点名坏在哪。锁类问题不要手动删 `*.lock`：诊断页的「释放遗留锁」会先核对 pid 是否还活着、锁是否超过 60 秒，只清能证明是遗弃的（手动删可能拆掉另一个插件副本正在用的事务）。
 
 **调用栈在反复读取后丢失**：Linux 的 `file:///home/<用户名>/…` 脱敏为 `file://<user>/…`，二次投影仍须识别该文件位置，不能只接受原始 `file:///` 前缀。`lib/diagnostic-context.js:stackFrames` 同时识别原始与已脱敏前缀，继续移除异常正文和函数显示名。守卫：`tests/diagnostic-report.test.mjs` 的 redacted file URL 重复投影用例，以及 `diagnostic-wiring`、`inject-guide` 的实际调用点断言。
@@ -1011,6 +1016,16 @@ port 入口固定受限读取，secret、context/knownBy 边界和不具备读�
 私有/全局图谱统一排除 archived/suppressed/expired/pending_review/superseded 及其边，过滤策略写入拓扑修订使旧缓存失效。孤立节点是合法图，不覆盖“没有边”提示。会话工具收敛为 11 项，后台七工具和显式旧集成保留兼容。
 
 **守卫**：`tests/maintenance-compat.test.mjs`（39 条旧前缀、line 40 混合流、真损坏不改证据）、`tests/media-recall.test.mjs`（授权、整理、无目录遍历取图、计数、缺失/损坏、共享/归档删除）、`tests/usage-counts.test.mjs`、`tests/compact-tools.test.mjs`、`tests/graph-overview.test.mjs`、`tests/client-render.test.mjs`；`scripts/check-memory-repair-browser.mjs` 以真实 RPC / bundle 验证中英文桌面与窄屏。
+
+### 3.57 worker 退役后永久撞旧编号、维护只报 review-failed（2026-12-06）
+
+**症状**：worker 每窗从 `-1` 到 `-6` 重复报 orphan 退役，最后 `worker-create-failed`；或维护复查长期只有 `review-failed`，条目一直 retry、不能结案。
+
+**根因与修复**：正常退役清掉 `workerEpoch`，宿主 dispose 不会删除持久会话。旧创建逻辑从绑定的 epoch 计算编号，连续六次撞号后没有推进起点，下次永远重复。新 ID 加 UUID，完全移除撞号即退役历史会话的分支，不扫盘、不删旧会话、不自动修改执行器设置。即使罕见撞号也单独报告 `worker-create-collision`，下一次重试使用新 ID；已有绑定的旧格式 worker 仍可恢复。
+
+宿主 header 的 `agentPreset` 不接受 null。三个创建入口统一转换成字符串，无预设写 `''`；内部显式 null 仍代表不挂载预设。维护 catch 不再吞掉全部证据：活动日志保留 `stage`（create/restrict/observe/followup/wait/parse），`MAINTENANCE_REVIEW_FAILED` 诊断留原始技术栈与经过投影的 name/code/status/messageLength。fork 与 worker 的创建异常同样记原始诊断；仍按原账本退避，不将失败记成完成。不可因消息短就放行外部正文，固定 host 校验签名可以辨识。
+
+**守卫**：`tests/worker-lifecycle.test.mjs` 覆盖 11 个旧编号占用、13 次退役与重启、丢绑定不杀旧会话、创建失败后新 ID 及 fork/worker 无预设；`tests/maintenance.test.mjs` 覆盖字符串 header、六阶段异常、实际 ledger retry、原承诺保持 open 与隐私；`tests/preset-mount.test.mjs` 覆盖 header 转换与不挂载空预设。
 
 ### 3.56 新会话 / 未选择对话不弹记忆选择窗
 

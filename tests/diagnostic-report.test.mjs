@@ -214,6 +214,59 @@ test('host identity comes from the running entry package, never a version-lookin
   assert.equal(context.detectDiagnosticHost({ entrypoint: impostor }).version, null)
 })
 
+test('desktop-host identity is observed from its running package rather than the profile installation', () => {
+  const root = path.join(home, 'desktop-host')
+  fs.mkdirSync(path.join(root, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'lib', 'index.js'), '')
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-desktop-host', version: '0.2.2-rc.5' }))
+  const actual = context.detectDiagnosticHost({ entrypoint: path.join(root, 'lib', 'index.js') })
+  assert.equal(actual.version, '0.2.2-rc.5')
+  assert.equal(actual.package, '@deepseek-ai/dsh-desktop-host')
+  assert.equal(actual.source, 'running-entry/package.json')
+})
+
+test('ASAR ancestry identifies the running host without Electron fs or extracting private data', () => {
+  const body = Buffer.from(JSON.stringify({ name: '@deepseek-ai/dsh-desktop-host', version: '0.2.2-rc.5' }))
+  const tree = { files: { dsh: { files: { 'package.json': { size: body.length, offset: '0' }, lib: { files: { 'index.js': { size: 0, offset: String(body.length) } } } } } } }
+  const json = Buffer.from(JSON.stringify(tree))
+  const payloadSize = Math.ceil((4 + json.length) / 4) * 4
+  const header = Buffer.alloc(4 + payloadSize)
+  header.writeUInt32LE(payloadSize, 0)
+  header.writeUInt32LE(json.length, 4)
+  json.copy(header, 8)
+  const prefix = Buffer.alloc(8)
+  prefix.writeUInt32LE(4, 0)
+  prefix.writeUInt32LE(header.length, 4)
+  const archive = path.join(home, 'app.asar')
+  fs.writeFileSync(archive, Buffer.concat([prefix, header, body]))
+  const actual = context.detectDiagnosticHost({ entrypoint: path.join(archive, 'dsh', 'lib', 'index.js') })
+  assert.equal(actual.version, '0.2.2-rc.5')
+  assert.equal(actual.source, 'running-entry/asar/package.json')
+  assert.ok(!actual.evidence.includes(home))
+  assert.equal(context.detectDiagnosticHost({ entrypoint: path.join(archive, 'unrelated', 'index.js') }).status, 'unknown')
+  fs.writeFileSync(archive, Buffer.from([4, 0, 0, 0, 255, 255, 255, 127]))
+  assert.equal(context.detectDiagnosticHost({ entrypoint: path.join(archive, 'dsh', 'lib', 'index.js') }).status, 'unknown')
+})
+
+test('stored binding strings never acquire a fabricated export stack, while structured original errors retain theirs', () => {
+  const original = Object.assign(new TypeError('session header agentPreset must be a string; original-dialogue-value'), { code: 'HOST_HEADER_INVALID', status: 400 })
+  writeJson('state.json', { settings: {}, libraries: {}, sessions: {
+    legacy: { lastSleepError: 'no worker handle after bounded create attempts' },
+    structured: { lastRecallError: context.diagnosticError(original) },
+  } })
+  const report = environment.collectDiagnosticReport()
+  const legacy = report.components.state.evidence.recentFailures.find(row => row.operation === 'consolidation')
+  assert.equal(legacy.error.stack, null)
+  assert.equal(legacy.error.message, 'no worker handle after bounded create attempts')
+  const captured = report.components.state.evidence.recentFailures.find(row => row.operation === 'recall')
+  assert.match(captured.error.stack, /diagnostic-report\.test\.mjs:\d+:\d+/)
+  assert.equal(captured.error.code, 'HOST_HEADER_INVALID')
+  assert.equal(captured.error.status, 400)
+  assert.equal(captured.error.messageLength, original.message.length)
+  assert.ok(!report.text.includes('original-dialogue-value'))
+  assert.ok(!report.text.includes('environment-check.js:'))
+})
+
 test('known failure layers, correlation and dedupe retain the latest context', () => {
   const error = Object.assign(new Error('worker timeout'), { code: 'LOCAL_VECTOR_WORKER_TIMEOUT' })
   const first = diagnostics.recordErrorDiagnostic(error, { operation: 'embed', correlationId: 'turn-one', context: { sessionId: 'original-session-id', route: 'managed-local' } })

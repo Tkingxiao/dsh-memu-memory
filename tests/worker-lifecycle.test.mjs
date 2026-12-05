@@ -58,6 +58,7 @@ const META_KEYS = ['cwd', 'parentSession', 'isSeeded', 'origin', 'delegationDept
 
 function assertHostCreateAccepts(spec = {}) {
   const meta = spec.meta ?? {}
+  if (meta.agentPreset !== undefined && typeof meta.agentPreset !== 'string') throw new Error('session header agentPreset must be a string')
   for (const key of Object.keys(meta)) {
     if (!META_KEYS.includes(key)) throw new Error(`session meta "${key}" is not a header field`)
   }
@@ -210,7 +211,7 @@ function host({
           create: async (spec) => {
             assertHostCreateAccepts(spec)
             // 宿主语义：同 id 会话文件已存在时拒绝 create。
-            if (registry.has(spec.sessionId)) {
+            if (headers.has(spec.sessionId)) {
               throw new Error('session "' + spec.sessionId + '" already exists')
             }
             rec.created.push(spec)
@@ -316,6 +317,19 @@ test('a seeded fork uses one live preset decision for metadata and actual setup'
   assert.equal(ctx.rec.presetSelections[0].data.agentPreset, 'live-preset')
 })
 
+test('fork and worker accept an ambient parent through the strict string-only header contract', async () => {
+  for (const runner of ['fork', 'worker']) {
+    state.updateSettings({ consolidationRunner: runner })
+    const ctx = host({ parentPreset: null })
+    const id = ctx.bindSession('wl-empty-header-' + runner)
+    const result = await requestPrivateConsolidation(ctx, id)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(ctx.rec.created[0].meta.agentPreset, '')
+    assert.deepEqual(ctx.rec.presetMounts, [])
+  }
+  state.updateSettings({ consolidationRunner: 'fork' })
+})
+
 // —— 模型路由：host/custom 不探测父会话（避免 resume 把父会话挂成活视图）——————
 
 test('host/custom consolidation models do not resume the parent just to read a route', async () => {
@@ -398,7 +412,7 @@ test('worker mode births an unseeded persistent worker with an epoch and keeps i
   assert.equal(result.settled, true)
   assert.equal(ctx.rec.created.length, 1)
   const spec = ctx.rec.created[0]
-  assert.match(spec.sessionId, /^memu-worker-[0-9a-f]+-1$/, 'the session id is memu-worker-<hash>-<epoch 序号>')
+  assert.match(spec.sessionId, /^memu-worker-[0-9a-f]+-1-[0-9a-f-]{36}$/, 'worker identities include a fresh UUID')
   assert.equal(spec.meta.parentSession, sessionId)
   assert.equal(spec.meta.origin, 'subagent')
   assert.equal(spec.meta.cwd, path.join(home, 'proj'))
@@ -521,7 +535,7 @@ test('preset changes retire workers and setup mounts the same selection as metad
   ctx.setPreset(null)
   const cleared = await acquire({ agentPreset: 'B' })
   assert.equal(cleared.birth, true)
-  assert.equal(ctx.rec.created[2].meta.agentPreset, null)
+  assert.equal(ctx.rec.created[2].meta.agentPreset, '')
   assert.equal(cleared.epoch.mountedPreset.presetId, null)
   assert.deepEqual(ctx.rec.presetMounts.map(row => row.id), ['A', 'B'], 'explicit null does not mount B again')
   assert.equal((await acquire({ agentPreset: 'B' })).reused, true)
@@ -538,7 +552,7 @@ test('an explicit worker parameter change A to B or null cannot reuse A', async 
     assert.equal(next.birth, true)
     assert.notEqual(next.forkId, first.forkId)
     assert.deepEqual(next.retired.map(row => row.reason), ['preset-change'])
-    assert.equal(ctx.rec.created[1].meta.agentPreset, target)
+    assert.equal(ctx.rec.created[1].meta.agentPreset, target ?? '')
     assert.deepEqual(ctx.rec.presetMounts.map(row => row.id), target === null ? ['A'] : ['A', 'B'])
   }
 })
@@ -583,14 +597,14 @@ test('without resume capability a dead worker cold-starts a new epoch', async ()
   assert.equal(ctx.rec.created.length, 2, 'a gone worker falls through to birth')
   const newSpec = ctx.rec.created[1]
   assert.equal(newSpec.sessionId.startsWith('memu-worker-'), true)
-  assert.ok(newSpec.sessionId.endsWith('-2'), 'the epoch index increments across cold starts')
+  assert.equal(state.getSessionBinding(sessionId).workerEpoch.index, 2, 'the epoch index increments across cold starts')
   assert.notEqual(newSpec.sessionId, forkId)
   assert.equal(state.getSessionBinding(forkId), null, 'the dead worker binding was cleaned up')
   assert.equal(state.getSessionBinding(sessionId).workerEpoch?.forkSessionId, newSpec.sessionId)
   assert.equal(state.getSessionBinding(sessionId).workerEpoch?.windows, 1, 'the new epoch starts its own accounting')
 })
 
-test('a birth collision retires an unmeasured live orphan instead of resetting its context to zero', async () => {
+test('a lost parent epoch does not adopt or retire an unrelated persisted worker', async () => {
   state.updateSettings({ consolidationRunner: 'worker' })
   const ctx = host({ resume: 'none' })
   const sessionId = ctx.bindSession('wl-collision')
@@ -602,11 +616,68 @@ test('a birth collision retires an unmeasured live orphan instead of resetting i
   assert.equal(second.ok, true, second.error || '')
   assert.notEqual(second.childId, first.childId)
   assert.equal(ctx.rec.created.length, 2)
-  assert.deepEqual(ctx.rec.disposed, [first.childId])
-  assert.equal(state.getSessionBinding(first.childId), null)
+  assert.deepEqual(ctx.rec.disposed, [])
+  assert.equal(state.getSessionBinding(first.childId).workerEpoch.forkSessionId, first.childId)
   assert.equal(ctx.rec.forkFollowups.filter(row => row.child === first.childId).length, 1)
   assert.match(textOf(ctx.rec.forkFollowups[1]), /"seq":\[10,16\]/)
   assert.equal(state.getSessionBinding(sessionId).workerEpoch.measurementVersion, 2)
+})
+
+test('more than six retired workers and restarts never lock out the next birth', async () => {
+  const ctx = host({ resume: 'none' })
+  const sessionId = ctx.bindSession('wl-many-retirements')
+  const created = new Set()
+  for (let i = 0; i < 13; i++) {
+    if (i % 3 === 0) ctx.restart()
+    const result = await workerPool.acquireWorker(ctx, { ...state.getSessionBinding(sessionId), sessionId }, { probe: { hasWrite: true } })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(result.birth, true)
+    assert.ok(!created.has(result.forkId))
+    created.add(result.forkId)
+    await workerPool.retireWorker(ctx, result.forkId, 'failure', { handoff: false })
+    assert.equal(state.getSessionBinding(sessionId).workerEpoch, null)
+  }
+  assert.equal(created.size, 13)
+  assert.equal(ctx.rec.created.length, 13, 'one fresh ID per birth, with no orphan collision loop')
+})
+
+test('eleven occupied legacy IDs do not block birth or retire historical sessions after binding loss', async () => {
+  const { shortHash } = await import('../lib/paths.js')
+  const ctx = host({ resume: 'none' })
+  const sessionId = ctx.bindSession('wl-legacy-orphans')
+  const agents = ctx.get('agents')
+  const legacy = Array.from({ length: 11 }, (_, index) => 'memu-worker-' + shortHash(sessionId) + '-' + (index + 1))
+  for (const id of legacy) await agents.create({ sessionId: id, meta: { cwd: home, origin: 'subagent', agentPreset: '' } })
+  const result = await workerPool.acquireWorker(ctx, { ...state.getSessionBinding(sessionId), sessionId }, { probe: { hasWrite: true } })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.ok(!legacy.includes(result.forkId))
+  assert.deepEqual(result.retired, [])
+  assert.deepEqual(ctx.rec.disposed, [])
+  for (const id of legacy) assert.ok(agents.get(id), 'historical sessions remain untouched')
+})
+
+test('failed worker creation preserves safe diagnostics and the next attempt has a different ID', async () => {
+  const diagnostics = await import('../lib/diagnostics.js')
+  const ctx = host({})
+  const sessionId = ctx.bindSession('wl-create-failure')
+  const get = ctx.get
+  const agents = get('agents')
+  const create = agents.create
+  agents.create = async () => { throw Object.assign(new Error('private provider payload'), { code: 'SESSION_ALREADY_EXISTS' }) }
+  ctx.get = name => name === 'agents' ? agents : get(name)
+  const acquire = () => workerPool.acquireWorker(ctx, { ...state.getSessionBinding(sessionId), sessionId }, { probe: { hasWrite: true } })
+  const failed = await acquire()
+  assert.equal(failed.reasonCode, 'worker-create-collision')
+  assert.ok(!failed.error.includes('private provider payload'))
+  assert.deepEqual(ctx.rec.disposed, [])
+  const entry = diagnostics.listDiagnostics({}).items.find(row => row.code === 'CONSOLIDATION_WORKER_CREATE_FAILED')
+  assert.equal(entry.operation, 'create')
+  assert.equal(entry.error.code, 'SESSION_ALREADY_EXISTS')
+  assert.match(entry.error.stack, /worker-lifecycle\.test\.mjs:\d+:\d+/)
+  agents.create = create
+  const next = await acquire()
+  assert.equal(next.ok, true)
+  assert.notEqual(next.forkId, failed.forkId)
 })
 
 // —— 退役条件 1（scope 变化，§4.5） ———————————————————————————————————

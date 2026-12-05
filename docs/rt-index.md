@@ -190,6 +190,15 @@ shadows old slots by ID; removed entries receive tombstones. At the delta cap,
 `RT_COMPACTION_REQUIRED` requests a full rebuild. There is no claim that JSON
 truth-store serialization, diff discovery or a full memory write is O(1).
 
+The service queues compaction in both `shadow` and `on` modes. A request made
+during build backoff stays queued until eligible; successful manual rebuilds
+remove redundant queued work for that library. `queuedRebuilds`, `startedBuilds`,
+`skippedBuilds`, `builds`, `failedBuilds`, `lastRebuildAt` and `lastRebuildError`
+separate scheduling from execution and results. These are process-local counters,
+not a history of all builds. `RT_COMPACTION_REQUIRED` is an informational request;
+actual build failures still retain failure signals. Integration tests exhaust the
+delta segment cap, await background publication and verify actual recalled IDs.
+
 Long construction runs outside the `current.json` lock. All new segments remain
 in this build's private staging directories until publication. Under the shared
 pointer lock, the builder rechecks the starting pointer/base revision, promotes

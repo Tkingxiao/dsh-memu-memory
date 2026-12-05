@@ -12,6 +12,8 @@ const ledger = await import('../lib/maintenance-ledger.js')
 const runner = await import('../lib/maintenance-runner.js')
 const cycle = await import('../lib/cycle.js')
 const activity = await import('../lib/activity-log.js')
+const diagnostics = await import('../lib/diagnostics.js')
+const { executeReadOnlyReview } = await import('../lib/maintenance-review.js')
 const NOW = Date.parse('2026-11-29T08:00:00Z')
 const DAY = 86_400_000
 const iso = now => new Date(now).toISOString()
@@ -21,6 +23,7 @@ test.beforeEach(() => {
   process.env.DSH_MEMU_MEMORY_HOME = home
   process.env.DSH_MEMU_HOME = home
   activity.resetActivityLogCache()
+  diagnostics.clearDiagnostics()
   state.updateSettings({ sleepConsolidation: true, consolidationModelMode: 'inherit', consolidationReasoningEffort: 'inherit' })
 })
 test.after(() => { for (const dir of homes) fs.rmSync(dir, { recursive: true, force: true }) })
@@ -47,7 +50,7 @@ function host({ transcript = eventsFor('I completed the repair battery task this
     get(id) { return records.get(id) || (typeof parent === 'function' ? parent(id) : parent) },
     async create(spec) {
       seen.created.push(spec)
-      assert.equal(spec.meta.agentPreset, null)
+      assert.equal(spec.meta.agentPreset, '')
       assert.equal(spec.meta.parentSession, undefined)
       assert.equal(spec.seed, undefined)
       assert.equal(spec.setup, undefined)
@@ -93,6 +96,54 @@ function host({ transcript = eventsFor('I completed the repair battery task this
 }
 function keepOpen(task) { const item = task.assigned[0]; return { results: [{ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'keep_open' }] } }
 function rows() { return Object.values(ledger.loadMaintenanceLedger().items) }
+
+test('host create failures retain their stage, original call site and safe signature and retry without closing memory', async () => {
+  const binding = library(); put(binding)
+  const ctx = host()
+  const get = ctx.get
+  const error = new TypeError('session header agentPreset must be a string; private source text')
+  ctx.get = name => name === 'agents' ? { ...get(name), create() { throw error } } : get(name)
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.failed, 1)
+  assert.equal(rows()[0].state, 'retry')
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+  assert.equal(activity.listEvents({ sessionId: binding.sessionId })[0].detail.stage, 'create')
+  const entry = diagnostics.listDiagnostics({}).items.find(entry => entry.code === 'MAINTENANCE_REVIEW_FAILED')
+  assert.equal(entry.operation, 'create')
+  assert.equal(entry.detail.stage, 'create')
+  assert.equal(entry.error.name, 'TypeError')
+  assert.equal(entry.error.message, 'session header agentPreset must be a string')
+  assert.equal(entry.error.messageLength, error.message.length)
+  assert.match(entry.error.stack, /maintenance\.test\.mjs:\d+:\d+/)
+  assert.ok(!JSON.stringify(entry).includes('private source text'))
+})
+
+test('review exceptions distinguish restriction, observation, dispatch, idle and parsing without exposing short messages', async () => {
+  for (const stage of ['restrict', 'observe', 'followup', 'wait', 'parse']) {
+    diagnostics.clearDiagnostics()
+    const error = Object.assign(new Error('private source text'), { code: 'REVIEW_FIXTURE_FAILED', status: 503 })
+    const ctx = host({ beforeReply: stage === 'followup' ? () => { throw error } : null, answer: stage === 'parse' ? () => ({}) : keepOpen })
+    const get = ctx.get
+    if (stage === 'observe') ctx.on = () => { throw error }
+    if (stage === 'restrict' || stage === 'wait') ctx.get = name => {
+      if (name !== 'agents') return get(name)
+      const agents = get(name)
+      return { ...agents, async create(spec) {
+        const handle = await agents.create(spec)
+        if (stage === 'restrict') agents.get(spec.sessionId).ctx.tools.restrict = () => { throw error }
+        else handle.agent.whenIdle = () => { throw error }
+        return handle
+      } }
+    }
+    const result = await executeReadOnlyReview(ctx, { sessionId: 'review-stage', items: [{ assignedId: 'assigned', libraryId: 'lib', entryRevision: 'rev' }], evidence: [{ sessionId: 'review-stage', seq: 0, text: 'private source text' }] })
+    assert.equal(result.reasonCode, 'review-failed', stage)
+    assert.equal(result.stage, stage)
+    const entry = diagnostics.listDiagnostics({}).items.find(entry => entry.code === 'MAINTENANCE_REVIEW_FAILED')
+    assert.equal(entry.operation, stage)
+    assert.ok(!JSON.stringify(entry).includes('private source text'))
+    assert.equal(ctx.seen.disposed.length, 1)
+  }
+})
 
 function share(binding, sessionId, lastTurnAt) {
   state.ensureSession(sessionId, { cwd: path.join(home, 'a'), libraryId: binding.libraryId, agentPreset: 'must-never-mount' })

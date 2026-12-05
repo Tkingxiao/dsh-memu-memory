@@ -46,6 +46,21 @@ test('a different message with the same code stays a separate row', () => {
   assert.equal(diag.listDiagnostics({}).total, 2)
 })
 
+test('token observations hours apart update one daily record without crowding out faults', t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const fault = diag.recordDiagnostic({ level: 'warn', code: 'INCIDENT_FIXTURE', message: 'worker failed' })
+  const first = diag.recordDiagnostic({ level: 'info', code: 'MEMU_TOKEN_BUDGET', message: 'Memory token budget observation', detail: { schemaVersion: 1, turn: 1 } })
+  now += 2 * 60 * 60_000
+  diag.recordDiagnostic({ level: 'info', code: 'MEMU_TOKEN_BUDGET', message: 'Memory token budget observation', detail: { schemaVersion: 1, turn: 2 } })
+  const listing = diag.listDiagnostics({})
+  assert.equal(listing.total, 2)
+  assert.equal(listing.items[0].id, first.id)
+  assert.equal(listing.items[0].count, 2)
+  assert.equal(listing.items[0].detail.turn, 2)
+  assert.equal(listing.items[1].id, fault.id)
+})
+
 test('diagnostics land in their own file, not in the activity log', () => {
   diag.recordDiagnostic({ level: 'warn', scope: 'engine', code: 'ENGINE_MISSING', message: 'no python' })
   const csv = path.join(home, 'diagnostics', 'events.jsonl')

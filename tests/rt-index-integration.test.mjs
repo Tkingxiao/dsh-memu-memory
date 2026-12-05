@@ -192,3 +192,52 @@ test('a derived hook failure cannot turn a committed authoritative write into fa
     assert.equal(state.readPrivateIndex(f.library.id).entries['mem-rt-harbor'].title, 'safe committed title')
   } finally { off() }
 })
+
+for (const mode of ['shadow', 'on']) test('delta compaction queues and completes a full background rebuild in ' + mode, async () => {
+  const f = fixture()
+  process.env.DSH_MEMU_RT_INDEX = mode
+  try {
+    await recall(f)
+    const before = service.rtServiceDiagnostics()
+    for (let i = 0; i < 9; i++) state.updatePrivateIndex(f.library.id, index => {
+      index.entries['mem-rt-harbor'].content = 'harbor compaction evidence quartz revision ' + i
+    })
+    assert.ok(service.rtServiceDiagnostics().queuedRebuilds > before.queuedRebuilds)
+    const deadline = Date.now() + 20000
+    while (Date.now() < deadline && (service.rtServiceDiagnostics().pending || service.rtServiceDiagnostics().active)) await new Promise(resolve => setTimeout(resolve, 30))
+    const after = service.rtServiceDiagnostics()
+    assert.ok(after.builds > before.builds, JSON.stringify(after))
+    assert.ok(after.startedBuilds > before.startedBuilds)
+    assert.equal(after.lastRebuildError, null)
+    assert.ok(Date.parse(after.lastRebuildAt))
+    assert.deepEqual(ids(await recall(f, 'compaction quartz')), ['mem-rt-harbor'])
+    const root = service.indexLocation({ directory: service.rtDirectory(), libraryId: f.library.id }).root
+    const pointer = JSON.parse(fs.readFileSync(path.join(root, 'current.json'), 'utf8'))
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, pointer.generation, 'manifest.json'), 'utf8'))
+    assert.equal(manifest.segments.filter(segment => segment.kind === 'delta').length, 0)
+    assert.equal(manifest.source.revision, service.rtSource(state.readPrivateIndex(f.library.id)).revision)
+  } finally { process.env.DSH_MEMU_RT_INDEX = 'on' }
+})
+
+test('failed background builds expose their outcome and retain a new request during cooldown', async () => {
+  const f = fixture()
+  const root = service.indexLocation({ directory: service.rtDirectory(), libraryId: f.library.id }).root
+  assert.ok(root.startsWith(path.resolve(home) + path.sep))
+  fs.rmSync(root, { recursive: true, force: true })
+  fs.writeFileSync(root, 'blocked derived directory')
+  const before = service.rtServiceDiagnostics()
+  try {
+    assert.deepEqual(ids(await recall(f)), ['mem-rt-harbor'])
+    const deadline = Date.now() + 20000
+    while (Date.now() < deadline && (service.rtServiceDiagnostics().failedBuilds <= before.failedBuilds || service.rtServiceDiagnostics().active)) await new Promise(resolve => setTimeout(resolve, 30))
+    const failed = service.rtServiceDiagnostics()
+    assert.ok(failed.failedBuilds > before.failedBuilds, JSON.stringify(failed))
+    assert.ok(failed.startedBuilds > before.startedBuilds)
+    assert.ok(failed.lastRebuildError)
+    assert.ok(Date.parse(failed.lastRebuildAt))
+    fs.rmSync(root)
+    const index = state.readPrivateIndex(f.library.id)
+    assert.equal(service.getRtQueryView({ index, libraryId: f.library.id, cacheKey: 'retry-after-build-failure', isVisible: () => true }).view, null)
+    assert.ok(service.rtServiceDiagnostics().pending > 0, 'cooldown delays the request instead of discarding it')
+  } finally { await service.closeRtIndexService() }
+})

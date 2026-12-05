@@ -42,6 +42,7 @@ const META_KEYS = ['cwd', 'parentSession', 'isSeeded', 'origin', 'delegationDept
 
 function assertHostCreateAccepts(spec = {}) {
   const meta = spec.meta ?? {}
+  if (meta.agentPreset !== undefined && typeof meta.agentPreset !== 'string') throw new Error('session header agentPreset must be a string')
   const count = spec.inheritedEventCount
   for (const key of Object.keys(meta)) {
     if (!META_KEYS.includes(key)) {
