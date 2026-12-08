@@ -20,6 +20,7 @@ const call = (name, args) => tools.get(name).execute(args, exec)
 
 test('the conversation surface compiles exactly 11 tools, with the old surface available for explicit compatibility', async () => {
   assert.equal(tools.size, 11)
+  assert.ok([...tools.values()].every(tool => tool.environment === 'independent'))
   for (const alias of ['memu_private_list', 'memu_global_list', 'memu_private_remember_batch', 'memu_private_archive', 'memu_private_unpin', 'memu_private_feedback']) assert.equal(tools.has(alias), false)
   assert.equal(collectToolSpecs().length, 17)
   assert.deepEqual(collectToolSpecs({ compact: true }).map(tool => tool.name).sort(), [...tools.keys()].sort())

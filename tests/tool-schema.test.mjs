@@ -101,6 +101,7 @@ test('recall schemas retain required query, supported enums and integer paging; 
     assert.equal(tools.length, 17)
     assert.deepEqual(tools.map(tool => tool.name).sort(), [...SHIPPED_TOOL_NAMES].sort())
     for (const tool of tools) {
+      assert.equal(tool.environment, 'independent', `${tool.name} stays available under remote execution selections`)
       assert.deepEqual(tool.output.schema, { type: 'string' })
       assert.deepEqual(tool.output.render({}, 'receipt'), [{ type: 'text', text: 'receipt' }])
     }

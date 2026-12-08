@@ -1,7 +1,7 @@
 {
   "name": "dsh-memu-memory",
   "icon": "./assets/icon.png",
-  "version": "1.4.10",
+  "version": "1.4.11",
   "description": "面向长篇 RP 与陪伴对话的 DeepSeek Harness 记忆插件：三层记忆、逐轮召回、来源标注、关系图、图片附件与独立 WebUI。",
   "keywords": [
     "deepseek-harness",
@@ -85,7 +85,9 @@
         "0.2.2-rc.4",
         "0.2.2-rc.5",
         "0.2.3-alpha.1",
-        "0.2.3-alpha.2"
+        "0.2.3-alpha.2",
+        "0.2.3-alpha.3",
+        "0.2.3-alpha.4"
       ]
     },
     "bundle": {
@@ -111,7 +113,7 @@
     "@deepseek-ai/dsh-subagent": ">=0.2.0-rc.1 <0.3.0",
     "@deepseek-ai/dsh-tools": ">=0.2.0-rc.1 <0.3.0",
     "@deepseek-ai/schemastery": "^3.18.0",
-    "react": "^18.2.0"
+    "react": "^18.2.0 || ^19.0.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {

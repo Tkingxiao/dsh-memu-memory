@@ -211,7 +211,11 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **落点，可能的原因**：写入侧把「明天」解析成 `MM-DD` 交回来，而 `MM-DD` 的语义就是「每年这一天」，约定变成周年；展示侧漏渲染该字段。修法（写入）：`memory.js` 的 `reconcileSalientDate` 在写入侧结算——有相对日（今天/明天/后天/today/tomorrow）且 MM-DD 正好等于那天 → 存带年份日期；有明确日期 → 以它为锚；真纪念日（生日）保持 `MM-DD`；对不上不改写。三条路径都过它（`privateRemember`/`privateUpdate`/`importMemories`），四个 `private-consolidation*.md` 与 `tools.js` 的 `salient_date` 描述同步写明两种形态。修法（展示）：三个展示面都要给同一个标签——锚点行 `inject.js` 的 `dateTag`、召回与列表 `tools.js` 的 `salientTag`（`formatPrivateItem` 与 `memu_private_list` 共用）、面板 `client.js` 的 `dueDateTag`/`anniversaryTag`；形态 `date=YYYY-MM-DD` 为一次性，`anniversary=MM-DD` 为每年复现。少写一处，那个面上看起来就是「这条没有日期」。
 
-**守卫**：`tests/injection-chain.test.mjs`、`tests/tools.test.mjs`（列表行必须与召回同标签）；看条目 `salientDate` 是 `MM-DD` 还是 `YYYY-MM-DD`、锚点行与列表行里有没有 `date=`/`anniversary=`。
+**只有「几天前」、看不见具体时分**：注入标题卡、私有/全局召回（搜索、精确 ID 原文页）及列表统一由 `memory.js` 的 `formatMemoryTime` 输出 `updated=YYYY-MM-DD HH:mm`，北京时间、不带时区后缀。优先有效 `updatedAt`，否则回退 `createdAt`；只有日期的旧记录不制造 `00:00`。事件日 `date=` 与周年 `anniversary=` 不借用更新时间补时分。精确原文页通过白名单 `timestamps` 元数据传递时间，不重新读取正文。
+
+**守卫**：`tests/injection-chain.test.mjs`、`tests/tools.test.mjs`（列表行必须与召回同标签）、`tests/memory-time.test.mjs`（注入与各召回路径的分钟、跨日/时区换算、旧条目降级）；看条目 `salientDate` 是 `MM-DD` 还是 `YYYY-MM-DD`、锚点行与列表行里有没有 `date=`/`anniversary=`。
+
+**新版宿主正常登录却 RPC 403**：现代 WebServer 的 prefix 路由显式声明 `auth:'required'`，handler 收到已认证 peer 后直接复用；无 peer 时仍走旧守卫，不能重复准入导致合法请求被拒。只看未认证 401 不足以验收，需同时检查正常 cookie 请求与外域 Origin 403。守卫见 `tests/webui-auth.test.mjs`。选择远程执行机器后记忆工具报 `ENVIRONMENT_UNSUPPORTED` 时，核对所有 compact/兼容定义的 `environment:'independent'`（`tests/compact-tools.test.mjs`、`tests/tool-schema.test.mjs`）；Session 拆分的独立种子校验方法见宿主台账。
 
 ### 3.15 保存成功但没变 / 字段改不回来（S8 → S2 更新层）
 

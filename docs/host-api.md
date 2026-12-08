@@ -29,7 +29,7 @@
 
 ### 6.5 fork、followup 与「等它跑完」
 
-- 会话 fork：`ctx.sessions.fork(source, boundary?, childSessionId?)`——**source 必须 live**，同步返回 `Session`，不自己启动 agent，没有 parent/delivery。错误码 `SESSION_NOT_FOUND | SESSION_NOT_LIVE | SESSION_ALREADY_EXISTS | INVALID_BOUNDARY`。
+- 旧版 `ctx.sessions.fork` 已不属于当前跨版本公共基线。新版 Session/SessionStore 接口与实现拆分，插件整理继续使用下面的 `agents.create` 种子入口，不直接构造 Session；逐构建差异见 `docs/host-versions.md` §13.3。
 - 历史会话整理走**种子重建**：`sessionQuery.readSession(id)` → `{ session, events, inheritedEventCount }` → `buildForkSeed(events, lastSeq)`（`@deepseek-ai/dsh-session`，可选 peer，动态 import）→ `ctx.agents.create({ sessionId, meta: { cwd, parentSession, isSeeded, agentPreset }, inheritedEventCount: lastSeq + 1, seed, agentOptions, signal })` → `{ agent, dispose }`。
 - `meta.agentPreset` 若提供就必须是字符串；无预设写 `''`，不能写 `null`。fork、worker、只读维护复查共用 `agentPresetForHeader`；内部预设选择的显式 null 语义不变，空预设不调用 mount。能力差异不按版本号分支。
 - **fork 不继承父 Agent 的 options**：`agentOptions` 必须显式传顶层字段（不是 `meta`）。活跃会话取 `ctx.get("agents").get(id).session.requestHeader().config`；关闭会话取事件里最后一条 `request/header` 的 `data.header.config`。至少要有 `provider` / `model`（可带 `reasoningEffort`、`maxTokens`）；两处都没有就不要创建 fork，否则标准预设会在首步因 `{{model}}` 无值而死。
@@ -120,6 +120,8 @@ ctx.inject([sidebarRightTabs], ...) + ctx.slots.register({ name: sidebar.right.p
 ### 6.9 宿主版本适配记录
 
 完整流程与真机命令见 `docs/host-adaptation.md`；这里只留结论。
+
+现代宿主的 WebServer prefix 路由声明 `auth:'required'` 并复用 handler 第三个参数的已认证 peer；没有 peer 时才执行旧来源守卫。记忆工具声明 `environment:'independent'`，选择远程执行环境不改变记忆数据所在宿主。React 18/19 均在 peer 范围内，客户端继续使用宿主注入的 React；Session 种子核对脚本按实际导出选择旧 `Session.create` 或新 `Session.fromData`。具体构建、证据与未覆盖面统一见宿主台账。
 
 | 宿主构建 | 日期 | 结论 |
 |---|---|---|

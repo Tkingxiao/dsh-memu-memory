@@ -4,7 +4,7 @@
 //
 // DSH 0.2.2-rc.1 的 assertAssistantSettlementShape 要求 assistant/message 的
 // data.stream 是数组，整理种子需保留空数组。本脚本将 compactSeedEvents 的产物
-// 交给目标宿主 Session.create，独立检查种子结构兼容性；完整整理仍需另行验证。
+// 交给目标宿主的 Session 实现，独立检查种子结构兼容性；完整整理仍需另行验证。
 //
 // 退出码：0 = 种子被宿主接受；1 = 被拒或环境问题（错误里说明是哪一环）。
 
@@ -60,7 +60,8 @@ if (!fs.existsSync(args.sessionPkg)) {
 process.env.DSH_MEMU_MEMORY_HOME = process.env.DSH_MEMU_HOME =
   fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-seed-compat-'))
 
-const { Session, buildForkSeed } = await import(pathToFileURL(args.sessionPkg).href)
+const hostSession = await import(pathToFileURL(args.sessionPkg).href)
+const { buildForkSeed } = hostSession
 const { compactSeedEvents } = await import(new URL('../lib/private.js', import.meta.url).href)
 
 // 0.2.x 宿主形状的合成事件：正文使用探针文本，宿主结构校验只检查
@@ -105,7 +106,15 @@ console.log(`compactSeedEvents 产出的 assistant data.stream: ${Array.isArray(
 try {
   const seed = buildForkSeed(compacted, compacted.length - 1)
   const header = { version: 4, id: 'dsh-memu-seed-compat', createdAt: T, cwd: process.cwd(), isSeeded: true }
-  Session.create('dsh-memu-seed-compat', seed, header, compacted.length)
+  if (typeof hostSession.Session?.create === 'function') {
+    hostSession.Session.create(header.id, seed, header, compacted.length)
+  } else {
+    const hostRequire = createRequire(pathToFileURL(args.sessionPkg).href)
+    const { Session } = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-session-store')).href)
+    const { ArraySessionData } = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-session-data')).href)
+    const data = new ArraySessionData(hostSession.checkSessionLog(header.id, header, seed, compacted.length, 'snapshot'))
+    try { Session.fromData(data, { mode: 'create' }) } finally { await data.close() }
+  }
   console.log('结果: PASS —— 整理 fork 种子被该宿主接受。')
   process.exit(0)
 } catch (error) {

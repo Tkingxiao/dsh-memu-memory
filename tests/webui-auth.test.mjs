@@ -49,6 +49,7 @@ registerRpc({
   }),
 })
 assert.deepEqual(routeSpecs.map((spec) => spec.path), ['/dsh-memu-memory', '/dsh-memu'])
+assert.ok(routeSpecs.every(spec => spec.auth === 'required'), 'modern WebServer must authenticate both prefixes before dispatch')
 assert.equal(typeof routeSpecs[0].handler, 'function')
 assert.equal(typeof routeSpecs[1].handler, 'function')
 const prefixes = [
@@ -1016,4 +1017,26 @@ test('a host that only exposes connection.admit stays guarded', async () => {
   // §13.6：这台宿主实际走了哪一级探测，要能在指纹里读到（台账核对用的就是这一行）。
   const surface = await import('../lib/host-surface.js')
   assert.equal(surface.hostSurface().rpcGuard, 'admit', 'the probe records which guard shape this host exposes')
+})
+
+test('modern WebServer admission is reused without authenticating an admitted peer twice', async () => {
+  const routes = []
+  registerRpc({
+    inject: (_deps, build) => build({
+      effect: fn => fn(),
+      webServer: { register: spec => { routes.push(spec); return () => {} } },
+      connection: { admit: () => { throw new Error('WebServer already authenticated this request') } },
+      logger: {},
+    }),
+  })
+  for (const route of routes) {
+    assert.equal(route.auth, 'required')
+    const res = makeResponse()
+    const req = { method: 'POST', url: route.path + '/getSettingsState', headers: {},
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(envelope('getSettingsState'))) } }
+    await route.handler(req, res, { principal: { kind: 'owner' } })
+    await res.done
+    assert.equal(res.status, 200)
+    assert.equal(JSON.parse(res.text).result.ok, true)
+  }
 })

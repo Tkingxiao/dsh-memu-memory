@@ -277,6 +277,8 @@ headless 会禁用 `deepseek-account`；没有配假模型时会以 `MISSING_CRE
 
 - `@deepseek-ai/dsh-session-query` 使用嵌套目录 `packages/session-query/session-query/src/**`，检索时需覆盖该层级。
 - `0.2.3-alpha.1` 起通过 `connection.admit(request)` 获取 `{peer}` 或 `{rejection}`；`isTrustedApiRequest` 是模块级函数，不能假定它挂在 service 上。插件按公开方法的存在性探测；无守卫时保留一次性 warn 与既有降级契约。
+- 现代 WebServer 在 prefix handler 之前执行 `auth:'required'`，并传入已认证 peer；收到该参数时复用准入结果，旧宿主或处理器直调仍执行插件的兼容守卫。参考背景插件适配经验时也要实际检查正常 cookie 请求，不能只验证未认证请求被拒。
+- Session 实现与类型拆分后，`dsh-session` 仍提供 `buildForkSeed`，但独立种子校验需要从 `dsh-session-store` 取得 `Session.fromData`、从 `dsh-session-data` 构造数据。插件生产路径仍用 `agents.create`，不引入对实现包的强依赖。
 - `readColdSessionLog` 内部通过 `persistence.open(id, 'read')` 读取持久日志；插件保留候选模块探测与 `COLD_LOG_READER_UNAVAILABLE` 信号，不重复实现冷读适配器。
 
 ---

@@ -17,7 +17,7 @@ const graph = await import('../lib/graph.js')
 const { snapshotHash } = await import('../lib/consolidation-snapshot.js')
 const forkModel = await import('../lib/fork-model.js')
 const { dataDir, setWarnSink } = await import('../lib/paths.js')
-const { retireWorker } = await import('../lib/worker-pool.js')
+const { retireWorker, restrictWorkerTools } = await import('../lib/worker-pool.js')
 const { CORE_WRITE_TOOLS, WORKER_TOOL_ALLOW } = await import('../lib/consolidation-worker.js')
 const { requestPrivateConsolidation, isConsolidating, consolidationWaitBudget, CONSOLIDATION_WAIT_POLICY, CONSOLIDATION_WINDOW_EVENTS, isEffortRefused, markEffortRefused, effortRefusalOf, compactSeedEvents, selectConsolidationWindow, selectTailTurnWindow, mustCoverCandidates, mergeMustCover, candidateCovered, seedLimitsFor } = await import('../lib/private.js')
 // 这些用例验证“路由继承”，不是推理强度；默认 medium 由 config 测试单独覆盖。
@@ -39,6 +39,24 @@ test.after(() => {
 // The host drops an unknown meta key silently; this fake refuses it loudly, so a
 // plugin that misplaces the field fails the test instead of dying in production.
 const META_KEYS = ['cwd', 'parentSession', 'isSeeded', 'origin', 'delegationDepth', 'agentPreset']
+
+test('native worker restrictions preserve auxiliary tools when a merged alias is unavailable', async () => {
+  const available = WORKER_TOOL_ALLOW.filter(name => name !== 'memu_private_remember_batch')
+  const attempts = []
+  const child = { id: 'native-restriction', ctx: { tools: {
+    getAll: agent => { assert.equal(agent, child); return [...available, 'shell'].map(name => ({ name })) },
+    restrict: ({ allow }) => {
+      attempts.push(allow)
+      if (allow.some(name => !available.includes(name))) throw new Error('unknown inherited tool')
+      return () => {}
+    },
+  } } }
+  const result = await restrictWorkerTools({ get: id => id === child.id ? child : null }, child.id, 'parent')
+  assert.deepEqual(result.allowed, available)
+  assert.deepEqual(attempts, [WORKER_TOOL_ALLOW, available])
+  assert.ok(result.allowed.includes('memu_private_link_suggest'))
+  assert.equal(result.allowed.includes('shell'), false)
+})
 
 function assertHostCreateAccepts(spec = {}) {
   const meta = spec.meta ?? {}

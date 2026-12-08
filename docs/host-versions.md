@@ -27,7 +27,9 @@
 | `0.2.2-rc.4` | `3f321d32bf` | 源码 | exact | 2026-11-26 | `rpcGuard=requestRejection;schedule=global;activation=flat;coldLog=session-query` | 未覆盖：真机运行 |
 | `0.2.2-rc.5` | `9c2670d3bc` | 源码 | exact | 2026-11-26 | `rpcGuard=requestRejection;schedule=global;activation=flat;coldLog=session-query` | **真机四件套未跑** |
 | `0.2.3-alpha.1` | `d98f5d6851` | 源码 | exact | 2026-11-26 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 真机；**`requestRejection` 在此移除** |
-| `0.2.3-alpha.2` | `4b399c39a6` | 源码 | exact | 2026-11-26 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 真机；源码仓库 HEAD |
+| `0.2.3-alpha.2` | `4b399c39a6` | 源码 | exact | 2026-11-26 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 真机未覆盖 |
+| `0.2.3-alpha.3` | `841f76d3c5` | 源码 | exact | 2026-12-08 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 逐面重读工具、Session、注入、RPC、模块与 slots；未启动完整宿主 |
+| `0.2.3-alpha.4` | `da0d984253` | 真机 | exact | 2026-12-08 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 隔离 npm 宿主完成适配手册 §3.5 四件套；完整整理/日期唤醒/远程执行与桌面壳未测，运行范围见 §13.3.1 |
 
 **这张表怎么读**：指纹相同 = 本插件的行为相同；指纹不同 = 必须看 §13.3 的那一行。
 `0.2.2-rc.5` 与 `0.2.3-alpha.1` 只差一个 `rpcGuard`，但那正是「RPC 有没有越权守卫」的差别。
@@ -43,7 +45,7 @@
 | `schedule` | `ctx.schedule` 定时器 | `typeof schedule.edit === 'function'` → 全局级，否则 `delete` → 会话级 | `lib/salient-wake.js:scheduleFlavor` | 都没有 = 跳过日期唤醒 + 一行日志，不每轮撞同一错误 | `session` ≤0.2.1-rc.5 / `global` ≥0.2.2-alpha.3 |
 | `activation` | `subagents.startActivation` 规格 | `rootOf` 或 `namesOf` 存在 → 扁平；否则嵌套 | `lib/curator.js:activationUsesFlatSpec` | 形状猜错被 `TypeError` 拒绝时换另一形状重试一次 | `nested` ≤0.2.2-rc.1 / `flat` ≥0.2.2-rc.2 |
 | `coldLog` | 冷读会话日志 | 候选模块逐个 import + 导出存在性 | `lib/consolidation-snapshot.js:COLD_LOG_MODULES` | 全部失败 = 只读活视图 + `COLD_LOG_READER_UNAVAILABLE` | `session-query`（0.2.0 → 0.2.3 全部命中第一候选） |
-| `tools` | `defineTool` + `ctx.tools.register` | 方法存在性 | `lib/tools.js:toolBase` | 注册不上就少几个工具，不崩 | 全构建一致 |
+| `tools` | `defineTool` + `ctx.tools.register` | 方法存在性 | `lib/tools.js:toolBase` | 注册不上就少几个工具，不崩 | 现代根注册表保持 register；记忆工具声明 `environment:'independent'`，旧编译器忽略此可选字段 |
 | `preStep` | `agent/pre-step` payload | `payload.agent` 形状，不读版本号 | `lib/inject.js:registerInjection` | 取不到 session 就跳过注入并留 `lastRecallError` | 全构建一致（0.2.2 起多带 `modelSelection`，本插件不读） |
 | `userMessage` | `createUserMessage` | 函数存在性 | `lib/inject.js:registerInjection` | 没有就无法注入，走 fail-open + warn | 全构建一致 |
 | `sessions` | `sessionQuery` 的 list/read/observe | 方法存在性 | `lib/rpc.js:authorizeWithCapability` | 缺方法 = 该视图降级为空 + 可见告警 | 全构建一致 |
@@ -59,6 +61,8 @@
 | `SubagentActivationSpec` 扁平化，同批新增树内省方法 | `0.2.2-rc.2` (`ddac96760b`) | `0.2.2-rc.1` (`66491b05e3`) | `parent`/`cwd`/`prompt`/`agentOptions` 平铺顶层；新增 `rootOf`/`namesOf`/`resolveName`/`waitForTreeWork` | `{ parent, request: { … } }` | `activationUsesFlatSpec()` 按标记方法选形，另带零副作用 `TypeError` 单次回退 | 每个整理 fork 种子被宿主拒收，整理静默停摆 | `tests/curator-contract.test.mjs` |
 | `ctx.schedule` 会话级 → 宿主级 | `0.2.2-alpha.3` (`05b1cae8db`) | `0.2.1-rc.5` (`b830ec950f`) | `create(request)`、`list()→{items}`、`edit({id, action:'delete'})` | `create(sessionId, request)`、`list({sessionId})→数组`、`delete({sessionId,id})` | `scheduleFlavor()` 返回 `global`/`session`/`null` | 把 sessionId 当 request 传 → 排到错误目标或每次 sweep 抛错 | `tests/salient-wake.test.mjs` |
 | `connection.requestRejection` 移除 | `0.2.3-alpha.1` (`d98f5d6851`) | `0.2.2-rc.5` (`9c2670d3bc`) | 只剩 `admit(request): {peer} \| {rejection:401\|403\|503}`；`isTrustedApiRequest` 只在模块层 | `requestRejection(req)` 返回 401/403/undefined | `requestRejectionOf()` 三级探测（`admit` 一级新增） | **全部 RPC 路由对任何来源放行**，而日志一句错都没有 | `tests/webui-auth.test.mjs` |
+| Session 实现导出拆分 | `0.2.3-alpha.4` (`da0d984253`) | `0.2.3-alpha.3` (`841f76d3c5`) | `dsh-session` 保留类型、纯函数与 buildForkSeed；`dsh-session-store` 提供 Session.fromData，数据由 session-data 提供 | `dsh-session` 导出 Session.create | `scripts/check-seed-compat.mjs` 按 Session.create 是否存在选择校验入口；运行时继续公开 agents.create 与 sessionQuery | 老校验脚本直接因 Session 未定义报错，无法核对实际种子 | 真实宿主种子检查；`tests/consolidation-fork.test.mjs` |
+| 工具执行环境默认为本地 | `0.2.3-alpha.4` (`da0d984253`) | `0.2.3-alpha.3` (`841f76d3c5`) | 未声明 environment 的工具在远程执行目标下被拒；independent 不绑定目标机器 | 没有此字段 | `lib/tools.js` 编译所有记忆工具时声明 independent，数据仍属于当前宿主的绑定会话 | 选择 SSH 等远程环境后记忆工具可能得到 ENVIRONMENT_UNSUPPORTED | `tests/tool-schema.test.mjs`；真实宿主请求工具表 |
 | `decision.messages` 只在首次尝试追加 | 全构建（`agent-loop/src/agent.ts` 的 `firstAttempt`） | — | 压缩后重试不再重放 decision 消息 | — | 插件按「紧跟人类消息之后」落点，不依赖重放 | 以为规则消息每步都在，实际只在首轮 | `tests/injection-chain.test.mjs` |
 
 **稳定接口事实**：
@@ -68,6 +72,19 @@
    插件的 `COLD_LOG_MODULES` 保留对应候选。
 2. `connection.authorizeLibrary` **在任何已核对的宿主上都不存在**。
    它是插件预留的可选授权钩子，不能作为已核对宿主中的现有能力来依赖。
+3. 现代 WebServer 的 handler 第三个参数是已认证 peer。插件的正式与旧前缀均声明 `auth:'required'`；收到 peer 时复用宿主准入，不再次调用 connection.admit。没有 peer 的旧宿主及直调处理器仍走 requestRejection/admit 探测。不得将浏览器普通请求再强行送进不同形态的准入流程。
+4. 本轮原生工具表合并了 `memu_private_remember_batch`，而 `tools.restrict({allow})` 对不存在的名称拒绝整份 allowlist。`restrictWorkerTools()` 在没有 `run_code` 的工具表中用 `getAll(agent)` 与 worker allowlist 求交集，避免退回 remember/update 后丢失 link 与实体候选工具；旧注册表仍保留原 fallback。`tests/consolidation-fork.test.mjs` 与真实 fork/worker 请求头覆盖此行为；未将其归因为某个宿主构建首次引入。
+
+### 13.3.1 `0.2.3-alpha.4` 隔离宿主运行证据
+
+按 `docs/host-adaptation.md` §3.5 使用 npm 安装的 `@deepseek-ai/dsh@0.2.3-alpha.4`、Node `24.22.3` 与宿主 React `19.3.1`，在独立 `DSH_HOME`、临时 profile/workspace 和本地 mock LLM 下完成四项检查：
+
+- `--dump-config` 包含插件；Web 页面加载客户端样式，设置页可见。
+- 浏览器正常会话凭据下 RPC 返回 `{ok:true}`；无凭据为 401，外部 Origin 为 403。右侧栏可打开 MemU 面板，新会话提示可见并可关闭。
+- headless mock 回合成功；真实 web agent 完成两轮，11 个记忆工具进入请求头，guide 仅首轮注入，合成记忆显示分钟时间；公开快照读取成功。
+- fork 与持久 worker mock 回合均完成并结算，worker 请求头包含当前可用的 6 个记忆整理工具；未使用真实模型评估写入或整理质量。
+
+本次通过记录与浏览器截图保存在本机忽略目录 `logs/host-alpha4-1796715622217/`（`report.json`、`integration.json`），种子结构核对见 `logs/host-alpha4-seed.log`。隔离宿主进程已关闭，未使用用户账号、真实凭据或真实用户记忆。该证据**不覆盖**桌面壳、实际 SSH 环境切换、真实模型整理写入、全局整理和日期提醒的到点投递；这些不从 mock/source 结果外推。
 
 ## 13.4 装载与门禁
 
@@ -85,7 +102,7 @@
 
 | 假设 | 若错会怎样 | 怎么验证 |
 |---|---|---|
-| 0.2.3 线只改了 `rpcGuard`，其余面不变 | 新宿主上某条链路静默降级 | 在 `0.2.3-alpha.2` 上跑一次 §3.5 四件套，台账行改 `真机` |
+| 未运行的历史构建与最新构建行为相同 | 旧宿主上某条链路静默降级 | 逐构建补运行验证；不能把最新构建的结果外推到全部历史构建 |
 | `admit(req)` 接受 Node `IncomingMessage`（`headers`/`method`/`url`/`socket` 字段够用） | 守卫恒放行或恒拒绝 | 真机一次 `curl` 对照；用例只证明插件侧的探测顺序 |
 | `sessionPersistence` 的公开读侧与 `readColdSessionLog` 内部实现一致 | 冷读退化成活视图 → 快照冻结 | `docs/troubleshooting.md` §3.29 的路线；保留候选探测与降级信号 |
 | 预设工具面在真机上的可见边界 | 整理 worker 少工具 | `docs/host-api.md` §6.8 |
