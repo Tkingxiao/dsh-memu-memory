@@ -32,7 +32,7 @@
 
 ### 公开能力与证据等级
 
-本次只核对了可读的 DSH 源码镜像；安装目录中的 ASAR 无法由当前文件工具读取，因此**没有验证运行中宿主构建的实际行为**。源码镜像位置为 `D:/Code/deepseek-harness`，版本为 `0.2.3-alpha.2`，相关公共面：
+本次只核对了可读的 DSH 源码镜像；安装目录中的 ASAR 无法由当前文件工具读取，因此**没有验证运行中宿主构建的实际行为**。源码镜像位置通过验证脚本的 `--harness` 参数提供，版本为 `0.2.3-alpha.2`，相关公共面：
 
 - `packages/core/agent-loop/src/agent.ts`：公开 `session/event` 中的 `assistant/message.data.usage`（包含 turn/step）。
 - `packages/llm/llm/src/types.ts`：`TokenUsage` 定义，`inputTokens` 只指非缓存输入，缓存读写分列；`totalTokens` 是可选的整次请求总数。

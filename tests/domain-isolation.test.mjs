@@ -317,7 +317,7 @@ test('warm lexicon concept views follow isolation toggles without a dictionary w
 test('project paths preserve POSIX case while Windows drive and UNC paths ignore it', () => {
   for (const [id, scopeKey, target, expected] of [
     ['lib_case_linux', '/srv/Project', '/srv/project', false],
-    ['lib_case_drive', 'D:/Code/Project', 'd:\\code\\project', true],
+    ['lib_case_drive', 'D:/fixture/project', 'd:\\fixture\\project', true],
     ['lib_case_unc', '\\\\server\\Share\\Project', '//SERVER/share/project', true],
   ]) {
     state.updateState(draft => { draft.libraries[id] = { name: id, scopeKey }; return draft })

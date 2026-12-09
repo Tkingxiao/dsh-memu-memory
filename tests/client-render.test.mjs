@@ -864,6 +864,28 @@ test('consolidation alert keeps two columns and wraps its controls', () => {
   assert.doesNotMatch(src, /\.dshm-consolidation-row\{[^}]*overflow:hidden/)
 })
 
+test('sidebar skips entity reviews when private memory is disabled by the conversation or folder', async () => {
+  for (const mode of ['conversation', 'folder', 'legacy-folder']) {
+    const rpcCalls = []
+    const sidebar = structuredClone(RPC_ANSWERS.getSidebarState)
+    sidebar.effective.useLibrary = false
+    if (mode === 'conversation') sidebar.binding.useLibrary = false
+    else sidebar.folder.useLibrary = false
+    if (mode === 'legacy-folder') delete sidebar.effective
+    const ctx = fakeCtx({ rpcCalls, answers: { getSidebarState: sidebar } })
+    globalThis.__dshMemuExports.apply(ctx)
+    const tab = registrations.filter(row => row.slot === 'sidebar.right.pane.tab').at(-1)
+    const element = tab.component({ ctx, t: key => key, sessionId: 'probe-session' })
+    const first = await renderPage(element.type, element.props, undefined, { remount: true })
+    for (const effect of first.effects) effect.fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.ok(rpcCalls.some(row => row.endpoint === 'getSidebarState'), mode)
+    assert.equal(rpcCalls.some(row => row.endpoint === 'listEntityMergeReviews'), false, mode)
+    const tree = (await renderPage(element.type, element.props)).tree
+    assert.ok(!treeText(tree).includes('entityReviewSidebarTitle'), mode)
+  }
+})
+
 test('the memory UI renders the read-only arousal/dominance/emotionSource line', () => {
   const src = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   for (const key of ['arousalLabel', 'dominanceLabel', 'emotionSourceLabel', 'emotionSourceModel', 'emotionSourceSession', 'emotionSourceContent', 'emotionSourceUnknown']) {

@@ -92,6 +92,36 @@ test('the size guard never reads an oversized image and still allows a missing-i
   assert.equal(saved.entry.attachments[0].missing, true)
 })
 
+test('preview URLs are only generated for images the thumbnail visibility gate can serve', async () => {
+  const scoped = state.ensureSession('preview-lifecycle', { cwd: path.join(home, 'preview-lifecycle') })
+  const scopedSession = { header: { id: 'preview-lifecycle' } }
+  await media.captureMediaEvent(ctx, scopedSession, event(0, 'image evidence'))
+  const saved = await memory.privateRemember({ exec: { agent: { session: scopedSession } },
+    title: 'preview lifecycle', content: 'The image belongs to this memory.', attachments: [{ sha256: sha }], layer: 'long_term' })
+  const patches = [
+    { status: 'archived' }, { status: 'pending_review' }, { status: 'suppressed' },
+    { status: 'superseded' }, { status: 'expired' }, { expiresAt: '2000-01-01T00:00:00Z' },
+    { visibility: 'secret' }, { disclosure: 'never_say' },
+  ]
+  for (const patch of patches) {
+    state.updatePrivateIndex(scoped.libraryId, index => {
+      index.entries[saved.id] = { ...saved.entry, ...patch }
+    })
+    const entry = state.loadPrivateIndex(scoped.libraryId).entries[saved.id]
+    const preview = media.attachmentPreview(scoped.libraryId, entry)[0]
+    assert.equal(preview.hidden, true, JSON.stringify(patch))
+    assert.equal(preview.url, undefined, 'a hidden attachment must not issue a doomed HTTP request')
+    if (patch.disclosure !== 'never_say') {
+      assert.throws(() => media.getAttachment({ libraryId: scoped.libraryId, sha256: sha, sessionId: scopedSession.header.id }), error => error.status === 403)
+    }
+  }
+  state.updatePrivateIndex(scoped.libraryId, index => { index.entries[saved.id] = saved.entry })
+  const preview = media.attachmentPreview(scoped.libraryId, saved.entry)[0]
+  assert.ok(preview.url.includes('sessionId=preview-lifecycle'))
+  const thumbnail = await media.attachmentThumbnail({ libraryId: scoped.libraryId, sha256: sha, sessionId: scopedSession.header.id })
+  assert.equal((await sharp(thumbnail.data).metadata()).format, 'webp')
+})
+
 test('an attachment archive round-trips bytes and missing files do not break memory recall', async () => {
   const exported = await rpc.dispatch({}, 'exportLibrary', { libraryId, includeAttachments: true })
   const other = state.createLibrary({ name: 'imported', cwd: path.join(home, 'imported') })

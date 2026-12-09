@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-port-'))
 process.env.DSH_MEMU_HOME = home
@@ -16,6 +17,17 @@ process.env.DSH_MEMU_HOME = home
 const port = await import('../lib/port-surface.js')
 const { createLibrary, ensureSession, loadPrivateIndex, savePrivateIndex, setWorkspacePolicy, loadGlobalIndex, saveGlobalIndex, setSessionBinding } = await import('../lib/state.js')
 const { dispatch } = await import('../lib/rpc.js')
+
+test('the memory-only port loads without host peers or the test loader', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    const port = await import('dsh-memu-memory/port-memory')
+    for (const name of ['privateRecall', 'privateRemember', 'privateList', 'privateUpdate', 'privateArchive', 'globalRecall', 'globalList', 'createLibrary']) {
+      if (typeof port[name] !== 'function') throw new Error(name)
+    }
+    if ('collectToolSpecs' in port || 'privateDelete' in port) throw new Error('unexpected capability')
+  `], { cwd: new URL('..', import.meta.url), encoding: 'utf8', timeout: 30_000 })
+  assert.equal(result.status, 0, result.stderr)
+})
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
@@ -123,6 +135,25 @@ test('port omits raw storage and destructive management functions', () => {
   for (const name of ['loadPrivateIndex', 'loadGlobalIndex', 'privateDelete', 'globalDelete', 'globalSetStatus', 'previewDelete', 'restoreDeleted']) {
     assert.equal(port[name], undefined, `${name} belongs to the internal management surface`)
   }
+})
+
+test('port preserves duplicate draft outcomes without revealing hidden duplicate ids', async () => {
+  const lib = createLibrary({ name: 'port-dedup-outcome', cwd: path.join(home, 'port-dedup-outcome') })
+  const visible = { title: 'Migration checks', content: 'Project Alder requires a rollback script for every PostgreSQL migration.' }
+  const first = await port.privateRemember({ libraryId: lib.id, ...visible })
+  const duplicate = await port.privateRemember({ libraryId: lib.id, ...visible })
+  assert.equal(duplicate.deduped, true)
+  assert.equal(duplicate.pending, true)
+  assert.equal(duplicate.existingId, first.id)
+  assert.equal(duplicate.entry.status, 'pending_review')
+  const hiddenId = 'mem-hidden-port-duplicate'
+  const hidden = { title: 'Hidden delivery address', content: 'Deliver the sapphire parcel to the north warehouse loading dock, gate 73.' }
+  seed(lib.id, hiddenId, { ...hidden, visibility: 'secret' })
+  const hiddenDuplicate = await port.privateRemember({ libraryId: lib.id, ...hidden })
+  assert.equal(hiddenDuplicate.deduped, true)
+  assert.equal(hiddenDuplicate.pending, true)
+  assert.equal(hiddenDuplicate.existingId, undefined)
+  assert.ok(!JSON.stringify(hiddenDuplicate).includes(hiddenId))
 })
 
 test('session-less private/global reads enforce identity boundaries without weakening browser management', async () => {

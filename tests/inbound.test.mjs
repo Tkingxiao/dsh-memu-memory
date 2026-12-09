@@ -264,7 +264,7 @@ test('queues are bounded and overflow does not silently discard messages', () =>
   const input = batch('q')
   input.messages = Array.from({ length: 32 }, (_, i) => ({ ...input.messages[0], id: 'id-' + i }))
   inbound.ingestInboundBatch({ sessionId: f.id, batch: input })
-  assert.throws(() => inbound.ingestInboundBatch({ sessionId: f.id, batch: batch('overflow') }), /queue is full/)
+  assert.throws(() => inbound.ingestInboundBatch({ sessionId: f.id, batch: batch('overflow') }), error => error.code === 'INBOUND_QUEUE_FULL')
   assert.equal(state.getSessionBinding(f.id).inbound.pending.length, 32)
   assert.throws(() => inbound.normalizeInboundBatch(batch('long', 'x'.repeat(4001))), /4000/)
 })

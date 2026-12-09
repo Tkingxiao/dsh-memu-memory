@@ -207,6 +207,44 @@ test('a rejected native proposal remains retryable when the exact human message 
   assert.equal(state.getSessionBinding(session.id).inbound.pending.length, 0)
 })
 
+for (const stepNo of [1, 2]) {
+  for (const limit of ['messages', 'images', 'bytes']) {
+    test(`native recall survives a full ${limit} journal on step ${stepNo} without dropping old input`, async () => {
+      const session = makeSession(`full-${limit}-${stepNo}`)
+      const count = limit === 'messages' ? 32 : limit === 'images' ? 8 : 22
+      const image = n => ({ type: 'image', attachment: { attachmentId: `queue-image-${n}`,
+        mediaType: 'image/png', bytes: 1, width: 1, height: 1 } })
+      const backlog = Array.from({ length: count }, (_, i) => {
+        const message = user(`old-${i}`, limit === 'bytes' ? 'x'.repeat(4000) : 'unadmitted old input')
+        if (limit === 'images') message.content.push(image(i))
+        return inbound.nativeInboundMessage(message)
+      })
+      inbound.ingestInboundBatch({ sessionId: session.id, batch: {
+        type: inbound.INBOUND_TYPE, version: 1, producer: 'host.user', batchId: 'full-journal', messages: backlog,
+      } })
+      const before = structuredClone(state.getSessionBinding(session.id).inbound.pending)
+      const human = user(`current-${limit}-${stepNo}`, '部署脚本位置在哪里？' + (limit === 'bytes' ? 'q'.repeat(3989) : ''))
+      if (limit === 'images') human.content.push(image('new'))
+      const id = `mem-full-${limit}-${stepNo}`
+      addMemory(session, id, '部署脚本位置在 tools/deploy.mjs')
+      const out = await step(session, 501, stepNo, [human])
+      assert.ok(out.some(message => textOf(message).includes(`[${id}]`)), 'current input must recall the actual saved memory')
+      assert.ok(out.includes(human), 'the host human message remains intact')
+      assert.match(state.getSessionBinding(session.id).lastInboundError, /journal is full/)
+      assert.deepEqual(state.getSessionBinding(session.id).inbound.pending, before, 'no unproven backlog is dropped or admitted')
+      await admitMemoryOnly(session, out)
+      await admitHuman(session, human)
+      assert.deepEqual(state.getSessionBinding(session.id).inbound.pending, before)
+      assert.equal(pluginBlocks(await step(session, 501, stepNo + 1, [toolResult('full', 'done')])), 0,
+        'tool output cannot replay the stale backlog')
+      const repeated = await step(session, 502, 1, [human])
+      assert.equal(repeated.filter(message => message.source?.kind === 'plugin:dsh-memu-memory'
+        && !textOf(message).startsWith('<memory-guide ')).length, 0,
+        'admitted current input remains deduplicated; the independent guide may still be needed')
+    })
+  }
+}
+
 test.after(() => {
   try { state.flushState() } catch {}
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}

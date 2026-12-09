@@ -1,7 +1,7 @@
 {
   "name": "dsh-memu-memory",
   "icon": "./assets/icon.png",
-  "version": "1.4.11",
+  "version": "1.4.12",
   "description": "面向长篇 RP 与陪伴对话的 DeepSeek Harness 记忆插件：三层记忆、逐轮召回、来源标注、关系图、图片附件与独立 WebUI。",
   "keywords": [
     "deepseek-harness",
@@ -36,8 +36,9 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
-    "./integration": "./lib/inbound.js",
+    "./integration": "./lib/integration.js",
     "./port": "./lib/port-surface.js",
+    "./port-memory": "./lib/port-memory.js",
     "./package.json": "./package.json"
   },
   "bin": {

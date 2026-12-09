@@ -14,7 +14,7 @@
 | 工具声明的 name / description / inputSchema | ✅ 能 | `collectToolSpecs()` 直接给，`toInputSchema()` 转格式 |
 | MemU 引擎（Python CLI） | ✅ 能 | 引擎本来就用 `MEMU_*` 环境变量自持配置，不依赖宿主 |
 | **逐轮自动注入** | ❌ 不能 | MCP 只有 tools/resources/prompts；`agent/pre-step` 那种「每轮往上下文插一条消息」没有对应通道 |
-| **会话身份** | ❌ 不能 | `tools/call` 只发 `{ name, arguments }`，没有 `_meta`、没有 sessionId、没有 cwd |
+| **会话身份** | ❌ 不能自动继承 | 请求可携带元数据，但协议没有提供可信的 DSH sessionId、cwd 或角色授权；不能把模型填写的身份当成宿主身份 |
 | **宿主模型路由** | ❌ 不能 | MCP server 是外部进程，拿不到宿主的 `llm` 服务；得自己配 key |
 | **WebUI / 设置页** | ❌ 不能 | 那是宿主 RPC + slot + React 组件 |
 
@@ -23,6 +23,12 @@
 ---
 
 ## 2. 现成入口：`dsh-memu-memory/port`
+
+**独立 Node.js / MCP 进程只需要记忆操作时，使用 `dsh-memu-memory/port-memory`。**
+它与 `port` 共用同一套受限读写实现，但不会加载宿主工具声明，因而不要求安装
+`@deepseek-ai/dsh-tools`。`port` 继续保留原有工具规格与 schema 转换，兼容已有调用方。
+独立适配器不能直接执行宿主的 `spec.execute`；工具参数须显式传给记忆函数。
+写入去重结果保留 `deduped` / `pending` 标记与新草稿 id；已有目标可见时才提供 `existingId`，隐藏重复不提供目标 id。适配器须将待复核草稿与活动写入区分开。
 
 ```js
 const {
@@ -57,32 +63,38 @@ const tools = specs.map((spec) => ({
 ## 3. 最小的适配器骨架
 
 ```js
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { collectToolSpecs, toInputSchema, privateRecall, privateRemember } from 'dsh-memu-memory/port'
+import { McpServer } from '@modelcontextprotocol/server'
+import { serveStdio } from '@modelcontextprotocol/server/stdio'
+import { z } from 'zod'
+import { privateRecall, privateRemember } from 'dsh-memu-memory/port-memory'
 
 const LIBRARY = process.env.MEMU_LIBRARY_ID   // 适配器自己的作用域来源
 
-const server = new McpServer({ name: 'memu', version: '1.0.0' })
+if (!LIBRARY) throw new Error('MEMU_LIBRARY_ID must name an existing library')
 
-for (const spec of collectToolSpecs()) {
-  server.tool(spec.name, spec.description, toInputSchema(spec.parameters), async (args) => {
-    // 无会话调用：显式传 libraryId，不要用 spec.execute(args, {})（见 §4）
-    const result = await runWithoutHost(spec.name, args)
-    return { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }] }
-  })
-}
+serveStdio(() => {
+  const server = new McpServer({ name: 'memu', version: '1.0.0' })
+  server.registerTool('memu_private_recall', {
+    description: 'Search one explicitly configured memory library.',
+    inputSchema: z.strictObject({ query: z.string().trim().min(1), topK: z.number().int().min(1).max(20).optional() }),
+  }, args => result(() => privateRecall({ ...args, libraryId: LIBRARY })))
+  server.registerTool('memu_private_remember', {
+    description: 'Store one evidenced fact in the configured library.',
+    inputSchema: z.strictObject({ content: z.string().trim().min(1), title: z.string().optional() }),
+  }, args => result(() => privateRemember({ ...args, libraryId: LIBRARY })))
+  return server
+})
 
-async function runWithoutHost(name, args) {
-  if (name === 'memu_private_recall') {
-    const scored = await privateRecall({ libraryId: LIBRARY, query: args.query, topK: args.topK })
-    return scored.files.map((file) => `${file.name}  ${file.entry?.title || ''}`).join('\n') || '（无命中）'
+async function result(action) {
+  try {
+    return { content: [{ type: 'text', text: JSON.stringify(await action()) }] }
+  } catch {
+    return { isError: true, content: [{ type: 'text', text: 'Memory operation failed; check server diagnostics.' }] }
   }
-  if (name === 'memu_private_remember') {
-    return await privateRemember({ libraryId: LIBRARY, content: args.content, title: args.title })
-  }
-  throw new Error(`${name} 还没有无会话实现`)
 }
 ```
+
+此骨架仅演示已经接通的两项工具，未提供产品级分页、脱敏与诊断。SDK v2 的高层 `registerTool` 使用 Zod 等受支持的 schema；`toInputSchema()` 得到的原始 JSON Schema 供低层协议工具声明使用，不能直接当作高层注册的 Zod schema。
 
 **先说清楚**：这些工具中，目前只有读写/库管理这批能直接无会话调用；`memu_status`、词典工具、`link_suggest` 这些要么依赖会话诊断，要么需要补充作用域参数。移植时按需逐个接，别指望一次全通。
 

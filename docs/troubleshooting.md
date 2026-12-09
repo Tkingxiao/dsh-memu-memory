@@ -65,9 +65,13 @@ mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3
 归档/永久删除等待久、备份越大越慢 → §3.51
 整理出来的记忆语气/人格不对（预设用错）→ §3.52
 归档后删除报 journal parent mismatch / 找原图很慢 / 图谱仍有归档 → §3.56
+入站队列满后召回中断 / 图片预览 403 / 关闭私库仍反复报错 → §3.58
+独立 MCP 导入缺宿主包 / 重复写入结果不清 → §3.59
 ```
 
 ## 3. 出过的问题：症状 → 落点 → 守卫
+
+dsh-fish 接管显示离线或迁移未完成：先确认两个插件都已加载且能力兼容，再在 dsh-fish 记忆设置重试原迁移目标。迁移日志、备份校验及清理阶段见 [dsh-fish 适配说明](dsh-fish-memory-integration.md)。卸载仅撤销授权，不等于迁回完成；不要另建一份库绕过暂停。`tests/integration-service.test.mjs` 覆盖实际召回编号、频道隔离、旧 worker 撤权、附件和侧文件往返；隔离 Cordis 与浏览器交互验证分别为 `scripts/check-fish-integration.mjs`、`scripts/check-fish-integration-browser.mjs`。本次按用户要求不保留图片证据。
 
 **用法**：先按 §3.0 认出段，再进对应小节。每节三件事：**症状**（大症状，不拆细）、**落点，可能的原因**（链到哪一段、哪个文件函数、可能坏在哪、往哪修）、**守卫**（哪条用例或信号拦住复发，怎么确认）。都是真发生过的，不写设想。
 
@@ -452,7 +456,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 ### 2.1 模块地图
 
-<!-- rpc-method-count: 112 -->
+<!-- rpc-method-count: 113 -->
 
 | 文件 | 职责 / 什么时候碰它 |
 |---|---|
@@ -466,7 +470,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 | `lib/private.js` | 私有整理：当前对话、历史 fork、notice 消息 |
 | `lib/curator.js` / `lib/cycle.js` | 全局 curator 与 `pending_review`；空闲整理 pass（过期/降级/晋升/自动整理） |
 | `lib/mood.js` / `lib/budget.js` / `lib/snippet.js` | 情绪价与峰值；token 换算（中文≈1 字符/token、英文≈3.4，任何 token 都走它）；注入片段裁剪 |
-| `lib/rpc.js` / `lib/client.js` / `lib/webui.js` + `lib/webui/standalone.js` | `/dsh-memu-memory` 的 112 个方法（旧路由别名同一鉴权）；九页设置 + 侧边栏 `MemoryTab` + `useMemoryBeat`；独立壳挂载同一 SettingsPage，不复制实现 |
+| `lib/rpc.js` / `lib/client.js` / `lib/webui.js` + `lib/webui/standalone.js` | `/dsh-memu-memory` 的 113 个方法（旧路由别名同一鉴权）；九页设置 + 侧边栏 `MemoryTab` + `useMemoryBeat`；独立壳挂载同一 SettingsPage，不复制实现 |
 | `lib/graph.js` / `lib/context.js` / `lib/media.js` | 关系边与实体；说话人/频道/角色/世界线/知情边界；附件采集、缩略图、受保护路由、ZIP |
 | `lib/prompts.js` + `lib/prompts/` | 提示词加载/覆盖/恢复/domain 变体解析 |
 | `lib/engine.js` / `lib/memu.js` / `lib/memu-config.js` | Python 引擎安装探测切换回滚；MemU CLI 适配（**所有 CLI 字符串只在这里**）；`~/.memu/config.env` 的 embedding |
@@ -1020,6 +1024,24 @@ port 入口固定受限读取，secret、context/knownBy 边界和不具备读�
 私有/全局图谱统一排除 archived/suppressed/expired/pending_review/superseded 及其边，过滤策略写入拓扑修订使旧缓存失效。孤立节点是合法图，不覆盖“没有边”提示。会话工具收敛为 11 项，后台七工具和显式旧集成保留兼容。
 
 **守卫**：`tests/maintenance-compat.test.mjs`（39 条旧前缀、line 40 混合流、真损坏不改证据）、`tests/media-recall.test.mjs`（授权、整理、无目录遍历取图、计数、缺失/损坏、共享/归档删除）、`tests/usage-counts.test.mjs`、`tests/compact-tools.test.mjs`、`tests/graph-overview.test.mjs`、`tests/client-render.test.mjs`；`scripts/check-memory-repair-browser.mjs` 以真实 RPC / bundle 验证中英文桌面与窄屏。
+
+### 3.58 入站队列满后召回中断、图片预览 403、关闭私库仍反复报错（2026-12-09）
+
+`INJECTION_PRE_STEP_FAILED` 的原始调用位置若在 `inbound.js` 的队列上限检查，且异常文本长度为 96、摘要为 `4ccdab8cab13048b`，对应 `inbound queue is full`。旧的未接纳输入可占满 32 条 / 8 张图 / 96 KB 镜像队列；原生新输入仍在宿主本步决策中，不应因镜像失败丢掉本次召回。现在以 `INBOUND_QUEUE_FULL` 留下 warn、`lastInboundError` 与技术栈，首步和工具回合中的新原生输入直接召回；旧 pending 保持原样，不伪造 nativeAdmitted，不放宽外部批次准入。迟到接纳与真实失败重试仍沿用原有凭据。不要通过清空队列掩盖宿主接纳回调缺失。
+
+附件 `RPC_ATTACHMENT_FAILED` 若 status=403、异常摘要 `0d583ceebb3c26b7`，对应 `attachment visibility denied`。此前列表只检查 secret / never_say，却为归档、过期、待复核或其它不可读取条目生成链接，缩略图端随后拒绝。预览现在先用同一读取资格判据隐藏附件，不生成无效链接；服务端的会话、库、context 与可见性检查继续执行。
+
+图谱复核若异常摘要 `6c986059073aaf09`，对应 `private memory is turned off for this conversation`。侧栏曾只凭 libraryId 就轮询实体复核，忽略关闭的会话开关或文件夹上限。现在按 getSidebarState 的 effective.useLibrary 决定是否查询；旧响应缺少 effective 时，同时核对会话和文件夹开关。
+
+守卫：`tests/injection-dedupe.test.mjs` 覆盖三类队列上限、首步/工具回合、实际召回 ID、旧输入完整性与接纳后去重；`tests/inbound.test.mjs` 保留外部队列硬上限；`tests/media.test.mjs` 对照不可预览状态与有效 WebP；`tests/client-render.test.mjs` 验证禁用私库时零实体复核 RPC。
+
+### 3.59 独立 MCP 导入端口缺宿主包、重复写入结果不清（2026-12-09）
+
+**症状**：无 DSH 安装的 Node.js 进程导入 `dsh-memu-memory/port` 时，报 `@deepseek-ai/dsh-tools` 不存在；或重复写入已经暂存待复核，适配器却只看到 id / entry，无法区分活动写入。
+
+**落点与修复**：只使用读写能力时改为 `dsh-memu-memory/port-memory`，不加载 `tools.js` 的可选宿主 peer。原 `/port` 继续重导出相同的受限函数。写入投影保留 `deduped` / `pending`；只有已可见且达到近重复阈值的目标才返回 `existingId`，隐藏重复与低相似候选不会被当作可见重复目标。
+
+**守卫**：`tests/port-surface.test.mjs` 用不加载宿主测试桩的子进程验证新入口，并覆盖可见重复、隐藏重复和所有原端口身份边界。MCP 不应直接调用 `spec.execute(args, {})`；详见 `docs/mcp-porting.md`。
 
 ### 3.57 worker 退役后永久撞旧编号、维护只报 review-failed（2026-12-06）
 

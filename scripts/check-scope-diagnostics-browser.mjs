@@ -68,6 +68,36 @@ try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${server.address().port}`
   browser = await chromium.launch({ headless: true, channel: process.env.UI_BROWSER_CHANNEL || 'msedge' })
+  for (const mode of ['enabled', 'conversation', 'folder']) {
+    const sessionId = `private-review-${mode}`
+    const cwd = path.join(home, sessionId)
+    state.ensureSession(sessionId, { cwd })
+    state.setSessionBinding(sessionId, { domainSource: 'chosen', useLibrary: mode !== 'conversation', useGlobal: true })
+    if (mode === 'folder') state.setWorkspacePolicy(cwd, { useLibrary: false })
+    const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
+    const page = await context.newPage()
+    const responses = []
+    page.on('pageerror', error => report.errors.push(String(error)))
+    page.on('response', response => responses.push({ path: new URL(response.url()).pathname, status: response.status() }))
+    await page.goto(`${origin}/scope-fixture?sessionId=${sessionId}&historical=1`)
+    await page.waitForFunction(() => window.fixtureReady)
+    const reviewResponse = mode === 'enabled'
+      ? page.waitForResponse(response => response.url().endsWith('/listEntityMergeReviews') && response.status() === 200) : null
+    await page.evaluate(() => window.mountSidebar())
+    await page.locator('.dshm-sidebar-switches').waitFor()
+    if (mode === 'enabled') {
+      await reviewResponse
+    } else {
+      await page.waitForTimeout(100)
+      assert.equal(responses.some(row => row.path.endsWith('/listEntityMergeReviews')), false, mode)
+    }
+    assert.ok(responses.some(row => row.path.endsWith('/getSidebarState') && row.status === 200))
+    assert.equal(responses.some(row => row.status >= 400), false, mode)
+    const screenshot = path.resolve(`logs/private-review-${mode}.png`)
+    await page.screenshot({ path: screenshot })
+    report.scenarios.push({ privateReview: mode, privateReviewPolling: mode === 'enabled', screenshot })
+    await context.close()
+  }
   for (const mode of ['enabled', 'disabled', 'unbound']) {
     const sessionId = `historical-${mode}`
     if (mode !== 'unbound') {
