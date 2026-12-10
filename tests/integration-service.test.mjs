@@ -189,3 +189,18 @@ test('background evidence cannot cross audiences or carry assistant output after
   assert.equal(hidden[1].data.message.content.length, 0)
   f.service.dispose()
 })
+
+test('fish 只接受主人确认：requestConnection 返回 pending 时不算已连接', async () => {
+  let enabled = false
+  const service = createIntegrationService()
+  const descriptor = { protocol: 'dsh.memory-integration', versionRange: 1, id: 'pending-consumer', label: 'External companion', ownerId: 'pending-identity',
+    requires: [], isEnabled: () => enabled, setEnabled: value => { enabled = value }, ownsSession: () => false, sessions: () => [],
+    requestConnection: () => ({ ok: true, pending: true, requestId: 'req-1' }) }
+  const handle = service.registerConsumer(descriptor)
+  const result = await handle.setConnection({ enabled: true })
+  assert.equal(result.pending, true)
+  assert.equal(result.awaitingConfirmation, true)
+  assert.equal(handle.status().pending.requestId, 'req-1')
+  assert.equal(handle.status().connected, false, '待确认不能显示成已连接')
+  handle.dispose(); service.dispose()
+})
