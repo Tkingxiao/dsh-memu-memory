@@ -619,6 +619,33 @@ test('a large transcript that was never consolidated does fork, because the back
   assert.equal(result.ok, true, 'the backlog bound lets this one through')
   assert.equal(ctx.rec.created.length, 1, 'a large unconsolidated backlog is worth exactly one fork')
 })
+
+test('a long idle session consolidates its small substantive tail and does not replay settled history', async () => {
+  const id = 'fork-large-starved-tail'
+  state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
+  state.setSessionBinding(id, { lastTurnAt: new Date(Date.now() - 356 * 60_000).toISOString(), lastSleepSeq: 12_962 })
+  const ctx = host({ live: true })
+  const query = ctx.get('sessionQuery')
+  const history = Array.from({ length: 12_963 }, (_, seq) => ({ seq, type: 'todo/write', data: {} }))
+  const tail = Array.from({ length: 134 }, (_, i) => ({ seq: 12_963 + i, type: 'todo/write', data: {} }))
+  tail[0] = { seq: 12_963, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Remember that the repair appointment is tomorrow morning.' }] } }
+  query.readSession = async () => ({ events: [...history, ...tail], session: { cwd: home, agentPreset: 'coding' } })
+  const get = ctx.get
+  ctx.get = name => name === 'sessionQuery' ? query : get(name)
+
+  const result = await requestPrivateConsolidation(ctx, id)
+  assert.equal(result.ok, true, result.error)
+  assert.equal(result.settled, true)
+  assert.equal(result.scanned, 134)
+  assert.deepEqual(result.window, { fromSeq: 12_963, throughSeq: 13_096 })
+  assert.equal(ctx.rec.created.length, 1)
+  assert.ok(ctx.rec.created[0].inheritedEventCount < 134, 'the compact seed only contains the pending tail')
+  assert.equal(state.getSessionBinding(id).lastSleepSeq, 13_096)
+  assert.equal(ledger.sessionState(id).checked.throughSeq, 13_096)
+  const again = await requestPrivateConsolidation(ctx, id)
+  assert.equal(again.skipped, 'no-new-events')
+  assert.equal(ctx.rec.created.length, 1, 'the same idle evidence runs once')
+})
 // ---------------------------------------------------------------- window & seed
 test('the seed keeps conversation only, renumbers from zero, and strips replay/stream noise', () => {
   const plugin = { seq: 0, type: 'user/message', data: { source: { kind: 'plugin:dsh-memu-memory', form: 'recall' }, content: [{ type: 'text', text: '旧召回' }] } }

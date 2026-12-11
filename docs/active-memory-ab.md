@@ -252,7 +252,7 @@ createdIds / updatedIds / heldIds / reasonCode / retryable
 - 后台 worker 的语义判断质量（oracle 适配器是上界；§9 的 precision 是词面匹配，不是语义判断）；
 - 真实 prompt 延迟与主任务阻塞耗时；
 - 真实 token 消耗：确定性回放只有 estimate（按每次完整前缀 seed 累加）；§9 的 prompt token 来自 provider usage，但只覆盖对应 fixture 与配置；
-- 窗口化 seed 不是本 harness 的语义：生产 `private.js` 以完整连续前缀 `[0..throughSeq]` 作为 seed；逻辑资格范围仍单独由 `events` / `fromSeq..throughSeq` 表示；
+- 窗口化 seed 不是本 harness 的语义：这里仍以完整连续前缀 `[0..throughSeq]` 作为 seed；当前生产 `private.js` 只处理游标后的有界窗口，并显式向 `assessWake` 传入 `windowEvents`，不能用历史回放的大 transcript 守卫推断生产小尾段永远不唤醒；
 - 合并账本与跨重启恢复未由本运行器验证：这里的"重启后同一份快照"只体现为凭证身份校验，不是真机重放。
 
 ### 11.1 积压上界（`maxPendingEvents: 600`）

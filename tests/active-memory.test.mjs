@@ -88,6 +88,18 @@ test('a dense turn still wakes a large transcript on merit', () => {
   assert.equal(ACTIVE_MEMORY_POLICY.largeTranscriptEvents, 2000, 'threshold is part of the calibrated policy')
 })
 
+test('starvation uses the actual incremental window rather than settled history', () => {
+  const evidence = { humanTurns: 1, humanChars: 278, assistantChars: 730, toolChars: 0, toolUnits: 7 }
+  const input = { evidence, transcriptEvents: 13_097, windowEvents: 134, pendingEvents: 134 }
+  assert.equal(assessWake(input).reason, 'low-score', 'short idle still waits for sufficient evidence')
+  const wake = assessWake({ ...input, starved: true })
+  assert.equal(wake.score, 0.3, 'the reported low-score evidence is reproduced')
+  assert.equal(wake.wake, true)
+  assert.equal(wake.reason, 'starved', 'settled history cannot permanently starve a small increment')
+  assert.equal(assessWake({ ...input, starved: true, windowEvents: 2000 }).reason, 'large-transcript-thin')
+  assert.equal(assessWake({ ...input, starved: true, evidence: { humanTurns: 0 } }).reason, 'no-human-turn')
+})
+
 test('recent consolidation or a recent recall suppresses the idle fork', () => {
   const now = Date.parse('2026-10-30T05:00:00.000Z')
   assert.equal(suppressionReason({ now, lastSleepAt: '2026-10-30T04:50:00.000Z' }), 'recent-consolidation')

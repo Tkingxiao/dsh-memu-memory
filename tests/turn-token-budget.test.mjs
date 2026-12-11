@@ -12,6 +12,7 @@ const state = await import('../lib/state.js')
 const inject = await import('../lib/inject.js')
 const { estTokens } = await import('../lib/budget.js')
 const { listDiagnostics } = await import('../lib/diagnostics.js')
+const activity = await import('../lib/activity-log.js')
 const workers = await import('../lib/worker-pool.js')
 const handlers = new Map()
 const warns = []
@@ -125,6 +126,26 @@ test('public request usage produces privacy-safe diagnostics without memory attr
   assert.match(observation.action, /No repair or retry is required/)
   assert.ok(!serialized.includes('tools/deploy.ps1'))
   assert.ok(!serialized.includes('where is the deploy'))
+})
+
+test('duplicate session listeners record one token observation and preserve changed usage', async () => {
+  const f = fixture('duplicate-budget-observation')
+  const out = await f.pre([f.user])
+  await accept(f, out.messages)
+  const duplicateHandlers = new Map()
+  const off = inject.registerInjection({ on: (topic, fn) => { duplicateHandlers.set(topic, fn); return () => {} }, get: () => undefined, logger: { warn () {} } })
+  try {
+    const end = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }
+    const observations = () => activity.listEvents({ sessionId: f.id, q: '记忆 token 预算观测' })
+    await f.emit(end)
+    await duplicateHandlers.get('session/event')(f.agent.session, end)
+    assert.equal(observations().length, 1, 'unchanged metrics are emitted once across listeners')
+    await f.emit({ type: 'assistant/message', seq: 101, data: { turn: 1, usage: { inputTokens: 100, outputTokens: 10 } } })
+    await f.emit(end)
+    assert.equal(observations().length, 2, 'new request evidence is still reported')
+    assert.equal(observations()[0].detail.requestUsage.last.inputTokens, 100)
+    assert.equal(observations()[0].detail.admittedEstimated, inject.injectionTokenDiagnostics(f.id, 1).admittedEstimated)
+  } finally { off() }
 })
 
 test('recordEpochProgress learns complete character windows by domain, ignoring legacy/partial/late data', () => {

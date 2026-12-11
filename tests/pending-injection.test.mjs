@@ -12,6 +12,7 @@ process.env.DSH_MEMU_MEMORY_HOME = home
 
 const state = await import('../lib/state.js')
 const inject = await import('../lib/inject.js')
+const activity = await import('../lib/activity-log.js')
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
@@ -104,4 +105,21 @@ test('a cross-process admission commits once, forgets its own credential, and re
   await handlers.get('session/event')(session, { type: 'user/message', data: lateMessage })
   assert.equal((state.getSessionBinding(sessionId).acceptedMemoryMessages || []).length, 1, 'the second observation neither re-commits')
   assert.equal(warns.filter(w => w.includes('未被接纳')).length, 0, 'nor warns — an admitted message observed twice is a success')
+})
+
+test('maintenance notices are not recall proposals, while missing recall credentials still warn', async () => {
+  const sessionId = 'memu-maintenance-notice'
+  const handlers = new Map()
+  inject.registerInjection({ on (name, handler) { handlers.set(name, handler); return () => {} }, logger: { warn () {} } })
+  const emit = source => handlers.get('session/event')({ header: { id: sessionId } }, {
+    type: 'user/message', data: { id: 'notice-' + source.form, role: 'user', source, content: [{ type: 'text', text: 'Review the pending maintenance evidence.' }] },
+  })
+  await emit({ kind: 'plugin:dsh-memu-memory', form: 'notice', summary: 'memory-maintenance' })
+  assert.equal(activity.listEvents({ sessionId, level: 'warn' }).length, 0)
+  assert.equal(state.getSessionBinding(sessionId), null, 'a maintenance notice creates no memory binding')
+
+  await emit({ kind: 'plugin:dsh-memu-memory', form: 'recall' })
+  const rejected = activity.listEvents({ sessionId, level: 'warn' })
+  assert.equal(rejected.length, 1, 'real admission failures remain observable')
+  assert.equal(rejected[0].detail.reason, 'proposal-missing')
 })
