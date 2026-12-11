@@ -44,6 +44,7 @@ worker 退役后永久撞旧编号 / 维护只报 review-failed → §3.57
 隐藏记忆增加后可见结果消失 / 必写候选误结算 → §3.41
 全局记忆归档/删除不生效或越权 / 合并稿被误删 → §3.42
 聊很久一条记忆都没写 → §3.18
+长会话空闲数小时仍 low-score / 维护误报 proposal-missing / token 日志重复 → §3.18
 人格预设会话里完全没有记忆 → §3.19
 鉴权 / 401/403 行为说不清 → §3.20
 本地向量模型装不上 / 切不过去 / 召回 400 → §3.25
@@ -71,7 +72,9 @@ mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3
 
 ## 3. 出过的问题：症状 → 落点 → 守卫
 
-dsh-fish 接管显示离线或迁移未完成：先确认两个插件都已加载且能力兼容，再在 dsh-fish 记忆设置重试原迁移目标。迁移日志、备份校验及清理阶段见 [dsh-fish 适配说明](dsh-fish-memory-integration.md)。卸载仅撤销授权，不等于迁回完成；不要另建一份库绕过暂停。`tests/integration-service.test.mjs` 覆盖实际召回编号、频道隔离、旧 worker 撤权、附件和侧文件往返；隔离 Cordis 与浏览器交互验证分别为 `scripts/check-fish-integration.mjs`、`scripts/check-fish-integration-browser.mjs`。本次按用户要求不保留图片证据。
+dsh-fish 接管显示离线或迁移未完成：先确认两个插件都已加载且能力兼容，再在 dsh-fish 记忆设置重试原迁移目标。迁移日志、备份校验及清理阶段见 [dsh-fish 适配说明](dsh-fish-memory-integration.md)。卸载仅撤销授权，不等于迁回完成；不要另建一份库绕过暂停。`tests/integration-service.test.mjs` 覆盖实际召回编号、频道隔离、暂停撤权、旧暂存回执恢复及完整快照往返；服务、浏览器夹具与独立真实宿主验证见适配说明的三条命令。若显示 `staged memory verification failed`，保留原事务和两端备份，在 fish 设置重试；不要手改回执或把空来源重新导入。拒绝申请后可重新点击申请按钮，最终确认仍在 fish 设置页。
+
+已连接但原生网页没有自动召回：fish main `ab0dfe7` 仍由 `acceptHuman` 拒绝这类客户端输入，MemU 不覆盖其判据。原生输入修复需安装到 fish 本身，仅改 MemU 无法生效；独立烟测报告的 `nativeOwnerAutomaticRecall` 区分这一状态，带 `--require-native-recall` 时为必过项。可信主人 `/say` 可单独验证召回，不应把其结果当成原生输入也已恢复。
 
 **用法**：先按 §3.0 认出段，再进对应小节。每节三件事：**症状**（大症状，不拆细）、**落点，可能的原因**（链到哪一段、哪个文件函数、可能坏在哪、往哪修）、**守卫**（哪条用例或信号拦住复发，怎么确认）。都是真发生过的，不写设想。
 
@@ -255,11 +258,15 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 - **回合内没有人调用 `memu_private_remember`。** 插件不会每轮自动写记忆——每回合的写入是模型的决定，空闲整理只是兜底。`memu_status` 的 `injectedIds`、`lastInjectedTurn` 正常、`inbound` 计数正常，就说明注入没坏，是「没写」而不是「没读到」。
 - **空闲窗口没落在应用开着的时候。** 巡检定时器只在应用运行时存在；应用关掉时结束的对话等不到那次 `runSleepPass`，而用户一回来发消息，`lastTurnAt` 就被顶新了。现在启动后 8 秒会补跑一次（最多 2 个会话），默认空闲阈值也从 8 分钟降到 3 分钟。
 - **新回合被评估为「不值得整理」。** `assessConsolidationValue` 只拒绝两种：`lastSleepSeq` 之后没有任何人类消息；或只有一条纯应答（「谢谢」「好的」「ok」，无工具调用）。其余都会进 fork，由整理提示词决定写不写——**写 0 条是合法结果**，不是故障。
+- **小尾段被整段历史大小永久拦住（2026-12-11 已修）。** 日志样例为 13097 条历史、134 条待整理、`starved:true`，却在空闲 356 分钟后仍报 `large-transcript-thin` / `low-score`。整理实际只向 fork/worker 发送新增窗口，旧守卫仍按整段历史拒绝饥饿豁免。`private.js` 现在向 `assessWake` 显式传 `windowEvents`；小增量空闲到阈值后可整理，成功回执才推进游标。同段不会重复整理；纯应答/无真人事件仍按原规则跳过，短空闲仍受评分与最少回合数约束。纯回放调用未传 `windowEvents` 时保留整段成本判定。
+- **维护子会话误报接纳失败。** `memu-maintenance-*` 的任务提示使用 `source.kind=plugin:dsh-memu-memory, form=notice`，不是待接纳的召回消息。观察器现在只检查 `recall` 和兼容的无 form 消息；真正缺凭据的召回仍记 `proposal-missing`。同一回合的 token 观测若经预设/部署两个监听器重复上报，60 秒内同指标只记一次，指标变化仍保留记录；`actual=unverified` 表示无法从整请求 usage 归因记忆块实耗，不表示模型调用失败。
 - **整理失败一直退避。** 看 binding 的 `lastSleepError` / `sleepRetryAt` / `sleepAttempts`。会话被删会得到 `session "…" not found`，现在会标 `sessionGone: true` 并停止重试（以前会每小时重来）。
 - **fork 失败被当成成功。** 旧版只等 `whenIdle()`；turn error 也会 resolve，于是 `lastSleepSeq` 被推进。现在 fork 必须继承父 `provider` / `model`（活跃会话取最近一轮 `requestHeader().config`，关闭会话取最后一条 `request/header` 的 `data.header.config`）；没有路由就拒绝创建，报 `cannot inherit the parent model/provider`。`whenIdle` 后还要检查 `turn/end.data.reason.kind === 'completed'`，`error` / `aborted` / 没有 `turn/end` 都返回 `ok:false`，不推进游标，由 `runSleepPass` 记 `lastSleepError`、`sleepRetryAt`、`sleepAttempts` 退避重试。
 - **PTC 会话（`run_code` 预设）曾被一刀切拒绝（2026-10-31 已修）。** 旧 probe 看到 header 工具表里没有 `memu_private_remember/update` 就判 `worker-tools-ptc-only` 不建 fork——但 PTC 模式下 header 本来就只有 `run_code`，其余工具走 run_code 程序里的 SDK 绑定，header 名单不承载"能不能写"。现在的口径：PTC 不构成否证（probe 返回 `source: 'ptc-header'`），fork 创建后把 worker 的 5 个写工具（remember/update/link/link_suggest/lexicon_propose）与 3 个读工具（recall/list/lexicon_search）挂进 worker 自己的 agent ctx scope（注册表按 scope 链取可见面，只对这个一次性 worker 可见，整理结束即卸载）；任务书写明 `await tools.memu_private_remember({...})` 的调用形态。写能力探测仍只认 remember/update，不会被 link/lexicon 工具误判。宿主不暴露 agent ctx（记录上没有 `ctx.tools`）时挂载失败只 warn，worker 会按任务书如实回执 `tools-unavailable`，空闲扫描照常退避。证据看活动日志"整理已开始"行的 `detail.probe` 与 `detail.workerToolsAttached`。
 
 **守卫**：`tests/cycle.test.mjs`（空闲阈值、启动补偿、`sessionGone` 只标记一次、寒暄不 fork、失败 fork 必须退避）+ `tests/consolidation-value.test.mjs`（评估边界：插件通知不算人类消息、纯应答跳过、「我不吃香菜」这种五个字的偏好必须留下、`lastSleepSeq` 之后的尾巴才算）+ `tests/consolidation-fork.test.mjs`（继承父模型、失败 turn 不推进 `lastSleepSeq`、PTC 会话照常 fork 且只挂 worker 读写工具、非 PTC 名单缺写工具仍然拒绝）。手工核对：`state.json` 里 `lastSleepAt` / `lastSleepSeq` / `sessionGone` / `sleepAttempts` / `lastSleepError` / `sleepRetryAt` 六个字段。
+
+长会话小尾段及日志守卫：`tests/active-memory.test.mjs`、`tests/consolidation-fork.test.mjs`（13097 事件 / 134 条尾段最终结算且不重放）、`tests/pending-injection.test.mjs`（notice 静默、真实 recall 缺凭据仍告警）、`tests/turn-token-budget.test.mjs`（多监听器去重、变化指标保留）。
 
 ### 3.19 人格预设（agent preset）的会话里完全没有记忆（S1 绑定 → S4 注入）
 
@@ -358,6 +365,8 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 **换了模型不等于换得对**：MiniLM 是英文模型，中文锚点召回实测弱于 BGE/e5（同一份合成草稿 R@1 0.5455 对 0.6667），"检索变差"先看设置页当前生效的 `catalogId` 而不是先怀疑注入。口径与实测数字在 `docs/env-and-commands.md` §9.5.1。
 
 **运行时下载慢 / 重启后从 0 重下 / 切换没重建**：运行时和模型是两件制品，切换还要求 MemU 引擎已就绪——三件事缺一件，`切换并重建` 就是灰的或直接失败。旧版本曾在引擎安装完成前启动迁移，留下 `MEMU_ENGINE_NOT_READY` 的失败 pending；引擎就绪后重新点一次切换即可（会覆盖旧 pending）。运行时下载现在有 `npmjs` / `npmmirror` 两个源、进度里显示 MB/s，支持暂停/停止；部分字节在 `<runtimeRoot>/.cache/*.part`，停止换源或重启后从该偏移续传，不会重新下载已完成的 115 MB。若仍被 `LOCAL_VECTOR_RUNTIME_BUSY` 挡住，先看 `install.lock` 的 pid 是否还活着；进程还活着时不要手删锁。
+
+**模型卡片不显示 ModelScope / 出现 absent / 操作状态不对应（2026-12-11 已修）**：旧界面只在可选来源多于一个时显示来源控件，前三款固定 ModelScope 的模型因此隐藏了来源。现在单一来源也显示为文字，多来源仍可选择。`absent` 显示「未下载」；下载/校验期间禁用重复下载、选择、切换与运行时安装，错误显示「下载失败」与重试按钮；已选待切换模型不再重复提交。更换来源会清除已点过的确认，最终请求明确携带所选 provider。按钮 className 透传后，大按钮尺寸样式也正确生效。守卫：`tests/client-render.test.mjs` 与 `scripts/check-client-browser.mjs --vector-only`；隔离 zh/en 桌面及窄屏截图和报告在 `logs/model-buttons-browser-report.json`，该流程模拟下载响应，不代表重新下载或推理已通过。
 
 **守卫**：`tests/embedding-catalog.test.mjs`（三条目指纹钉死、只有非对称前缀需要角色通道）、`tests/local-embedding-protocol.test.mjs` 与 `tests/local-embedding-worker.test.mjs`（角色解析、前缀确实进推理、裸 id 被拒且没进推理）、`tests/local-embedding-env.test.mjs`（对称模型的 `MEMU_EMBED_MODEL` 逐字节不变）。
 

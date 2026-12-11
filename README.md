@@ -27,9 +27,11 @@
 
 It is **local-first by default**. The default `agent` backend stores full text in JSON indexes and recalls lexically — no Python, no embedding service, no API key. The `api` backend switches recall to the optional, pinned MemU engine (vector search). MemU is a plugin for people who want it, not a requirement for the plugin to start.
 
-When `dsh-fish` is detected, Memory Settings can connect its daily memory to a dedicated MemU library with one confirmation in either plugin. Connecting moves daily memory in; disconnecting moves it back. Both directions verify backups and the target before removing the source daily-memory copy. Growth events, identity and raw archives remain independent. See [dsh-fish integration](docs/dsh-fish-memory-integration.md) for authorization, recovery and extension boundaries.
+When `dsh-fish` is detected, Memory Settings can request a dedicated MemU library for its daily memory. Confirm the request in fish settings to migrate; disconnecting uses the same confirmation and moves memory back. Both directions verify backups and the complete stored snapshot before removing the source. Interrupted transfers stay paused and can resume the same transaction after restart; older staged transfers recover their receipt from a verified backup. Growth events, identity and raw archives remain independent. See [dsh-fish integration](docs/dsh-fish-memory-integration.md) for authorization, recovery and extension boundaries.
 
-> **Version:** 1.4.12. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
+fish PR #233 is merged in main `7be8bc9`: native owner desk input now triggers automatic recall while shared sessions and guest input remain subject to fish's authorization. Older fish builds retain their existing input rules. The integration smoke checks actual fish ingestion, memory IDs in model requests and persisted evidence.
+
+> **Version:** 1.5.0. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
 
 ## Screenshots
 
@@ -93,7 +95,7 @@ Implementation notes: see [`docs/memory-semantics.md`](docs/memory-semantics.md)
 
 Before starting a consolidation fork, the plugin scores new evidence using human turns (`H`), content volume (`C`) and effective tool work (`U`): `score = 0.35*min(H/3,2) + 0.45*min(C/4000,2) + 0.20*min(U/20,2)`, with a default threshold of 0.8. Each successful tool result contributes at most 2,000 characters to `C`.
 
-After 15 idle minutes, small sessions may wake below the score threshold. Transcripts with 2,000 or more events still require sufficient evidence. A pending range above 600 events triggers a check independently; recent consolidation or recall suppresses redundant idle work.
+After 15 idle minutes, a substantive pending increment may wake below the score threshold even in a long conversation: the cost guard uses the actual consolidation window, so settled history cannot leave a small tail pending forever. A backlog of at least 200 events or 10 human messages also triggers consolidation without waiting for the score. Recent consolidation or recall suppresses redundant idle work. Worker notices are excluded from recall-admission checks, and duplicate listeners share token-observation deduplication for unchanged metrics within 60 seconds.
 
 ## One WebUI
 
@@ -235,6 +237,8 @@ The default `memoryBackend="agent"` uses lexical recall and does not call an emb
 `memoryMode` (`local` / `cloud`) is a MemU storage-compatibility setting, not the embedding switch or source selector; its cloud option is not a claim that managed local inference is offline cloud storage. Summary generation is configured independently of the vector route: ordinary private consolidation uses an Agent fork; an explicit remote-summary action uses its chat endpoint and commits through the same memory write path. Recall uses neither LLM reranking nor an LLM fallback. Exact memory ids still use the direct path; the plugin does not maintain a parallel vector database.
 
 Managed model download, progress reporting and profile-switch/migration flows are implemented. An **R3 pre-freeze isolated run** on DSH rc.5 exercised native local embedding and MemU retrieval using an installed runtime/model and isolated database copies (49 checks); see the recorded evidence and boundaries. That run did not download new artifacts or verify every switching/migration path. **Final acceptance awaits central verification against the same frozen tree**; the R3 result is not a final pass. A candidate or `pending` artifact is not available for use; it must not be advertised as downloadable or ready until its artifact and validation gates pass.
+
+Every model card shows its download source, including fixed ModelScope sources. Download and verification states disable duplicate operations; failures expose a retry action, and an already selected model is marked as selected. Changing a source resets download confirmation. Model cards keep source and action rows aligned and allow long labels to wrap.
 
 ## First run
 
