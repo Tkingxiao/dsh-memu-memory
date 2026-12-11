@@ -22,6 +22,8 @@ MemU 存储模式、自动安装、Python 包索引、引擎下载源、自定�
 
 记忆设置的「会话与界面」「集成」「内部策略（只读）」与其他设置组保持同级；`settingsGroup` 的网格只承载本组字段或说明，不嵌入其他 `Section`。结构回归核对各组字段归属，桌面浏览器另核对同宽对齐、行内溢出与即时保存，避免括号闭合错误把分组挤进双列单元格。
 
+向量模型卡片始终显示来源：单一来源使用文本，多来源使用已有分段控件；来源与操作在卡片底部对齐。安装状态经 zh/en 翻译，不展示 `absent` 等内部值。下载/校验期间锁住模型与运行时的重复下载和切换，暂停/停止继续可用；待切换模型使用禁用的「已选待切换」按钮。更换模型/运行时下载来源清除此前的下载确认。共享 `Button` 透传 `className` 与 `title`。隔离浏览器回归：`node --import ./tests/loader-register.mjs scripts/check-client-browser.mjs --vector-only`；下载/选择响应为模拟，不作为真实制品下载或推理验收。
+
 **`ctx` 是 Cordis 服务代理，不要读自定义属性。** 宿主里的 `ctx.standalone` 会抛 `cannot get property "standalone" without inject`，且是在 `useState` 初始化时抛，直接把整个设置页渲染成空白。独立页标识必须由 `mountStandalone` 作为 **prop** 传给 `SettingsPage`（`standalone: true`，默认 `false`）；`tests/webui.test.mjs` 静态拦复发。
 
 ### 7.2 颜色

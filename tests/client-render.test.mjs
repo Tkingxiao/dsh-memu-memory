@@ -1638,9 +1638,9 @@ async function renderVectorSettings(t, overrides = {}, answers = {}, pageValue =
 
 const VECTOR_CATALOG_FIXTURE = {
   catalog: [
-    { id: 'fixture-download', displayName: 'Fixture Download Model', availability: 'available', dimension: 384, totalBytes: 100 },
+    { id: 'fixture-download', displayName: 'Fixture Download Model', availability: 'available', dimension: 384, totalBytes: 100, providers: [{ id: 'modelscope', label: 'ModelScope' }] },
     { id: 'fixture-pending', displayName: 'Fixture Pending Model', availability: 'pending', pendingReasons: ['SHA-256 pending'], dimension: 384 },
-    { id: 'fixture-installed', displayName: 'Fixture Installed Model', availability: 'available', dimension: 384 },
+    { id: 'fixture-installed', displayName: 'Fixture Installed Model', availability: 'available', dimension: 384, providers: [{ id: 'modelscope', label: 'ModelScope' }] },
   ],
   installations: { 'fixture-installed': { installed: true, fingerprintMatches: true, status: 'installed' } },
   vector: {},
@@ -1678,11 +1678,12 @@ test('local vector settings render catalog controls and native download and migr
     },
   })
   const text = treeText(tree)
-  for (const visible of ['vectorSourceLocal', 'Fixture Download Model', 'Fixture Pending Model', 'SHA-256 pending', 'managedVectorDownload', 'managedVectorSelect', 'managedVectorSwitch', 'managedVectorRollback', 'model.onnx', 'memory-2']) {
+  for (const visible of ['vectorSourceLocal', 'Fixture Download Model', 'Fixture Pending Model', 'SHA-256 pending', 'managedVectorDownloading', 'managedVectorSelected', 'managedVectorSwitch', 'managedVectorRollback', 'model.onnx', 'memory-2']) {
     assert.ok(text.includes(visible), visible + ' did not render')
   }
-  const download = nodes.filter((node) => node.type === 'button' && node.props.children === 'managedVectorDownload')
+  const download = nodes.filter((node) => node.type === 'button' && node.props.children === 'managedVectorDownloading')
   assert.equal(download.length, 1, 'a pending manifest must not get a download button')
+  assert.equal(download[0].props.disabled, true, 'an observed download cannot be submitted again')
   const progress = nodes.filter((node) => node.type === 'progress')
   assert.equal(progress.length, 2)
   assert.ok(progress.some((node) => node.props['aria-label'] === 'managedVectorProgress' && node.props.value === 25 && node.props.max === 100))
@@ -1690,6 +1691,64 @@ test('local vector settings render catalog controls and native download and migr
   assert.equal(nodes.filter((node) => node.props?.role === 'status' && node.props['aria-live'] === 'polite').length, 2)
   assert.ok(!nodes.some((node) => node.type === 'input' && node.props.type === 'password'), 'API key fields leaked into local source')
   assert.ok(!rpcCalls.some((call) => /downloadLocalVector|selectLocalVector|switchLocalVector/.test(call.endpoint)), 'rendering performed a model operation')
+})
+
+test('model cards show fixed sources and localize installation states without repeat selection', async (t) => {
+  const view = await renderVectorSettings(t, {
+    settings: { memoryBackend: 'api', vectorSource: 'local' },
+    localVector: { ...VECTOR_CATALOG_FIXTURE,
+      installations: { ...VECTOR_CATALOG_FIXTURE.installations, 'fixture-download': { status: 'absent' } },
+      vector: { requested: { catalogId: 'fixture-installed' } } },
+  })
+  const cards = view.nodes.filter(node => node.props.className === 'dshm-model')
+  assert.match(treeText(cards[0]), /managedVectorSource\s+ModelScope/)
+  assert.match(treeText(cards[0]), /managedVectorNotDownloaded/)
+  assert.ok(!treeText(cards[0]).includes('absent'))
+  assert.equal(view.nodes.some(node => node.props.role === 'tab' && node.props.children === 'ModelScope'), false,
+    'a fixed source is visible text rather than a fake selector')
+  const selected = view.nodes.find(node => node.type === 'button' && node.props.children === 'managedVectorSelected')
+  assert.equal(selected.props.disabled, true)
+  const download = view.nodes.find(node => node.type === 'button' && node.props.children === 'managedVectorDownload')
+  assert.equal(download.props.disabled, false)
+})
+
+test('changing a model source cancels the armed download and sends only the final confirmed provider', async (t) => {
+  const view = await renderVectorSettings(t, {
+    settings: { memoryBackend: 'api', vectorSource: 'local' },
+    localVector: { ...VECTOR_CATALOG_FIXTURE, catalog: [{ ...VECTOR_CATALOG_FIXTURE.catalog[0],
+      providers: [{ id: 'hf-mirror', label: 'hf-mirror' }, { id: 'huggingface', label: 'Hugging Face' }] }] },
+  })
+  const download = current => current.nodes.find(node => node.type === 'button' && node.props.title === 'managedVectorDownload')
+  await download(view).props.onClick()
+  const armed = await view.rerender()
+  assert.equal(download(armed).props.children, 'confirmAction')
+  await armed.nodes.find(node => node.props.role === 'tab' && node.props.children === 'Hugging Face').props.onClick()
+  const changed = await view.rerender()
+  assert.equal(download(changed).props.children, 'managedVectorDownload')
+  assert.equal(changed.nodes.find(node => node.props.role === 'tab' && node.props.children === 'Hugging Face').props['aria-selected'], true)
+  await download(changed).props.onClick()
+  assert.equal(view.rpcCalls.filter(call => call.endpoint === 'downloadLocalVectorModel').length, 0)
+  await download(await view.rerender()).props.onClick()
+  const calls = view.rpcCalls.filter(call => call.endpoint === 'downloadLocalVectorModel')
+  assert.deepEqual(calls.map(call => call.payload), [{ id: 'fixture-download', provider: 'huggingface', confirmed: true }])
+})
+
+test('model verification locks operations across windows and failed downloads expose retry', async (t) => {
+  const localVector = { ...VECTOR_CATALOG_FIXTURE,
+    runtime: { status: 'installed', ready: true },
+    installations: { ...VECTOR_CATALOG_FIXTURE.installations, 'fixture-download': { status: 'verifying' } },
+    vector: { active: { catalogId: 'previous-model' }, requested: { catalogId: 'fixture-installed' } } }
+  const view = await renderVectorSettings(t, { settings: { memoryBackend: 'api', vectorSource: 'local' }, localVector })
+  for (const title of ['managedVectorVerifying', 'managedVectorSwitch', 'managedVectorRollback']) {
+    assert.equal(view.nodes.find(node => node.type === 'button' && node.props.title === title).props.disabled, true, title)
+  }
+  assert.match(view.nodes.find(node => node.type === 'button' && node.props.title === 'managedVectorSwitch').props.className, /dshm-primary-lg/)
+  const failed = await renderVectorSettings(t, { settings: { memoryBackend: 'api', vectorSource: 'local' },
+    localVector: { ...localVector, installations: { 'fixture-download': { status: 'failed', error: { message: 'fixture download error' } } } } })
+  assert.ok(treeText(failed.tree).includes('managedVectorDownloadFailed'))
+  const retry = failed.nodes.find(node => node.type === 'button' && node.props.children === 'managedVectorDownloadRetry')
+  assert.equal(retry.props.disabled, false)
+  assert.ok(failed.nodes.some(node => node.props.className === 'dshm-model-error' && treeText(node).includes('fixture download error')))
 })
 
 test('runtime download shows MB/s, selectable sources and pause/stop controls', async (t) => {

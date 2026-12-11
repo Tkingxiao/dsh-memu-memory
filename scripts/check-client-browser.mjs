@@ -23,8 +23,9 @@ const books = ['Browser A', 'Browser B'].map(name => state.createLibrary({ name,
 const managementBooks = []
 const managementOnly = process.argv.includes('--management-only')
 const engineOnly = process.argv.includes('--engine-only')
+const vectorOnly = process.argv.includes('--vector-only')
 const wallOnly = process.argv.includes('--wall-only')
-const reportFile = path.join(output, managementOnly ? 'recovery-ui-browser-orphan-report.json' : engineOnly ? 'engine-settings-browser-report.json' : wallOnly ? 'wall-pagination-browser-report.json' : 'recovery-ui-browser-report.json')
+const reportFile = path.join(output, managementOnly ? 'recovery-ui-browser-orphan-report.json' : engineOnly ? 'engine-settings-browser-report.json' : vectorOnly ? 'model-buttons-browser-report.json' : wallOnly ? 'wall-pagination-browser-report.json' : 'recovery-ui-browser-report.json')
 const actionEntities = []
 const id = i => 'mem-ui-' + String(i).padStart(4, '0')
 for (const [bookIndex, book] of books.entries()) {
@@ -72,7 +73,7 @@ const report = { startedAt: new Date().toISOString(), scenarios: [], screenshots
 let recentCalls = []
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const shot = async (page, name, fullPage = false) => {
-  const file = path.join(output, `recovery-ui-browser-${managementOnly ? 'orphan-' : engineOnly ? 'engine-' : wallOnly ? 'pagination-' : ''}${name}.png`)
+  const file = path.join(output, `recovery-ui-browser-${managementOnly ? 'orphan-' : engineOnly ? 'engine-' : vectorOnly ? 'models-' : wallOnly ? 'pagination-' : ''}${name}.png`)
   await page.screenshot({ path: file, fullPage })
   report.screenshots.push(file)
 }
@@ -246,14 +247,119 @@ async function checkEngineSettings({ page, base, viewport, write }) {
     savedRPC: true, reloadReadback: true, explicitOptOut: true, resetDefaultOn: true, noOverflow: true })
 }
 
+async function checkModelControls({ page, base, viewport, calls }) {
+  const { getEmbeddingCatalog, resolveEmbeddingSources } = await import('../lib/embedding-catalog.js')
+  const en = viewport.width === 1024
+  const copy = en ? {
+    download: 'Download and verify', selected: 'Selected for switching', select: 'Select pending',
+    confirm: 'Confirm this action?', retry: 'Retry download', failed: 'Download failed',
+    missing: 'Not downloaded', source: 'Download source',
+  } : {
+    download: '下载并校验', selected: '已选待切换', select: '选择待切换',
+    confirm: '确认此操作？', retry: '重试下载', failed: '下载失败',
+    missing: '未下载', source: '下载来源',
+  }
+  const catalog = getEmbeddingCatalog().map(entry => ({
+    id: entry.id, displayName: entry.displayName, availability: entry.availability, dimension: entry.dimension,
+    totalBytes: entry.totalBytes, languages: entry.languages,
+    providers: resolveEmbeddingSources(entry).sources.map(source => ({ id: source.provider, label: source.label })),
+  }))
+  const modelView = { catalog, runtime: { status: 'installed', ready: true },
+    installations: Object.fromEntries(catalog.map(entry => [entry.id, { status: 'absent', installed: false }])),
+    vector: { active: { catalogId: 'multilingual-e5-small', generation: 1 } } }
+  modelView.installations['multilingual-e5-small'] = { status: 'installed', installed: true, fingerprintMatches: true }
+  let finishDownload
+  await page.route('**/dsh-memu-memory/getSettingsState', async route => {
+    const response = await route.fetch(), body = await response.json()
+    if (body.result?.value && !route.request().postDataJSON().payload?.revisionOnly) {
+      Object.assign(body.result.value.settings, { memoryBackend: 'api', vectorSource: 'local' })
+      body.result.value.localVector = modelView
+    }
+    await route.fulfill({ response, json: body })
+  })
+  await page.route('**/dsh-memu-memory/downloadLocalVectorModel', async route => {
+    const args = route.request().postDataJSON().payload
+    assert.equal(args.confirmed, true)
+    const provider = modelView.catalog.find(entry => entry.id === args.id).providers.find(item => item.id === args.provider)
+    assert.ok(provider, 'download carries a valid explicitly selected source')
+    if (args.id === 'bge-small-zh-v1.5-int8') {
+      modelView.installations[args.id] = { status: 'failed', installed: false, error: { message: 'Synthetic download failed' } }
+      await route.fulfill({ json: { result: { ok: false, error: { code: 'FIXTURE_DOWNLOAD_FAILED', message: 'Synthetic download failed' } } } })
+      return
+    }
+    await new Promise(resolve => { finishDownload = resolve })
+    modelView.installations[args.id] = { status: 'installed', installed: true, fingerprintMatches: true }
+    await route.fulfill({ json: { result: { ok: true, value: {} } } })
+  })
+  await page.route('**/dsh-memu-memory/selectLocalVectorModel', async route => {
+    const args = route.request().postDataJSON().payload
+    assert.equal(modelView.installations[args.id].installed, true)
+    modelView.vector.requested = { catalogId: args.id }
+    await route.fulfill({ json: { result: { ok: true, value: {} } } })
+  })
+  await page.goto(base + '#/settings/connection')
+  await page.locator('#boot').waitFor({ state: 'hidden' })
+  const cards = page.locator('.dshm-model'), qwen = cards.filter({ hasText: 'Qwen3-Embedding-0.6B (int8 ONNX)' })
+  await cards.first().waitFor()
+  assert.equal(await cards.count(), 5)
+  for (const card of await cards.all()) {
+    assert.ok((await card.locator('.dshm-model-sources').innerText()).includes(copy.source))
+    assert.equal(await card.getByText('absent', { exact: true }).count(), 0)
+  }
+  for (let i = 0; i < 3; i++) assert.ok((await cards.nth(i).locator('.dshm-model-sources').innerText()).includes('ModelScope'))
+  assert.equal(await qwen.getByRole('tab').count(), 2)
+  assert.equal(await qwen.getByRole('tab', { name: 'hf-mirror', exact: true }).getAttribute('aria-selected'), 'true')
+  assert.ok((await qwen.innerText()).includes(copy.missing))
+  await page.locator('.dshm-model-grid').scrollIntoViewIfNeeded()
+  await shot(page, `${viewport.width}-ready`)
+  const overflow = await cards.evaluateAll(elements => elements.flatMap(card => [card, ...card.querySelectorAll('button')])
+    .filter(element => element.scrollWidth > element.clientWidth + 1).map(element => element.textContent))
+  assert.deepEqual(overflow, [], 'model text and controls fit their own containers')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+  const downloadCount = () => calls.filter(call => call.method === 'downloadLocalVectorModel').length
+  const before = downloadCount()
+  await qwen.getByRole('button', { name: copy.download, exact: true }).click()
+  await qwen.getByRole('button', { name: copy.confirm, exact: true }).waitFor()
+  assert.equal(downloadCount(), before)
+  await qwen.getByRole('tab', { name: 'Hugging Face', exact: true }).click()
+  await qwen.getByRole('button', { name: copy.download, exact: true }).waitFor()
+  await qwen.getByRole('button', { name: copy.download, exact: true }).click()
+  await Promise.all([
+    page.waitForRequest(request => request.url().endsWith('/downloadLocalVectorModel') && request.postDataJSON().payload.provider === 'huggingface'),
+    qwen.getByRole('button', { name: copy.confirm, exact: true }).click(),
+  ])
+  assert.equal(await qwen.getByRole('tab', { name: 'hf-mirror', exact: true }).isDisabled(), true)
+  assert.equal(await qwen.getByRole('button', { name: copy.download, exact: true }).isDisabled(), true)
+  assert.equal(await cards.first().getByRole('button', { name: copy.download, exact: true }).isDisabled(), true)
+  await shot(page, `${viewport.width}-downloading`)
+  finishDownload()
+  await qwen.getByRole('button', { name: copy.select, exact: true }).waitFor()
+  await qwen.getByRole('button', { name: copy.select, exact: true }).click()
+  const selected = qwen.getByRole('button', { name: copy.selected, exact: true })
+  await selected.waitFor()
+  assert.equal(await selected.isDisabled(), true)
+  assert.equal(await qwen.getByRole('button', { name: copy.select, exact: true }).count(), 0)
+  await cards.first().getByRole('button', { name: copy.download, exact: true }).click()
+  await cards.first().getByRole('button', { name: copy.confirm, exact: true }).click()
+  await cards.first().getByRole('button', { name: copy.retry, exact: true }).waitFor()
+  assert.ok((await cards.first().innerText()).includes(copy.failed))
+  assert.equal(await cards.first().getByRole('button', { name: copy.retry, exact: true }).isDisabled(), false)
+  await shot(page, `${viewport.width}-retry-selected`)
+  report.scenarios.push({ name: 'model-controls', viewport, locale: en ? 'en' : 'zh', fixedSourcesVisible: 3,
+    sourceChangeRearms: true, downloadProvider: 'huggingface', downloadLocks: true, selectedDisabled: true,
+    failureRetry: true, noOverflow: true, network: 'download and selection RPC responses simulated; no model artifacts installed' })
+}
+
 try {
   server = http.createServer((req, res) => { void handler(req, res).catch(error => { console.error(error); res.writeHead(500); res.end('browser fixture failure') }) })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}/dsh-memu-memory/ui`
   console.log('isolated-browser-handle', JSON.stringify({ pid: process.pid, port: server.address().port, managementOnly, wallOnly }))
   browser = await chromium.launch({ headless: true, channel: process.env.UI_BROWSER_CHANNEL || 'msedge' })
-  for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
-    const context = await browser.newContext({ viewport, locale: 'zh-CN', reducedMotion: 'reduce' })
+  const viewports = vectorOnly ? [{ width: 1440, height: 1000 }, { width: 1024, height: 900 }, { width: 390, height: 844 }]
+    : [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]
+  for (const viewport of viewports) {
+    const context = await browser.newContext({ viewport, locale: vectorOnly && viewport.width === 1024 ? 'en-US' : 'zh-CN', reducedMotion: 'reduce' })
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(base).origin })
     const page = await context.newPage(), calls = [], replies = []
     recentCalls = calls
@@ -282,6 +388,11 @@ try {
     }
     if (engineOnly) {
       await checkEngineSettings({ page, base, viewport, write })
+      await context.close()
+      continue
+    }
+    if (vectorOnly) {
+      await checkModelControls({ page, base, viewport, calls })
       await context.close()
       continue
     }
