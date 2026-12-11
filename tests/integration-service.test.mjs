@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'memu-integration-'))
 process.env.DSH_MEMU_MEMORY_HOME = home
@@ -16,7 +17,7 @@ const { globalCurationAllowed } = await import('../lib/integration-access.js')
 const { buildPrivateConsolidationPrompt } = await import('../lib/private.js')
 const { registerInjection } = await import('../lib/inject.js')
 const { FACTUAL_POLICY } = await import('../lib/memory-policy.js')
-const { exportManagedMemory, importManagedMemory, snapshotHash } = await import('../lib/memory-transfer.js')
+const { exportManagedMemory, importManagedMemory, snapshotHash, snapshotEnvelope, validateSnapshot } = await import('../lib/memory-transfer.js')
 const { indexDir, dataDir } = await import('../lib/paths.js')
 test.after(() => { state.flushState(); fs.rmSync(home, { recursive: true, force: true }) })
 let n = 0
@@ -197,10 +198,146 @@ test('fish 只接受主人确认：requestConnection 返回 pending 时不算已
     requires: [], isEnabled: () => enabled, setEnabled: value => { enabled = value }, ownsSession: () => false, sessions: () => [],
     requestConnection: () => ({ ok: true, pending: true, requestId: 'req-1' }) }
   const handle = service.registerConsumer(descriptor)
-  const result = await handle.setConnection({ enabled: true })
+  const result = await handle.setConnection({ enabled: true, confirmed: true })
   assert.equal(result.pending, true)
   assert.equal(result.awaitingConfirmation, true)
   assert.equal(handle.status().pending.requestId, 'req-1')
   assert.equal(handle.status().connected, false, '待确认不能显示成已连接')
   handle.dispose(); service.dispose()
+})
+
+test('modern activation waits for consumer commit, clears pending requests and revokes access while paused', async () => {
+  let enabled = false, paused = false
+  const f = fixture()
+  const original = state.ensureSession(f.desk, { cwd: path.join(home, 'modern-original') })
+  f.descriptor.isEnabled = () => enabled
+  f.descriptor.isPaused = () => paused
+  f.descriptor.setEnabled = async () => {}
+  f.descriptor.requestConnection = () => ({ ok: true, pending: true, requestId: 'modern-request' })
+  const result = await f.handle.setConnection({ enabled: true, confirmed: true })
+  assert.equal(result.awaitingConfirmation, true)
+  const snapshot = { schema: 'dsh.memory-snapshot', version: 1, ownerId: f.descriptor.ownerId,
+    entries: [{ id: 'mem-modern', entry: { content: 'Modern telescope', status: 'active' } }], assets: [], extensions: {}, checkpoint: 'ev-checkpoint' }
+  paused = true
+  const sessions = f.descriptor.sessions
+  f.descriptor.sessions = () => paused ? [] : sessions()
+  await f.handle.transfer.stage(snapshot, 'modern-transaction')
+  await f.handle.transfer.activate('modern-transaction')
+  assert.equal(f.handle.status().connected, false)
+  assert.equal(state.getSessionBinding(f.desk).libraryId, original.libraryId)
+  enabled = true; paused = false
+  assert.equal(f.handle.status().connected, true)
+  assert.equal(f.handle.status().pending, null)
+  await f.handle.bindSession(f.desk, { channelId: 'desk' })
+  assert.equal(state.effectiveScope(state.getSessionBinding(f.desk)).enabled, true)
+  paused = true
+  assert.equal(f.handle.status().connected, false)
+  assert.equal(state.effectiveScope(state.getSessionBinding(f.desk)).enabled, false)
+  f.service.dispose()
+})
+
+test('rejected connection requests propagate their error without creating a library or pending approval', async () => {
+  const f = fixture()
+  f.descriptor.requestConnection = () => ({ ok: false, error: 'only the active backend can disconnect' })
+  await assert.rejects(f.handle.setConnection({ enabled: false }), /active backend/)
+  assert.equal(f.handle.status().libraryId, null)
+  assert.equal(f.handle.status().pending, null)
+  f.service.dispose()
+})
+
+test('invalid staging is nonmutating and a changed staged snapshot cannot activate', async () => {
+  const f = fixture()
+  const snapshot = { schema: 'dsh.memory-snapshot', version: 1, ownerId: f.descriptor.ownerId,
+    entries: [{ id: 'mem-stage', entry: { content: 'A preserved location', visibility: 'session', extra: { future: true } } }],
+    assets: [], extensions: { foreign: { opaque: ['a', 'b'] } }, checkpoint: 'ev-stage' }
+  await assert.rejects(f.handle.transfer.stage({ ...snapshot, ownerId: 'another-owner' }, 'invalid-stage'), /snapshot/)
+  assert.equal(f.handle.status().libraryId, null)
+  await assert.rejects(f.handle.transfer.stage(snapshot, '../invalid'), /transaction/)
+  assert.equal(f.handle.status().libraryId, null)
+  await f.handle.transfer.stage(snapshot, 'valid-stage')
+  const libraryId = f.handle.status().libraryId
+  const original = fs.readFileSync(path.join(indexDir(), `${libraryId}.json`))
+  assert.equal(JSON.parse(original).entries['mem-stage'].visibility, 'session')
+  await assert.rejects(f.handle.transfer.stage({ ...snapshot, checkpoint: 'different' }, 'valid-stage'), /transaction/)
+  const changed = JSON.parse(original)
+  changed.entries['mem-stage'].content = 'Unexpected changed location'
+  fs.writeFileSync(path.join(indexDir(), `${libraryId}.json`), JSON.stringify(changed))
+  await assert.rejects(f.handle.transfer.activate('valid-stage'), /verification/)
+  assert.equal(f.enabled(), false)
+  fs.writeFileSync(path.join(indexDir(), `${libraryId}.json`), original)
+  await f.handle.transfer.activate('valid-stage')
+  assert.equal(f.handle.status().connected, true)
+  const active = state.loadPrivateIndex(libraryId)
+  active.entries['mem-stage'].content = 'Changed after activation'
+  state.savePrivateIndex(libraryId, active)
+  await f.handle.transfer.activate('valid-stage')
+  assert.equal(state.loadPrivateIndex(libraryId).entries['mem-stage'].content, 'Changed after activation')
+  f.service.dispose()
+})
+
+test('an old staged transfer upgrades its receipt from a verified backup and preserves unknown snapshot fields', async () => {
+  const f = fixture()
+  const snapshot = { schema: 'dsh.memory-snapshot', version: 1, ownerId: f.descriptor.ownerId,
+    entries: [{ id: 'mem-upgrade', entry: { content: 'Recovered upgrade memory', future: { nested: [1, 2] } } }],
+    assets: [], extensions: { foreign: { opaque: true } }, throughEventId: 'ev-upgrade' }
+  f.handle.transfer.backup(snapshot, 'legacy-stage')
+  await f.handle.transfer.stage(snapshot, 'legacy-stage')
+  state.updateState(value => {
+    const connection = value.memoryIntegrations[f.id]
+    delete connection.stagedHash
+    delete connection.transferEnvelope.entries
+    delete connection.transferEnvelope.assets
+    return value
+  })
+  state.flushState()
+  await f.handle.transfer.activate('legacy-stage')
+  assert.equal(f.handle.status().connected, true)
+  assert.deepEqual(f.handle.transfer.exportSnapshot(), snapshot)
+  assert.throws(() => f.handle.transfer.backup({ ...snapshot, throughEventId: 'changed' }, 'legacy-stage'), /another snapshot/)
+  f.service.dispose()
+})
+
+const transferAsset = name => ({ path: `attachments/${name}`, data: 'AAEC', sha256: crypto.createHash('sha256').update(Buffer.from([0, 1, 2])).digest('hex') })
+const portableSnapshot = () => ({ schema: 'dsh.memory-snapshot', version: 1, ownerId: 'portable-owner',
+  entries: [{ id: 'mem-original', entry: { content: 'Original stored fields', status: 'pending_review', visibility: 'secret',
+    disclosure: 'never_say', context: { characterId: 'portable-owner', channelId: 'private:original' },
+    source: 'inferred', links: [{ to: 'mem-related', futureRelation: true }], futureField: { values: [1, null, false] } } }],
+  assets: [{ ...transferAsset('sample.png'), futureAsset: { captured: true } }], extensions: { futureProvider: { opaque: ['x'] },
+    memu: { index: { futureIndex: { version: 42 } }, sidecars: { 'index/future.json': Buffer.from('{"future":true}').toString('base64') } } },
+  futureEnvelope: { checkpoint: 'original' } })
+
+test('portable snapshots preserve unknown fields, index metadata, restrictions and exact attachment bytes', () => {
+  const library = state.createLibrary({ name: 'portable' })
+  state.updateState(value => { value.libraries[library.id].memoryIntegration = { ownerId: 'portable-owner' }; return value })
+  const original = portableSnapshot()
+  const result = importManagedMemory(library.id, original, 'portable-owner')
+  assert.equal(result.hash, snapshotHash(original))
+  const exported = exportManagedMemory(library.id, 'portable-owner', snapshotEnvelope(original))
+  assert.deepEqual(exported, original)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(indexDir(), `${library.id}.json`))).futureIndex, { version: 42 })
+  assert.deepEqual(fs.readFileSync(path.join(dataDir(), 'attachments', library.id, 'sample.png')), Buffer.from([0, 1, 2]))
+})
+
+test('asset aliases, corrupt bytes and duplicate memory IDs fail validation before writes', () => {
+  for (const name of ['../escape.png', './same.png', 'nested//same.png', 'trailing.', 'CON.png']) {
+    assert.throws(() => validateSnapshot({ ...portableSnapshot(), assets: [transferAsset(name)] }, 'portable-owner'), /asset/)
+  }
+  assert.throws(() => validateSnapshot({ ...portableSnapshot(), assets: [transferAsset('same.png'), transferAsset('SAME.png')] }, 'portable-owner'), /asset/)
+  assert.throws(() => validateSnapshot({ ...portableSnapshot(), assets: [{ ...transferAsset('sample.png'), data: 'broken' }] }, 'portable-owner'), /asset/)
+  const original = portableSnapshot()
+  assert.throws(() => validateSnapshot({ ...original, entries: [...original.entries, ...original.entries] }, 'portable-owner'), /duplicate/)
+})
+
+test('a corrupt source index never becomes an empty migration snapshot', async () => {
+  const f = fixture()
+  await f.handle.setConnection({ enabled: true, confirmed: true })
+  await f.handle.project({ sessionId: f.desk, context: { channelId: 'desk' }, eventId: 'ev-corrupt-source', text: 'Source memory must be retained' })
+  const libraryId = f.handle.status().libraryId
+  await f.handle.transfer.freeze()
+  const file = path.join(indexDir(), `${libraryId}.json`)
+  fs.writeFileSync(file, '{broken')
+  assert.throws(() => f.handle.transfer.exportSnapshot(), /could not be read/)
+  assert.ok(state.getLibrary(libraryId))
+  assert.equal(f.handle.status().connected, false)
+  f.service.dispose()
 })

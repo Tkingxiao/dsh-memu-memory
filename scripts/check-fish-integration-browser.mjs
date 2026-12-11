@@ -16,7 +16,8 @@ const { appendEvent, paths } = await fromFish('store.js')
 const { rememberHerSession } = await fromFish('restrict.js')
 const { loadConfig } = await fromFish('settings.js')
 const { buildDataRoutes } = await fromFish('observe-data.js')
-const { registerMemoryProvider, memoryProviderStatus, setMemoryProvider } = await fromFish('memory-provider.js')
+const { registerMemoryProvider, memoryProviderStatus } = await fromFish('memory-provider.js')
+const { buildStateRoutes } = await fromFish('observe-state.js')
 const { createIntegrationService } = await import('../lib/integration-service.js')
 const { registerRpc } = await import('../lib/rpc.js')
 const state = await import('../lib/state.js')
@@ -26,6 +27,7 @@ fs.writeFileSync(path.join(root, 'home.json'), JSON.stringify({ sessionId: 'brow
 rememberHerSession('browser-fish', paths(root).herDir)
 const service = createIntegrationService()
 const disposeFish = await registerMemoryProvider({ get: name => name === 'memoryIntegration' ? service : null }, { root })
+const memoryRoute = buildStateRoutes({ root, deps: { memoryOwner: disposeFish.owner } }).find(([route]) => route === '/memory-provider')[1]
 let handler, browser
 const errors = []
 registerRpc({ get: () => undefined, logger: console, inject: (_deps, callback) => callback({ effect: fn => fn(), logger: console,
@@ -43,12 +45,11 @@ const html = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta n
 const server = http.createServer(async (req, res) => {
   try {
     if (req.url.startsWith('/fish-fixture') || req.url.startsWith('/fish-updates-fixture') || req.url.startsWith('/memu-fixture')) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(html); return }
-    if (req.url.startsWith('/dsh-fish/update')) { await updateRoute(req, res); return }
+    if (req.url.startsWith('/dsh-fish/update')) { req.admittedPeer = { principal: { kind: 'owner' } }; await updateRoute(req, res); return }
     if (req.url === '/fish-client.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(fishSource); return }
     if (req.url === '/dsh-fish/memory-provider') {
-      let value = memoryProviderStatus(root)
-      if (req.method === 'POST') { let body = ''; for await (const chunk of req) body += chunk; value = await setMemoryProvider(root, JSON.parse(body)) }
-      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, ...value })); return
+      req.admittedPeer = { principal: { kind: 'owner' } }
+      await memoryRoute(req, res); return
     }
     if (req.url === '/favicon.ico') { res.writeHead(204); res.end(); return }
     await handler(req, res)
@@ -75,15 +76,27 @@ try {
   catch (error) { console.error(JSON.stringify({ errors, body: await memuPage.locator('body').innerText() })); throw error }
   await memuPage.getByRole('button', { name: '迁回 dsh-fish 并断开', exact: true }).click()
   await memuPage.getByRole('dialog').getByRole('button', { name: '迁回 dsh-fish 并断开', exact: true }).click()
+  await memuPage.getByText('等待 fish 确认', { exact: true }).waitFor()
+  assert.equal(memoryProviderStatus(root).backend, 'memu')
+  await fishPage.getByRole('button', { name: '刷新连接状态', exact: true }).click()
+  fishPage.once('dialog', dialog => dialog.accept())
+  await fishPage.getByRole('button', { name: '确认断开', exact: true }).click()
+  await fishPage.getByRole('status').filter({ hasText: '已识别 MemU' }).waitFor()
+  await memuPage.reload()
   await memuPage.getByRole('button', { name: '使用 MemU 记忆', exact: true }).waitFor()
   assert.equal(memoryProviderStatus(root).backend, 'native')
   await memuPage.getByRole('button', { name: '使用 MemU 记忆', exact: true }).click()
   const modal = memuPage.getByRole('dialog')
   await modal.waitFor()
   await modal.getByRole('button', { name: '使用 MemU 记忆', exact: true }).click()
-  await memuPage.getByRole('button', { name: '迁回 dsh-fish 并断开', exact: true }).waitFor()
+  await memuPage.getByText('等待 fish 确认', { exact: true }).waitFor()
+  assert.equal(memoryProviderStatus(root).backend, 'native')
   await fishPage.getByRole('button', { name: '刷新连接状态', exact: true }).click()
+  fishPage.once('dialog', dialog => dialog.accept())
+  await fishPage.getByRole('button', { name: '确认连接', exact: true }).click()
   await fishPage.getByRole('status').filter({ hasText: '已连接 MemU' }).waitFor()
+  await memuPage.reload()
+  await memuPage.getByRole('button', { name: '迁回 dsh-fish 并断开', exact: true }).waitFor()
   await fishPage.getByRole('combobox').selectOption('native')
   await fishPage.getByRole('button', { name: '确认迁回并断开', exact: true }).click()
   await fishPage.getByRole('status').filter({ hasText: '已识别 MemU' }).waitFor()
