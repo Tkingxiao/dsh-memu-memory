@@ -58,6 +58,34 @@ test('native worker restrictions preserve auxiliary tools when a merged alias is
   assert.equal(result.allowed.includes('shell'), false)
 })
 
+test('the consolidation entry reads SessionData before creating and settling the seeded fork', async () => {
+  const id = 'session-data-entry'
+  state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
+  const ctx = host({ live: true })
+  const originalGet = ctx.get
+  const query = originalGet('sessionQuery')
+  const stored = await query.readSession(id)
+  let disposed = false
+  ctx.get = name => name === 'sessionQuery' ? {
+    observeSession: async () => ({
+      source: 'prepared', header: stored.session, inheritedEventCount: 0, cursor: stored.events.at(-1).seq,
+      get events() { assert.fail('use the public SessionData async reader') },
+      data: { readEvents: async (from, to) => {
+        assert.equal(disposed, false)
+        assert.deepEqual([from, to], [0, stored.events.length])
+        return stored.events.slice(from, to)
+      } },
+      [Symbol.dispose]: () => { disposed = true },
+    }),
+  } : originalGet(name)
+  const result = await requestPrivateConsolidation(ctx, id)
+  assert.equal(result.ok, true, result.error)
+  assert.equal(disposed, true)
+  assert.equal(ctx.rec.created.length, 1)
+  assert.equal(ctx.rec.created[0].seed.events[0].data.content[0].text, stored.events[0].data.content[0].text)
+  assert.equal(state.getSessionBinding(id).lastSleepSeq, stored.events.at(-1).seq)
+})
+
 function assertHostCreateAccepts(spec = {}) {
   const meta = spec.meta ?? {}
   if (meta.agentPreset !== undefined && typeof meta.agentPreset !== 'string') throw new Error('session header agentPreset must be a string')

@@ -14,6 +14,7 @@
 - 宿主差异按方法或字段存在性探测，不使用版本号比较决定运行分支。
 - `ctx.schedule` 存在会话级与宿主级形状；日期唤醒只支持后者，不支持时保留降级信号。
 - 各构建的 API 形状与验证等级以 `docs/host-versions.md` 为准。
+- 支持下界为 0.2.2 系列（含 alpha/rc）；按明确维护范围移除更早宿主的声明与专属分支。仍服务于受支持构建的能力探测、用户数据迁移及旧记忆 URL 保留。
 
 ---
 
@@ -26,7 +27,7 @@
 
 | 面 | memu 里的落点 | 0.2.2-rc.1 核对结果 |
 |---|---|---|
-| `ctx.tools.register` + `defineTool` | `lib/tools.js` `toolBase()` | 工具注册与 `request/header` 的模型可见工具表需分别核对 |
+| `ctx.tools.register` + `defineTool` | `lib/tools.js` `compileTool()` | 工具注册与 `request/header` 的模型可见工具表需分别核对 |
 | `agent/pre-step` | `lib/inject.js` `registerInjection()` | 未变；payload 新增 `modelSelection`（本插件不读） |
 | `agent/status` / `session/event` / `session/disposed` | `lib/inject.js`、`lib/inbound.js` | 未变 |
 | `ctx.get('agents')`（`list()` / `get()` / `create()`） | `lib/preset-scope.js`、`lib/private.js`、`lib/curator.js` | 未变；`Agent.ctx` 仍在 |
@@ -59,7 +60,7 @@
 
 | 面 | 检查点 |
 |---|---|
-| `engines.dsh` / `peerDependencies` | 宿主门禁在 `engines.dsh` 存在时只看它；**不要收窄、不要加下界到新版本**，否则旧宿主整包不加载 |
+| `engines.dsh` / `peerDependencies` | 宿主门禁在 `engines.dsh` 存在时只看它；下界为 0.2.2 系列，不抬到最新构建。npm 默认 semver 排除未点名的预发布线，须显式接纳已登记的各条预发布线 |
 | `dsh.bundle.patch` | `cordis.patch.yml` 的 `insert` 行仍被 include 1.1 接受；显式 `id` 必须保留（匿名行在父配置重写后会重启） |
 | `files` / `exports` | 新增运行时文件必须两处都进；`lib/` 是提交内容（除图谱 bundle 外直接发布源码；图谱源码变更需重建产物） |
 | `dsh.client` | `platform:'web'` + `exports['./client']`；客户端包只在 `platform` 匹配时进入启动图 |
@@ -90,7 +91,7 @@ git rev-parse dsh-v0.2.2-rc.1^{commit}
 先看规模，再读文件。测试目录的变更不算事实：
 
 ```bash
-git diff --stat dsh-v0.2.2-rc.5 dsh-v0.2.3-alpha.1 -- \
+git -C "${HOST_SRC:?set HOST_SRC to the host checkout}" diff --stat dsh-v0.2.2-rc.5 dsh-v0.2.3-alpha.1 -- \
   'packages/core/tools/src/**' 'packages/core/session/src/**' \
   'packages/core/agent/src/**' 'packages/core/agent-loop/src/**' \
   'packages/llm/llm/src/**' 'packages/session-query/*/src/**' \
@@ -110,8 +111,11 @@ git diff --stat dsh-v0.2.2-rc.5 dsh-v0.2.3-alpha.1 -- \
 再跑一次全量比对，确认上面这张清单没有漏掉真正改动的包：
 
 ```bash
-git diff --stat <旧tag> <新tag> -- 'packages/*/src/**' 'packages/*/*/src/**' \
-  ':(exclude)packages/*/vendor/**' ':(exclude)packages/*/*/vendor/**' > logs/host-source-diff.log 2>&1
+HOST_SRC="${HOST_SRC:?set HOST_SRC to the host checkout}"
+LOG_DIR="${LOG_DIR:?set LOG_DIR to a repo-relative output directory}"
+mkdir -p "$LOG_DIR"
+git -C "$HOST_SRC" diff --stat <旧tag> <新tag> -- 'packages/*/src/**' 'packages/*/*/src/**' \
+  ':(exclude)packages/*/vendor/**' ':(exclude)packages/*/*/vendor/**' > "$LOG_DIR/source-diff.log" 2>&1
 ```
 
 两个数字差得远 = 清单漏了包，把漏掉的包补进上面那条命令再来一遍。读的时候按
@@ -121,10 +125,10 @@ git diff --stat <旧tag> <新tag> -- 'packages/*/src/**' 'packages/*/*/src/**' \
 
 ### 3.3 四个装载门
 
-1. `engines.dsh` 与 peers 是否仍满足（不要改门禁）。
+1. `engines.dsh` 与 peers 是否仍满足支持范围；用默认 semver 与宿主 `includePrerelease:true` 两种口径核对台账全部构建。
 2. `dsh.bundle.patch` 的 `insert` 行是否仍被解析（`--dump-config` 看得到 `dsh-memu-memory`）。
 3. `dsh.client` 是否仍进入启动图（页面里的 `window.__DSH_BOOT__` / `plugins/??…`）。
-4. 工具 DSL 是否仍接受 `lib/tools.js` 的 schema（真机 `request/header` 的工具名是最硬的证据）。
+4. 核对 `lib/tools.js` 的 schema。`request/header` 可确认工具对模型可见，还要从 `ctx.tools.getAll(agent)` 检查编译后每个记忆工具的 `host` 或旧名 `environment` 为 `independent`。仅看工具名会漏掉编译器静默忽略的选项。
 
 ### 3.4 服务 / 事件 / 字段
 
@@ -219,7 +223,7 @@ DSH_HOME="<launcher>/homes/0.2.2-rc.1" \
 - `GET /?token=…` 返回 303 换会话 cookie；curl 要 `-L -c/-b`。
 - 页面里的 `plugins/??<pkg>/client.js&rev=…` 是**组合 URL**；直接请求 `/plugins/<pkg>/client.js` 可能 404，属正常。
 - Playwright 管理的浏览器不可用时，可显式指定已安装浏览器的可执行文件，例如系统 Chrome：
-  `chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe' })`。
+  `chromium.launch({ executablePath: process.env.CHROME_PATH })`；由运行环境设置 `CHROME_PATH`。
 - 首次启动会叠三个弹窗：宿主「预览版说明」、宿主「开始使用 / 登录或 API Key」、本插件的新会话弹窗。断言前先按文本关掉；它们不是插件缺陷。
 - 本插件的新会话弹窗是 `[data-dsh-memu-memory-gate]` 下的 `[role=dialog]`，出现是设计行为。
 
@@ -266,35 +270,47 @@ headless 会禁用 `deepseek-account`；没有配假模型时会以 `MISSING_CRE
 
 ### 5.4 结构兼容与未覆盖面
 
-- `0.2.2-rc.1` 的 `assertAssistantSettlementShape` 要求 `assistant/message.data.stream` 为数组；种子清理应保留空数组。运行 `node scripts/check-seed-compat.mjs --session-pkg <host-session-lib>` 检查种子结构，再验证完整整理作业。
+- `0.2.2-rc.1` 的 `assertAssistantSettlementShape` 要求 `assistant/message.data.stream` 为数组；种子清理应保留空数组。旧 Session 导出形状可用 `--session-pkg <host-session-lib>`，Session/Store 拆分后的宿主使用 `--host-cli <host-cli-entry>`；两者都应在种子结构检查后再验证完整整理作业。
 - 桌面壳的原生标题栏、全局整理的完整作业、日期唤醒的实际投递，以及旧库迁移需要单独验证；源码或 mock 结果不能代替这些覆盖。
 
 ---
 
-## 5.5 源码核对中的接口差异
+### 5.5 宿主调用链与适配决策
 
-`0.2.2-rc.5`、`0.2.3-alpha.1`、`0.2.3-alpha.2` 的逐面结论与 commit 见 `docs/host-versions.md` §13.1–§13.3。
+沿这些源码锚点从宿主公开入口追到插件依赖的实际效果。包路径相对于已固定的宿主 checkout；逐构建核对范围见 `docs/host-versions.md` §13.1。
 
-- `@deepseek-ai/dsh-session-query` 使用嵌套目录 `packages/session-query/session-query/src/**`，检索时需覆盖该层级。
-- `0.2.3-alpha.1` 起通过 `connection.admit(request)` 获取 `{peer}` 或 `{rejection}`；`isTrustedApiRequest` 是模块级函数，不能假定它挂在 service 上。插件按公开方法的存在性探测；无守卫时保留一次性 warn 与既有降级契约。
-- 现代 WebServer 在 prefix handler 之前执行 `auth:'required'`，并传入已认证 peer；收到该参数时复用准入结果，旧宿主或处理器直调仍执行插件的兼容守卫。参考背景插件适配经验时也要实际检查正常 cookie 请求，不能只验证未认证请求被拒。
-- Session 实现与类型拆分后，`dsh-session` 仍提供 `buildForkSeed`，但独立种子校验需要从 `dsh-session-store` 取得 `Session.fromData`、从 `dsh-session-data` 构造数据。插件生产路径仍用 `agents.create`，不引入对实现包的强依赖。
-- `readColdSessionLog` 内部通过 `persistence.open(id, 'read')` 读取持久日志；插件保留候选模块探测与 `COLD_LOG_READER_UNAVAILABLE` 信号，不重复实现冷读适配器。
+| 宿主面 | 宿主源码锚点 | 调用链 / 契约 | 插件适配决策 |
+|---|---|---|---|
+| 会话观察 | `packages/session-query/session-query/src/observation.ts`、`packages/core/session-data/src/data.ts`、`data-array.ts` | `observeSession` 返回租约与 cursor；在释放前由 `data.readEvents(0, cursor + 1)` 读取固定范围。 | 存在异步 data 方法时优先使用；仅在方法不存在时读 `events`。异步失败必须保留错误并释放租约，不得换成空日志或旧快照。 |
+| 持久日志领先核对 | `packages/session-query/session-query/src/cold-read.ts`、`observation.ts` | 快照可通过 `sessionPersistence` 与 `readColdSessionLog` 对照活视图和持久日志；冷读以 read 模式打开、读取后关闭。 | 保留 persisted-ahead 路径及不可用/失败信号；不要在插件内另造冷读器。 |
+| Seed 核对 | `packages/core/session/src/index.ts`、`packages/core/session-store/src/index.ts`、`packages/core/session-data/src/data.ts`、`packages/core/session-data/src/data-array.ts` | session 包导出 `buildForkSeed`；`Session.fromData` 来自 session-store；`ArraySessionData(log, service)` 绑定 data service。 | 生产路径继续使用公开 `agents.create`，不直接构造 Session。独立 seed 检查由 Host/CLI anchor 解析 session/store，再从 store 包作用域解析 `session-data` 与 Cordis；断言 `getStates()`、继承事件/marker 和 context 清理，不能只检查构造成功。 |
+| Agent 与 worker 生命周期 | `packages/core/agent/src/index.ts`、`packages/core/agent-loop/src/index.ts`、`packages/subagent/subagent/src/index.ts`、`types.ts` | `agents.create` 接受 seed、继承事件数和 setup；loop 创建 session data，按需提交 setup。fork/worker 在各自 scope 挂工具与预设，完成判定后再等待 idle 和释放。 | 保持通过公开 agent service 创建；依据真实 turn-end 结算后清理。flat/nested activation 按能力探测，不按版本号分支。 |
+| 整理模型路由 | `packages/llm/llm/src/index.ts`、`packages/llm/llm-pi-ai/src/registry.ts`、`adapter.ts` | 公开 `piAiProviders.register` 先解析 provider profile，adapter 再生成模型选项。 | 优先 registry；确认配置模型出现在发现结果中，注册失败时 dispose。仅当 registry 不存在时使用旧 adapter。 |
+| 工具注册表 | `packages/core/tools/src/index.ts`、`contracts.ts`、`schema.ts`、`pipeline.ts`、`entries.ts`、`registry.ts` | 注册表按 scope 组合；`getAll(agent)` 返回有效定义，`restrict` 拒绝未知名称。 | worker allowlist 与当前 scope 求交；`defineTool` 同时传 `host` 与旧名 `environment` 为 `independent`，避免跟随远程执行目标。 |
+| Web 鉴权 | `packages/host/webserver/src/index.ts`、`packages/client/connection/src/rpc-host.ts`、`rpc.ts` | required-auth prefix route 将已准入 peer 传给 handler；未提供 peer 时才以 `connection.admit(request)` 兼容。 | 复用 handler peer，不重复准入；路由使用插件专属 prefix。无凭据 401 不能证明 untrusted-peer 403 边界。 |
+| Client store 与 slots | `packages/client/store/src/client/contract.ts`、`packages/client/ui-slots/src/client/index.ts`、`packages/client/ui-settings/src/client/contract/slots.ts`、`packages/client/ui-sidebar-right/src/client/service.ts`、`tab-registry.ts`、`packages/api/session-controller/src/client/contract/sessions.ts` | Client snapshot 提供 `getSnapshot`/`subscribe`；session list、settings/sidebar slot 使用公开 contract 注册。 | 继续使用公开 store 与 slots；client graph/bundle 存在性与设置、侧栏、新会话交互分开验证。 |
+| 兼容门禁 | `packages/boot/app-boot/src/plugin-compatibility.ts` | 存在 `engines.dsh` 时宿主按该字段检查并包含 prerelease。 | 保持 0.2.2 系列下界；package metadata 显式列出支持的 prerelease，并分别核对宿主 semver 与 npm 默认解析。 |
 
----
+对本地构建的宿主运行独立 seed 检查时，通过环境变量传入路径，不要把某台机器的 runtime 或 checkout 位置写入文档：
+
+```powershell
+$env:DSH_NODE_BIN = '<Node 24.22.3 bin directory>'
+$env:DSH_HOST_ROOT = '<built host checkout>'
+$env:LOG_DIR = '<repo-relative output directory>'
+$env:PATH = "$env:DSH_NODE_BIN;$env:PATH"
+New-Item -ItemType Directory -Force $env:LOG_DIR | Out-Null
+$hostCli = Join-Path $env:DSH_HOST_ROOT 'apps/cli/lib/bin.js'
+$log = Join-Path $env:LOG_DIR 'seed.log'
+node scripts/check-seed-compat.mjs --host-cli $hostCli > $log 2>&1
+```
+
+只有真实 Session 接受 seed、`data.getStates()` 返回合法快照、`session.readEvents()` 返回继承事件与 seed marker、Cordis context fiber 已释放时，才报告 PASS。这只验证 seed/service 契约，不等于完整整理回合或 §3.5 四件套。
 
 ## 6. 已知陷阱与取舍
 
-### 6.1 `ctx.schedule` 两代 API
+### 6.1 `ctx.schedule` 可选能力
 
-| 构建 | 方法形状 | 状态 |
-|---|---|---|
-| `0.2.2+` | `create(request)`、`list(request) -> {items}`、`edit({id, action:'delete'})` | memu 的日期唤醒使用这一代 |
-| `0.2.0`–`0.2.1` | `create(sessionId, request)`、`list({sessionId}) -> 数组`、`delete({sessionId, id})` | 结构探测为 `session`，跳过并只 warn 一次 |
-
-识别用 `scheduleFlavor()`（`lib/salient-wake.js`）：有 `edit` → `global`；否则有 `delete` → `session`。**不要**用版本号；宿主可能回移/改名服务。
-
-旧宿主上的行为是**有意降级**：返回 `{skipped:'schedule-api'}`，写一条 `stage:'schedule-api'` 的活动日志，被动注入仍然工作。不要为了“让旧宿主也能排程”去改 `create` 的参数形状——旧 API 的 `list` 必须逐会话调用，混用会把请求发给错误的目标。
+支持范围统一使用宿主级任务表：`create(request)`、`list(request) -> {items}`、`edit({id, action:'delete'})`。`scheduleFlavor()`（`lib/salient-wake.js`）仅在三方法齐备时返回 `global`，缺失时返回 null；日期唤醒以 `{skipped:'service'}` 降级并只 warn 一次，被动注入仍可工作。
 
 ### 6.2 首启弹窗不是插件故障
 
@@ -324,7 +340,7 @@ headless 会禁用 `deepseek-account`；没有配假模型时会以 `MISSING_CRE
 
 ## 7. 版本记录
 
-逐构建的核对台账、宿主形状矩阵与破坏性变更统一维护在 `docs/host-versions.md` §13.1–§13.3。本文只维护适配流程、隔离环境方法与已知接口约束，不复制执行记录。
+逐构建核对等级、兼容性矩阵与破坏性变更统一维护在 `docs/host-versions.md` §13.1–§13.3。本文维护可复用的检查流程、调用链与适配决策，不复制日期式执行记录或本机日志位置。
 
 ---
 
@@ -332,8 +348,7 @@ headless 会禁用 `deepseek-account`；没有配假模型时会以 `MISSING_CRE
 
 本文件讲流程，事实进 `docs/host-versions.md`。每适配一个新宿主：
 
-1. 在 `docs/host-versions.md` §13.1 加一行（commit 取自 tag，核对方式据实填），并按 §13.7 的规则
-   决定是否要动 §13.2/§13.3。`npm run check` 的 Gate 4 会拦住漏行、漏证据等级和失效的探测点引用。
+1. 在 `docs/host-versions.md` §13.1 加一行（commit 取自 tag，核对方式据实填），只有新增能力探测或破坏性变化时才更新对应矩阵。`npm run check` 的 Gate 4 会拦住漏行、漏证据等级和失效的探测点引用。
 2. 若新增了宿主能力探测，补一条单测（例如 `tests/salient-wake.test.mjs` 的 `scheduleFlavor`），
    并在 §13.2 注册这个面。
 3. 若发现新的装载门或客户端契约，补进本文 §2 / §3 的清单，事实本身写进 §13.2。

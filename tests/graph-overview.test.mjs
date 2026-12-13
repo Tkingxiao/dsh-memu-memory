@@ -79,6 +79,34 @@ test('overview caps each layer, reports exact totals and paginates without loss'
   assert.ok(detail.edges.every(edge => ids.has(edge.from) && ids.has(edge.to)))
 })
 
+test('type and state filters page the entire authorized graph and combine with evidence search', () => {
+  const data = fixture(145, false)
+  const people = Array.from({ length: 75 }, (_, i) => ({ id: 'z-person-' + String(i).padStart(3, '0'), title: 'Harbor ' + i,
+    kind: 'person', status: i % 2 ? 'provisional' : 'confirmed' }))
+  data.nodes.push(...people)
+  data.edges.push({ from: 'n-000000', to: people[74].id, kind: 'person', note: 'unique telescope evidence' })
+  const model = buildGraphOverview(data, { revision: 'filters-r1' })
+  const first = selectGraphOverview(model, { nodeKind: 'person', limit: 60 })
+  assert.equal(first.mode, 'detail')
+  assert.equal(first.total, 75)
+  assert.equal(first.nodes.length, 60)
+  assert.equal(first.nextOffset, 60)
+  const second = selectGraphOverview(model, { nodeKind: 'person', offset: first.nextOffset, limit: 60 })
+  assert.equal(second.nodes.length, 15)
+  assert.equal(second.nextOffset, null)
+  assert.equal(new Set([...first.nodes, ...second.nodes].map(row => row.id)).size, 75)
+  const confirmed = selectGraphOverview(model, { nodeKind: 'person', nodeStatus: 'confirmed', limit: 60 })
+  assert.equal(confirmed.total, 38)
+  assert.ok(confirmed.nodes.every(row => row.kind === 'person' && row.status === 'confirmed'))
+  const search = selectGraphOverview(model, { nodeKind: 'person', nodeStatus: 'confirmed', query: 'telescope evidence' })
+  assert.deepEqual(search.nodes.map(row => row.id), [people[74].id])
+  assert.equal(search.total, 1)
+  assert.equal(selectGraphOverview(model, { nodeKind: 'org' }).total, 0)
+  assert.throws(() => selectGraphOverview(model, { nodeKind: 'unknown' }), /kind/)
+  assert.throws(() => selectGraphOverview(model, { nodeStatus: 'unknown' }), /status/)
+  assert.equal(selectGraphOverview(model, { layout: 'classic' }).total, 220, 'management filters never mutate the cached canvas model')
+})
+
 test('classic view pages every authorized node and retains edges across page boundaries without grid coordinates', () => {
   const model = buildGraphOverview(fixture(3405), { revision: 'classic-r1', positionScope: 'authorized-classic' })
   const nodes = [], edges = []
@@ -333,6 +361,26 @@ test('classic cross-library pages reuse all ten models without disk adjacency wo
   assert.ok([...builds.values()].every(count => count === 1), 'small libraries cannot evict one another after the fourth library')
 })
 
+test('management reuses the authorized model and canonical adjacency without filesystem publication per page', () => {
+  let builds = 0
+  const options = { key: ['management-query-performance', 'private-context'], revision: 'r1',
+    build: () => { builds++; return fixture(125) },
+    adjacency: () => { throw new Error('management should not open persistent adjacency') }, onAdjacencyError: error => { throw error } }
+  for (const offset of [0, 60, 120]) {
+    const page = cachedGraphOverview(options, { management: true, offset, limit: 60 })
+    assert.equal(page.mode, 'detail')
+    assert.equal(page.nodes.length, offset === 120 ? 5 : 60)
+    assert.equal(page.total, 125)
+    assert.ok(page.nodes.every(node => node.kind === 'memory'))
+  }
+  assert.equal(builds, 1)
+  const searched = cachedGraphOverview(options, { management: true, query: 'Node 12', limit: 60 })
+  assert.equal(searched.total, 6)
+  assert.equal(builds, 1)
+  cachedGraphOverview({ ...options, revision: 'r2' }, { management: true, nodeKind: 'person' })
+  assert.equal(builds, 2, 'source changes invalidate the cached authorized model')
+})
+
 test('persistent adjacency is opened on cache hits, uses both directions for focus and canonical ordinals for evidence', () => {
   const graph = fixture(5)
   graph.edges.reverse(); graph.edges[0].note = 'canonical note'; graph.edges[0].evidence = { rule: 'fact-key' }
@@ -562,6 +610,9 @@ test('session permission filtering precedes clustering, domains, counts and edge
   assert.ok(fs.existsSync(managementDisk.pointer), 'management has an independent physical publication')
   assert.ok(management.totals.nodes > overview.totals.nodes)
   assert.deepEqual(getGraphOverview({ libraryId, exec }).totals, overview.totals)
+  const managementPage = getGraphOverview({ libraryId, exec, management: true, nodeKind: 'person', includeOrphans: true })
+  assert.deepEqual(managementPage.nodes.map(row => row.id), [visible.id])
+  assert.doesNotMatch(JSON.stringify(managementPage), /secret-title|context-title|Hidden entity|hidden-domain|secret-domain/)
   const classicPages = [0, 1, 2].map(offset => getGraphOverview({ libraryId, exec, layout: 'classic', limit: 1, offset }))
   assert.deepEqual(new Set(classicPages.flatMap(page => page.nodes.map(node => node.id))), new Set(['a', visible.id, 'deleted']))
   assert.equal(classicPages.reduce((sum, page) => sum + page.edges.length, 0), 2)
@@ -726,7 +777,8 @@ test('a warm session graph invalidates when an expiry crosses without a write', 
 test('corrupt graph indexes report failure and never masquerade as an empty graph', () => {
   const libraryId = state.ensureSession('graph-corrupt-reader', { cwd: path.join(home, 'graph-corrupt'), agentPreset: 'rp' }).libraryId
   const files = [[path.join(indexDir(), `${libraryId}.json`), [() => getGraphOverview({ libraryId }), () => getGraph({ libraryId })]],
-    [path.join(indexDir(), 'global.json'), [() => getGlobalGraphOverview(), () => getGlobalGraph()]]]
+    [path.join(indexDir(), 'global.json'), [() => getGlobalGraphOverview(), () => getGlobalGraph()]],
+    [path.join(indexDir(), `${libraryId}.json`), [() => getGraphOverview({ libraryId, management: true })]]]
   for (const [file, readers] of files) {
     fs.writeFileSync(file, '{invalid graph fixture')
     for (const read of readers) { assert.throws(read, /cannot read graph index/); assert.throws(read, /cannot read graph index/) }

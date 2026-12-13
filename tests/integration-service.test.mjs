@@ -21,12 +21,12 @@ const { exportManagedMemory, importManagedMemory, snapshotHash, snapshotEnvelope
 const { indexDir, dataDir } = await import('../lib/paths.js')
 test.after(() => { state.flushState(); fs.rmSync(home, { recursive: true, force: true }) })
 let n = 0
-function fixture({ requires = [], enabled: initiallyEnabled = false, service = createIntegrationService() } = {}) {
+function fixture({ requires = [], enabled: initiallyEnabled = false, service = createIntegrationService(), acceptHuman } = {}) {
   const id = `consumer-${++n}`
   let enabled = initiallyEnabled
   const ids = new Set([`${id}-desk`, `${id}-group`])
   const descriptor = { protocol: 'dsh.memory-integration', versionRange: 1, id, label: 'External companion', ownerId: `${id}-identity`,
-    requires, isEnabled: () => enabled, setEnabled: value => { enabled = value }, ownsSession: sid => ids.has(sid),
+    requires, acceptHuman, isEnabled: () => enabled, setEnabled: value => { enabled = value }, ownsSession: sid => ids.has(sid),
     sessions: () => [...ids].map(sid => ({ id: sid, context: { channelId: sid.endsWith('desk') ? 'desk' : 'group' } })),
     sessionContext: sid => ({ channelId: sid.endsWith('desk') ? 'desk' : 'group' }) }
   const handle = service.registerConsumer(descriptor)
@@ -133,6 +133,95 @@ test('trusted bridge evidence reaches consolidation, facts policy replaces RP an
   f.service.dispose()
 })
 
+test('a consumer echo of the native owner input cannot recall a new projection after a tool call', async t => {
+  const f = fixture()
+  t.after(() => f.service.dispose())
+  const context = { channelId: 'desk' }
+  const human = { id: 'native-owner', role: 'user', source: { kind: 'user', clientTimeZone: 'Asia/Shanghai' },
+    content: [{ type: 'text', text: 'Where is the amber sundial?' }] }
+  let relayed = 0
+  f.descriptor.beforeMemoryStep = async ({ decision }) => {
+    for (const message of decision.messages) {
+      if (message.role !== 'user') continue
+      relayed++
+      await f.handle.ingest({ sessionId: f.desk, context, batchId: message.id,
+        messages: [{ id: message.id, role: 'user', context, content: structuredClone(message.content) }] })
+    }
+  }
+  await f.handle.setConnection({ enabled: true, confirmed: true })
+  const project = (eventId, text) => f.handle.project({ sessionId: f.desk, context, eventId, text, kind: 'utterance' })
+  const first = await project('ev_first', 'The amber sundial is beside the observatory window.')
+  const handlers = new Map()
+  const dispose = registerInjection({ on(name, handler) { handlers.set(name, handler); return () => {} }, logger: { warn: assert.fail } })
+  t.after(dispose)
+  const { agent } = execFor(f.desk)
+  const run = (step, messages) => handlers.get('agent/pre-step')({ agent, turn: 1, step }, async () => ({ kind: 'enter', messages }))
+  const initial = await run(1, [human])
+  assert.equal(relayed, 1)
+  assert.ok(JSON.stringify(initial.messages).includes(first.id))
+  for (const data of initial.messages) await handlers.get('session/event')(agent.session, { type: 'user/message', data })
+  assert.ok(state.getSessionBinding(f.desk).integrationEvidence[human.id])
+  const next = await project('ev_next', 'The amber sundial moved to the distillery shelf by the stove.')
+  const recalled = await f.handle.recall({ sessionId: f.desk, context, query: 'amber sundial' })
+  assert.ok(recalled.files.some(file => file.name === next.id))
+  const tool = { role: 'tool', id: 'result', content: [{ type: 'text', text: 'ok' }] }
+  assert.deepEqual((await run(2, [tool])).messages, [tool])
+  assert.deepEqual(state.getSessionBinding(f.desk).inbound.pending, [])
+})
+
+test('rejected native input leaves no journal or attachment for a later step, and owner recall still works', async t => {
+  const f = fixture({ acceptHuman: message => message.source.owner === true })
+  t.after(() => f.service.dispose())
+  await f.handle.setConnection({ enabled: true, confirmed: true })
+  const saved = await f.handle.project({ sessionId: f.desk, context: { channelId: 'desk' }, eventId: 'ev_owner',
+    text: 'The copper astrolabe is in the observatory cabinet.', kind: 'utterance' })
+  const handlers = new Map()
+  let reads = 0
+  t.after(registerInjection({ on(name, handler) { handlers.set(name, handler); return () => {} }, logger: { warn: assert.fail },
+    attachments: { readImage() { reads++; return { data: new Uint8Array([1]) } } } }))
+  const { agent } = execFor(f.desk)
+  const run = (turn, step, message) => handlers.get('agent/pre-step')({ agent, turn, step }, async () => ({ kind: 'enter', messages: [message] }))
+  const admit = data => handlers.get('session/event')(agent.session, { type: 'user/message', data })
+  const question = { type: 'text', text: 'Where is the copper astrolabe?' }
+  const guest = { id: 'guest-input', role: 'user', source: { kind: 'user', owner: false }, content: [question,
+    { type: 'image', attachment: { attachmentId: 'guest-image', mediaType: 'image/png', bytes: 1, width: 1, height: 1 } }] }
+  const rejected = await run(1, 1, guest)
+  assert.ok(!JSON.stringify(rejected.messages).includes(saved.id))
+  await admit(guest)
+  const binding = state.getSessionBinding(f.desk)
+  assert.deepEqual({ pending: binding.inbound?.pending?.length || 0, seen: binding.inbound?.seen?.length || 0,
+    media: binding.pendingMedia?.length || 0, reads }, { pending: 0, seen: 0, media: 0, reads: 0 })
+  assert.equal(binding.integrationEvidence?.[guest.id], undefined)
+  const tool = { id: 'result', role: 'tool', content: [{ type: 'text', text: 'ok' }] }
+  assert.deepEqual((await run(1, 2, tool)).messages, [tool])
+  const owner = { id: 'owner-input', role: 'user', source: { kind: 'user', owner: true }, content: [question] }
+  const accepted = await run(2, 1, owner)
+  assert.ok(JSON.stringify(accepted.messages).includes(saved.id))
+  for (const message of accepted.messages) await admit(message)
+  assert.deepEqual(state.getSessionBinding(f.desk).inbound.pending, [])
+})
+
+test('only the native input relayed in the current step with matching content and audience shares admission', async t => {
+  const f = fixture()
+  t.after(() => f.service.dispose())
+  await f.handle.setConnection({ enabled: true, confirmed: true })
+  const context = { channelId: 'desk' }
+  const native = id => ({ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Original input' }] })
+  const send = (id, scope = context, text = 'Original input') => f.handle.ingest({ sessionId: f.desk, context: scope, batchId: id,
+    messages: [{ id, role: 'user', context: scope, content: [{ type: 'text', text }] }] })
+  f.descriptor.beforeMemoryStep = async () => {
+    await send('edited', context, 'Different input')
+    await send('speaker', { ...context, speakerId: 'visitor' })
+    await send('other')
+    await send('room', { channelId: 'group' })
+  }
+  await f.service.prepareStep({ ...execFor(f.desk), decision: { kind: 'enter', messages: ['edited', 'speaker', 'room', 'later'].map(native) } })
+  await send('later')
+  const pending = state.getSessionBinding(f.desk).inbound.pending
+  assert.deepEqual(pending.map(item => item.id), ['edited', 'speaker', 'other', 'room', 'later'])
+  assert.ok(pending.every(item => item.producer === f.id))
+})
+
 test('portable transfer preserves held entries, attachment bytes and sidecars, then removes every live source artifact', async () => {
   const f = fixture()
   await f.handle.setConnection({ enabled: true, confirmed: true })
@@ -191,7 +280,7 @@ test('background evidence cannot cross audiences or carry assistant output after
   f.service.dispose()
 })
 
-test('fish 只接受主人确认：requestConnection 返回 pending 时不算已连接', async () => {
+test('需要用户确认的连接请求在 requestConnection 返回 pending 时不算已连接', async () => {
   let enabled = false
   const service = createIntegrationService()
   const descriptor = { protocol: 'dsh.memory-integration', versionRange: 1, id: 'pending-consumer', label: 'External companion', ownerId: 'pending-identity',

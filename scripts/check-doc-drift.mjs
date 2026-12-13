@@ -298,8 +298,8 @@ export function checkLoaderStubs(root) {
 // every row must state how it was verified, and every probe site it points at must still
 // exist in lib/.
 const HOST_DOC = 'docs/host-versions.md'
-const HOST_BUILD_RE = /\b0\.2\.\d+-(?:rc|alpha|beta)\.\d+\b/g
-const LEDGER_ROW_RE = /^\|\s*`(0\.2\.\d+(?:-(?:rc|alpha|beta)\.\d+)?)`\s*\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|/
+const HOST_BUILD_RE = /\b0\.\d+\.\d+-(?:rc|alpha|beta)\.\d+\b/g
+const LEDGER_ROW_RE = /^\|\s*`(0\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?)`\s*\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|/
 const SURFACE_ROW_RE = /^\|\s*`([a-z][A-Za-z0-9]*)`\s*\|(.*)$/
 const PROBE_SITE_RE = /(lib\/[\w./-]+\.js):([A-Za-z_$][\w$]*)/g
 const LEDGER_VERDICTS = new Set(['真机', '源码', '未测'])
@@ -455,7 +455,7 @@ export function checkHostVersions(root = DEFAULT_ROOT) {
     // this repo is some other artifact (the tokenizers crate), and flagging it would
     // make the gate permanently red.
     const code = stripJsComments(source)
-    const hit = /\b0\.2\.\d+-(?:rc|alpha|beta)\.\d+\b/.exec(code)
+    const hit = /\b0\.\d+\.\d+-(?:rc|alpha|beta)\.\d+\b/.exec(code)
     if (hit) problems.push(`${rel}: host version "${hit[0]}" sits in running code — probe the shape instead (AGENTS.md 硬规则 1)`)
   }
 

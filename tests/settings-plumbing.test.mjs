@@ -20,6 +20,8 @@ test.after(() => {
 })
 
 const SAMPLE = {
+  autoReviewAnchors: false,
+  expiredDraftRetentionDays: 7,
   openLoopRemindDays: 14,
   freshnessHint: false,
   freshnessDays: 90,

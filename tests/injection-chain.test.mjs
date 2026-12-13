@@ -424,6 +424,35 @@ test('a long tool-only step gets one mid-turn hint card, gated by step distance'
   assert.ok(!early.messages.some(m => String(m?.content?.[0]?.text || '').includes('回合中途补充')), 'step 2 cannot clear the four-step gap')
 })
 
+test('runtime-context text does not count as mid-turn evidence beside a tool result', async () => {
+  const previous = state.getSettings()
+  state.updateSettings({ midTurnMinSteps: 4, midTurnMinUnits: 3, midTurnMinChars: 1500 })
+  const cwd = path.join(home, 'mid-turn-runtime-context')
+  state.ensureSession('mid-turn-runtime-context', { cwd, agentPreset: 'coding' })
+  const agent = { session: { header: { id: 'mid-turn-runtime-context', cwd, agentPreset: 'coding', origin: 'user' } } }
+  const runtimeContext = {
+    id: 'runtime-context-large', role: 'user', source: { kind: 'runtime-context' },
+    content: [{ type: 'text', text: '技能目录描述画面是否铺满屏幕。'.repeat(500) }],
+  }
+  const toolResult = {
+    id: 'runtime-context-tool-result', role: 'tool', source: { kind: 'tool' },
+    content: [{ type: 'text', text: 'growth_commit completed successfully' }],
+  }
+  try {
+    const out = await inject.injectForStep({
+      agent, decision: { kind: 'enter', messages: [runtimeContext, toolResult] }, turn: 31, step: 5, signal: { aborted: false },
+    })
+    assert.ok(!out.messages.some(m => String(m?.content?.[0]?.text || '').includes('回合中途补充')),
+      'runtime-context does not count toward tool-result evidence, even beside a tool result')
+  } finally {
+    state.updateSettings({
+      midTurnMinSteps: previous.midTurnMinSteps,
+      midTurnMinUnits: previous.midTurnMinUnits,
+      midTurnMinChars: previous.midTurnMinChars,
+    })
+  }
+})
+
 test('midTurnRecall:false is a writable kill switch for mid-turn recall', async () => {
   const cwd = path.join(home, 'mid-turn-off')
   state.ensureSession('mid-turn-off', { cwd, agentPreset: 'coding' })

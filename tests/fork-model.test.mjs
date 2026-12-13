@@ -96,6 +96,37 @@ function mockCtx(llm) {
 
 const failingLoader = async () => { throw new Error('Cannot find package') }
 
+test('the public provider registry resolves the custom model, keeps credentials private and releases registrations', async () => {
+  const registrations = []
+  const profiles = new Map()
+  const llm = {
+    listProviders: () => [],
+    registerAdapter() { assert.fail('the resolved public provider registry must own this route') },
+    listModels: async provider => profiles.has(provider) ? profiles.get(provider).models : [],
+  }
+  const ctx = { get: name => name === 'llm' ? llm : name === 'piAiProviders' ? {
+    register: (provider, profile) => {
+      profiles.set(provider, profile)
+      registrations.push(profile)
+      return () => profiles.delete(provider)
+    },
+  } : undefined }
+  for (const api of ['openai-completions', 'openai-responses', 'anthropic-messages']) {
+    const result = await ensureConsolidationRoute(ctx, { ...CUSTOM_SETTINGS, consolidationCustomApi: api }, { loadPiAi: failingLoader })
+    assert.equal(result.ok, true)
+    assert.equal(registrations.at(-1).models[0].id, 'gateway-model')
+    assert.deepEqual(registrations.at(-1).headers, api === 'anthropic-messages'
+      ? { 'x-api-key': 'sk-custom-1234567890' } : { Authorization: 'Bearer sk-custom-1234567890' })
+    assert.equal(JSON.stringify(result).includes('sk-custom'), false)
+  }
+  assert.equal((await listHostModelOptions(ctx, { loadPiAi: failingLoader })).customAvailable, true)
+  disposeConsolidationRoute()
+  assert.equal(profiles.size, 0)
+  llm.listModels = async () => [{ id: 'different-model' }]
+  assert.equal((await ensureConsolidationRoute(ctx, CUSTOM_SETTINGS)).reason, 'custom-route-unserviceable')
+  assert.equal(profiles.size, 0, 'a wrong model list withdraws the new route')
+})
+
 test('ensureConsolidationRoute registers one route with the configured profile and key', async () => {
   const { llm, rec } = sequenceLlm()
   const ctx = mockCtx(llm)

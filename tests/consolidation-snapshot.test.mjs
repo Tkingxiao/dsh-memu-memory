@@ -189,6 +189,91 @@ test('captureSessionSnapshot uses the public lease, pins the cut and disposes th
   assert.equal(ctx.rec.readSessionCalls, 0, 'a lease read must not fall back to a full log read')
 })
 
+test('capture and curator reads use SessionData at the retained cursor before releasing the lease', async () => {
+  const { readSessionSnapshot } = await import('../lib/curator.js')
+  for (const reader of ['capture', 'curator']) {
+    const events = turn(1, 1)
+    let disposed = false
+    const query = { observeSession: async () => ({
+      source: 'live', header: { id: 'async-cut', cwd: 'D:/proj' }, cursor: 5, inheritedEventCount: 0,
+      get events() { assert.fail('deprecated observation.events must not be read') },
+      data: { readEvents: async (from, end) => {
+        assert.deepEqual([from, end], [0, 6])
+        await Promise.resolve()
+        assert.equal(disposed, false, 'the lease protects the asynchronous read')
+        events.push(...closeTurn([], 2, 6))
+        return Object.freeze(events.slice(from, end))
+      } },
+      [Symbol.dispose]: () => { disposed = true },
+    }) }
+    const result = reader === 'capture'
+      ? await captureSessionSnapshot({ get: name => name === 'sessionQuery' ? query : null }, 'async-cut')
+      : await readSessionSnapshot(query, 'async-cut')
+    assert.equal(disposed, true)
+    assert.equal(result.events.length, 6, 'new events after observation must stay outside this cut')
+    assert.equal(result.events[2].data.content[0].text, '我把 API key 放到 1password 了')
+    if (reader === 'capture') {
+      assert.equal(result.ok, true)
+      assert.equal(result.snapshot.hash, snapshotHash(events.slice(0, 6), 0, 5))
+    }
+  }
+})
+
+test('a failed SessionData read releases the lease and never falls back to stale events', async () => {
+  const { readSessionSnapshot } = await import('../lib/curator.js')
+  for (const fault of ['failure', 'invalid-result', 'invalid-cursor']) {
+    let releases = 0
+    const query = { observeSession: async () => ({
+      source: 'live', cursor: fault === 'invalid-cursor' ? null : 5,
+      events: turn(1, 1),
+      data: { readEvents: async () => { if (fault === 'failure') throw new Error('read failed'); return null } },
+      [Symbol.dispose]: () => { releases += 1 },
+    }) }
+    const result = await captureSessionSnapshot({ get: name => name === 'sessionQuery' ? query : null }, 'async-failure-' + fault)
+    assert.equal(result.ok, false)
+    assert.equal(result.reasonCode, 'observe-failed')
+    await assert.rejects(readSessionSnapshot(query, 'async-failure-' + fault))
+    assert.equal(releases, 2)
+  }
+})
+
+test('an async live observation reconciles the real persistence handle contract before hashing evidence', async () => {
+  for (const failure of [false, true]) {
+    const id = 'async-persisted-' + failure
+    const header = { id, createdAt: 123, cwd: 'D:/proj' }
+    const live = turn(1, 1)
+    const cold = closeTurn(live, 2, 6)
+    const calls = []
+    const signal = new AbortController().signal
+    const persistence = { open: async (...args) => {
+      assert.deepEqual(args, [id, 'read', { signal }])
+      calls.push('open')
+      return { header, inheritedEventCount: 0,
+        read: async (...range) => {
+          assert.deepEqual(range, [0, undefined, { signal }])
+          calls.push('read')
+          if (failure) throw new Error('persistence read failed')
+          return { events: cold }
+        },
+        close: async () => { calls.push('close') },
+      }
+    } }
+    const query = { observeSession: async () => ({
+      source: 'live', header, inheritedEventCount: 0, cursor: 5,
+      get events() { assert.fail('deprecated live events were read') },
+      data: { readEvents: async (from, end) => live.slice(from, end) },
+      [Symbol.dispose]: () => { calls.push('release') },
+    }) }
+    const captured = await captureSessionSnapshot({ get: name => ({ sessionQuery: query, sessionPersistence: persistence })[name] }, id, { signal })
+    assert.equal(captured.ok, true)
+    assert.deepEqual(calls, ['release', 'open', 'read', 'close'])
+    assert.equal(captured.snapshot.source, failure ? 'lease-live' : 'persisted-ahead')
+    const expected = failure ? live : cold
+    assert.deepEqual(captured.events, expected)
+    assert.equal(captured.snapshot.hash, snapshotHash(expected, 0, expected.at(-1).seq))
+  }
+})
+
 test('a prepared lease is a balanced log, so it does not need a closed turn', async () => {
   const events = [
     { seq: 0, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '我更喜欢简短回答' }] } },

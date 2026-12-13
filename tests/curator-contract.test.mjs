@@ -1,6 +1,6 @@
 // 宿主 0.2.2-rc.2 把 SubagentActivationSpec 扁平化
 // （parent/cwd/prompt/agentOptions 平铺顶层，无 request 外层），旧契约
-// （0.2.1-rc.5 / 0.2.2-rc.1）把任务字段装在 request 信封里。这里用两种形态的
+// （0.2.2-rc.1）把任务字段装在 request 信封里。这里用两种形态的
 // mock 宿主各跑一遍完整的 startGlobalCuration 链路（选形态 → startActivation →
 // 回执 → commit），并验证 TypeError 零副作用回退与失败日志落地。
 import test from 'node:test'

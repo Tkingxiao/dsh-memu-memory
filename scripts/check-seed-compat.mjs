@@ -1,5 +1,6 @@
 // 种子兼容检查 — 验证本插件的整理 fork 种子能被目标宿主的 Session 校验接受。
 //
+//   node scripts/check-seed-compat.mjs --host-cli <宿主 apps/cli/lib/bin.js 路径>
 //   node scripts/check-seed-compat.mjs --session-pkg <@deepseek-ai/dsh-session/lib/index.js 路径>
 //
 // DSH 0.2.2-rc.1 的 assertAssistantSettlementShape 要求 assistant/message 的
@@ -39,28 +40,62 @@ registerHooks({
 function parseArgs(argv) {
   const out = {}
   for (let i = 2; i < argv.length; i++) {
+    if (argv[i] === '--host-cli') out.hostCli = argv[++i]
     if (argv[i] === '--session-pkg') out.sessionPkg = argv[++i]
   }
   return out
 }
 
 const args = parseArgs(process.argv)
-if (!args.sessionPkg) {
-  console.error('用法: node scripts/check-seed-compat.mjs --session-pkg <…/node_modules/@deepseek-ai/dsh-session/lib/index.js>')
-  console.error('路径在启动器安装里通常是 versions/<版本>/node_modules/@deepseek-ai/dsh-session/lib/index.js（pnpm 树内用 find 定位）。')
+if (!args.hostCli && !args.sessionPkg) {
+  console.error('用法: node scripts/check-seed-compat.mjs --host-cli <宿主 apps/cli/lib/bin.js>')
+  console.error('也可传 --session-pkg <@deepseek-ai/dsh-session/lib/index.js> 以复用已安装宿主目录。')
   process.exit(1)
 }
-if (!fs.existsSync(args.sessionPkg)) {
-  console.error('session 包不存在: ' + args.sessionPkg)
+const resolverAnchor = path.resolve(args.hostCli || args.sessionPkg)
+if (!fs.existsSync(resolverAnchor)) {
+  console.error('宿主 resolver anchor 不存在: ' + resolverAnchor)
   process.exit(1)
 }
+
+// dsh-session-store and its peer dependencies are linked under the Host/CLI
+// workspace, not necessarily beside dsh-session. Resolve session/store from the
+// CLI anchor, then resolve data and cordis from the actual store package scope.
+const anchorRequire = createRequire(pathToFileURL(resolverAnchor).href)
+let sessionPkg
+let sessionStorePkg
+try {
+  sessionPkg = args.sessionPkg ? path.resolve(args.sessionPkg) : anchorRequire.resolve('@deepseek-ai/dsh-session')
+  sessionStorePkg = anchorRequire.resolve('@deepseek-ai/dsh-session-store')
+} catch (error) {
+  console.error('无法从宿主 resolver anchor 解析 session/store 包:', error?.message || error)
+  process.exit(1)
+}
+if (!fs.existsSync(sessionPkg) || !fs.existsSync(sessionStorePkg)) {
+  console.error('宿主 session/store 入口不存在:', JSON.stringify({ sessionPkg, sessionStorePkg }))
+  process.exit(1)
+}
+const storeRequire = createRequire(pathToFileURL(sessionStorePkg).href)
+let sessionDataPkg
+let cordisPkg
+try {
+  sessionDataPkg = storeRequire.resolve('@deepseek-ai/dsh-session-data')
+  cordisPkg = storeRequire.resolve('@deepseek-ai/cordis')
+} catch (error) {
+  console.error('无法从 dsh-session-store peer scope 解析 session-data/cordis:', error?.message || error)
+  process.exit(1)
+}
+console.log(`宿主 resolver anchor: ${resolverAnchor}`)
+console.log(`宿主 dsh-session-store: ${sessionStorePkg}`)
+console.log(`store peer @deepseek-ai/dsh-session-data: ${sessionDataPkg}`)
+console.log(`store peer @deepseek-ai/cordis: ${cordisPkg}`)
 
 // compactSeedEvents 会写 consolidation.json 之外还可能触达插件状态面：隔离到临时目录，
 // 与 npm run replay 同一手法。检查本身是纯内存的，这只是防御。
 process.env.DSH_MEMU_MEMORY_HOME = process.env.DSH_MEMU_HOME =
   fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-seed-compat-'))
 
-const hostSession = await import(pathToFileURL(args.sessionPkg).href)
+const hostSession = await import(pathToFileURL(sessionPkg).href)
 const { buildForkSeed } = hostSession
 const { compactSeedEvents } = await import(new URL('../lib/private.js', import.meta.url).href)
 
@@ -94,8 +129,7 @@ const events = [
 
 let hostVersion = 'unknown'
 try {
-  const require_ = createRequire(pathToFileURL(args.sessionPkg).href)
-  hostVersion = require_('@deepseek-ai/dsh-session/package.json')?.version || 'unknown'
+  hostVersion = anchorRequire('@deepseek-ai/dsh-session/package.json')?.version || 'unknown'
 } catch {}
 
 const compacted = compactSeedEvents(events)
@@ -109,16 +143,40 @@ try {
   if (typeof hostSession.Session?.create === 'function') {
     hostSession.Session.create(header.id, seed, header, compacted.length)
   } else {
-    const hostRequire = createRequire(pathToFileURL(args.sessionPkg).href)
-    const { Session } = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-session-store')).href)
-    const { ArraySessionData } = await import(pathToFileURL(hostRequire.resolve('@deepseek-ai/dsh-session-data')).href)
-    const data = new ArraySessionData(hostSession.checkSessionLog(header.id, header, seed, compacted.length, 'snapshot'))
-    try { Session.fromData(data, { mode: 'create' }) } finally { await data.close() }
+    const { Session } = await import(pathToFileURL(sessionStorePkg).href)
+    const { ArraySessionData, SessionDataService } = await import(pathToFileURL(sessionDataPkg).href)
+    const { Context } = await import(pathToFileURL(cordisPkg).href)
+    const context = new Context()
+    const service = new SessionDataService(context)
+    const data = new ArraySessionData(hostSession.checkSessionLog(header.id, header, seed, compacted.length, 'snapshot'), service)
+    try {
+      const session = Session.fromData(data, { mode: 'create' })
+      if (typeof data.getStates !== 'function') throw new Error('SessionData exposes no getStates() service read')
+      const state = data.getStates()
+      if (!state || typeof state !== 'object' || !state.states || !state.meta) {
+        throw new Error('SessionData.getStates() returned an invalid state snapshot')
+      }
+      const returned = await session.readEvents()
+      if (!Array.isArray(returned)) throw new Error('Session.readEvents() did not return an event array')
+      const userEvent = returned.find(event => event?.type === 'user/message' && event?.data?.id === 'probe-user-1')
+      const assistantEvent = returned.find(event => event?.type === 'assistant/message' && event?.data?.message?.id === 'probe-asst-1')
+      if (!userEvent || !assistantEvent) throw new Error('Session.readEvents() did not return both seeded probe messages')
+      const marker = returned.at(-1)
+      if (marker?.type !== 'session/end-seed' || marker?.data?.inherited !== true) {
+        throw new Error('Session.readEvents() did not end with the inherited seed marker')
+      }
+      console.log(`SessionData.getStates(): PASS (${Object.keys(state.states).length} registered states)`)
+      console.log(`Session.readEvents(): PASS (${returned.length} events; inherited marker at seq ${marker.seq})`)
+    } finally {
+      await data.close()
+      await context.fiber.dispose()
+      console.log('Cordis Context fiber.dispose(): PASS')
+    }
   }
   console.log('结果: PASS —— 整理 fork 种子被该宿主接受。')
   process.exit(0)
 } catch (error) {
-  console.error('结果: FAIL —— 种子被宿主拒绝:', error?.message || error)
+  console.error('结果: FAIL —— 宿主种子兼容检查未完成:', error?.message || error)
   console.error('排查方向: 宿主种子校验（assertAssistantSettlementShape 一类）与 lib/private.js compactSeedEvents 的事件形状假设出现漂移。')
   process.exit(1)
 }

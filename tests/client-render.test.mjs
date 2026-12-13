@@ -406,6 +406,9 @@ test('graph studio pages all libraries and filters custom domains without mergin
     tree = await view.render()
     view.pick(tree, node => node.type === 'input' && node.props['aria-label'] === 'gsDomain')[0].props.onChange({ target: { value: '' } })
     tree = await view.render(true)
+    assert.equal(canvas().nodes.length, 0, 'the hidden canvas waits until its view is opened')
+    view.pick(tree, node => node.type === 'button' && node.props.children === 'graphView')[0].props.onClick()
+    tree = await view.render(true)
     assert.equal(canvas().nodes.length, 204)
   } finally { view.close() }
 })

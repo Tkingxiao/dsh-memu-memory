@@ -14,6 +14,33 @@ test('mutable numeric cells move and remove nodes without duplicate or stale obs
   grid.remove(c); grid.remove(a); grid.remove(b); grid.dispose()
 })
 
+test('classic outer cluster rings start at the flower edge and scale with component size', () => {
+  for (const sizes of [[1000, 600, 500, 400, 300, 250, 200, 150], [25, 24], [12, 3, 2], [750, 1]]) {
+    const nodes = [], edges = []
+    let offset = 0
+    for (let group = 0; group < sizes.length; group++) {
+      const size = sizes[group], root = offset
+      for (let local = 0; local < size; local++) {
+        const id = `ring-${String(offset + local).padStart(4, '0')}`
+        nodes.push({ id, group, kind: 'memory', strength: .7 })
+        if (local) edges.push({ from: id, to: `ring-${String(root + Math.floor((local - 1) / 5)).padStart(4, '0')}`, kind: 'relation' })
+      }
+      offset += size
+    }
+    const layout = createForceLayout()
+    layout.update({ nodes, edges, mode: 'classic' })
+    const core = layout.nodes.filter(node => node.group === 0)
+    const rim = layout.nodes.filter(node => node.group !== 0)
+    const coreEdge = Math.max(...core.map(node => Math.hypot(node.x, node.y) + node.radius))
+    const rimEdge = Math.min(...rim.map(node => Math.hypot(node.x, node.y) - node.radius))
+    const surfaceGap = rimEdge - coreEdge
+    assert.ok(surfaceGap >= 18 - .01 && surfaceGap <= 56 + .01,
+      `cluster sizes ${sizes.join(',')} should leave one compact layout gap, saw ${surfaceGap}`)
+    assert.equal(graphGeometry(rim).overlaps, 0, `outer nodes must remain separated for ${sizes.join(',')}`)
+    layout.dispose()
+  }
+})
+
 for (const count of [3000, 20001]) test(`${count} multi-cluster local springs move neighbors and separate collisions with a fixed drop`, () => {
   const data = denseGraph(count), original = structuredClone(data), layout = createForceLayout()
   layout.update(data)

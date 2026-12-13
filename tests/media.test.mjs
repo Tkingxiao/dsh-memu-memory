@@ -25,6 +25,58 @@ const exec = { agent: { session } }
 const ctx = { get: name => name === 'attachments' ? { readImage: async () => ({ ref, data: bytes }) } : undefined }
 const event = (seq, text = '') => ({ type: 'user/message', seq, data: { source: { kind: 'user' }, content: [...(text ? [{ type: 'text', text }] : []), { type: 'image', attachment: ref }] } })
 
+const wrappedCaption = '[私聊:10001]15:38 Example(10001)[主人] #-572625343：[图片][图片含义：[摸摸]]\n（图见附件）\n【本会话是QQ私聊：QQ10001→回复 isGroup=false target=10001；发言用 qq_send 发到本会话，无话不'
+
+test('image captions remove channel envelopes before truncating and retain actual descriptions', () => {
+  const cases = [
+    [wrappedCaption, '[摸摸]'],
+    ['[群:20002]09:01 Alice(10001)[成员] #42：山顶合照 [图片][图片含义：蓝天；[微笑]]\n（图见附件）\n【本会话是QQ群：群20002→回复 isGroup=true target=20002，绝不发往其他窗口】', '山顶合照 蓝天；[微笑]'],
+    ['[私聊:10001]12:00 Example(10001) #7：[图片]\n（图见附件）\n【本会话是QQ私聊：QQ10001→回复', ''],
+    ['[私聊:10001]12:00 ' + 'nickname'.repeat(40) + '(10001) #9：真正的图片描述', '真正的图片描述'],
+    ['[群:20002]12:00 Example(10001)[管理员][头衔:摄影]：没有消息编号的照片说明', '没有消息编号的照片说明'],
+    ['[图片含义：[未闭合的旧说明]', '[未闭合的旧说明]'],
+    ['这是 QQ 的 target 字段示意，使用 qq_send。', '这是 QQ 的 target 字段示意，使用 qq_send。'],
+    ['photo QQ10001.png', 'photo QQ10001.png'],
+    ['一行正文\n另一行正文', '一行正文 另一行正文'],
+  ]
+  for (const [input, expected] of cases) {
+    assert.equal(media.mediaCaption(input), expected)
+    assert.equal(media.mediaCaption(media.mediaCaption(input)), expected, 'read-time cleanup is idempotent')
+  }
+  assert.equal(media.mediaCaption('x'.repeat(200)).length, 160)
+})
+
+test('capture and legacy projections keep QQ routing out of captions without rewriting images or source messages', async () => {
+  const captionBinding = state.ensureSession('caption-cleanup', { cwd: path.join(home, 'caption-cleanup') })
+  const captionSession = { header: { id: 'caption-cleanup' } }
+  const incoming = event(0, wrappedCaption)
+  const [captured] = await media.captureMediaEvent(ctx, captionSession, incoming)
+  assert.equal(captured.caption, '[摸摸]')
+  assert.equal(captured.captionBy, 'context')
+  assert.equal(captured.contextText, '[摸摸]')
+  assert.equal(media.imageTurn(incoming.data).text, wrappedCaption, 'the original turn remains intact')
+  const saved = await memory.privateRemember({ exec: { agent: { session: captionSession } }, title: 'Caption cleanup', content: 'An image with a useful description.',
+    attachments: [{ sha256: sha }], layer: 'long_term' })
+  assert.equal(saved.entry.attachments[0].caption, '[摸摸]')
+  const poolFile = path.join(home, 'index', `${captionBinding.libraryId}.media.json`)
+  const pool = JSON.parse(fs.readFileSync(poolFile, 'utf8'))
+  pool.blobs[sha].caption = wrappedCaption.slice(0, 160)
+  fs.writeFileSync(poolFile, JSON.stringify(pool))
+  state.updatePrivateIndex(captionBinding.libraryId, index => { index.entries[saved.id].attachments[0].caption = wrappedCaption.slice(0, 160) })
+  const legacyEntry = state.loadPrivateIndex(captionBinding.libraryId).entries[saved.id]
+  const before = fs.readFileSync(poolFile, 'utf8')
+  assert.equal(media.attachmentPreview(captionBinding.libraryId, legacyEntry)[0].caption, '[摸摸]')
+  assert.equal(media.attachmentRefs(captionBinding.libraryId, [{ sha256: sha }])[0].caption, '[摸摸]')
+  assert.equal(media.getAttachment({ libraryId: captionBinding.libraryId, sha256: sha, sessionId: 'caption-cleanup' }).caption, '[摸摸]')
+  assert.equal(media.resolveMemoryAttachments({ exec: { agent: { session: captionSession } }, libraryId: captionBinding.libraryId, id: saved.id }).attachments[0].caption, '[摸摸]')
+  assert.equal(fs.readFileSync(poolFile, 'utf8'), before, 'legacy metadata is projected without a migration write')
+  assert.deepEqual(fs.readFileSync(path.join(home, 'attachments', captionBinding.libraryId, `${sha}.png`)), bytes)
+  const [onlyImage] = await media.captureMediaEvent(ctx, captionSession, event(1, '[私聊:10001]12:00 Example(10001) #8：[图片]\n（图见附件）'))
+  assert.equal(onlyImage.caption, 'birthday.png')
+  assert.equal(onlyImage.captionBy, 'exif')
+  assert.equal(onlyImage.contextText, '')
+})
+
 test('three image events store one verified blob and hint at a habit, not an automatic memory', async () => {
   for (let i = 0; i < 3; i++) await media.captureMediaEvent(ctx, session, event(i, '这是上次生日留下的照片。'))
   const pool = JSON.parse(fs.readFileSync(path.join(home, 'index', `${libraryId}.media.json`)))

@@ -34,8 +34,8 @@ fork cwd 残留死路径兜底 dataDir；保持宿主原权限，不自动覆盖
 |---|---|
 | 现象不对、有报错 | `docs/troubleshooting.md`（先看症状速查表） |
 | 改现有行为 / 加新东西 / 提交前自检 | `docs/contributing.md` |
-| **DSH 发新版本、要适配新宿主** | `docs/host-adaptation.md`（检查表 / 真机搭法 / 已知陷阱） |
-| **哪个宿主构建核对到哪一步 / 某个宿主面在各版本长什么样** | `docs/host-versions.md` §13（台账 / 事实矩阵 / 变更账本） |
+| **DSH 发新版本、要适配新宿主** | `docs/host-adaptation.md`（检查流程 / 公开调用链 / 适配决策 / 隔离验证） |
+| **哪个宿主构建核对到哪一步 / 某个宿主面在各版本长什么样** | `docs/host-versions.md` §13（当前基准行 / 结构化事实矩阵 / 变更账本） |
 | **要把记忆搬到 MCP / 别的宿主** | `docs/mcp-porting.md`（工具面与存储层走 `dsh-memu-memory/port`；注入与 UI 搬不走） |
 | 忘了宿主 API 长什么样 | `docs/host-api.md`；三种 exec 形状在 `docs/troubleshooting.md` 附录 D |
 | 动 UI | `docs/client-conventions.md` |
@@ -62,6 +62,7 @@ WebUI 开着 GPU 占用高 / 时钟钉高档 → T3.28
 引擎装完一直 installing、current=none、召回只走关键词 → T3.49
 两个角色 / 两个域的记忆互相串 → T3.55
 新会话 / 未选择对话不弹记忆选择窗 → T3.56
+工具返回后重复召回或回复割裂 → T3.60
 ```
 
 ---
@@ -88,8 +89,8 @@ npm run check                        # node --check + i18n + package.json + 文�
 | `docs/troubleshooting.md` | §3 全部症状/落点/守卫 + 症状速查表 + 守卫索引表 + 附录（模块地图 §2.1、调用链 §2.2、数据铁律 §2.3、三种 exec 形状 §6.3、硬规则全文 §1） |
 | `docs/contributing.md` | §4 改动流程（四步 / 验证三件套 / 连带清单 / 文档同步）+ §5 六个扩展点 + §10 提交前清单 |
 | `docs/host-api.md` | §6.1 / 6.2 / 6.4–6.8：embedding、workspaceRegistry、历史会话与标题、fork/followup、定时器、RPC+slot+折叠、预设工具面真机证据边界 |
-| `docs/host-adaptation.md` | 宿主版本适配手册：事实来源、memu 的宿主面清单、新版本检查流程、隔离宿主验证方法与兼容注意事项 |
-| `docs/host-versions.md` | §13 跨版本事实台账：逐构建核对表（commit/证据等级/判定/结构指纹）、宿主面 × 版本矩阵、破坏性变更账本、装载与门禁、运行时指纹口径 |
+| `docs/host-adaptation.md` | 可复用的宿主版本适配手册：宿主面清单、公开调用链、新版本检查流程、隔离验证方法与能力探测决策 |
+| `docs/host-versions.md` | §13 结构化事实矩阵：逐构建核对等级/指纹/未覆盖面、宿主面矩阵、破坏性变更、门禁与运行时指纹；不存放本机日志路径 |
 | `docs/pending-work.md` | §14 推迟项台账：有效限制、未验证边界及其前置条件 |
 | `docs/scale-performance.md` | P1 只读索引、派生缓存/回退、规模脚本与 1k–100k 测量证据及未达标边界 |
 | `docs/token-budget.md` | 同 turn 共享注入预算、整请求 usage 与记忆块估算边界、worker 域内系数及验证 |

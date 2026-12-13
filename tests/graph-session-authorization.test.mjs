@@ -140,7 +140,7 @@ function assertGenericDenied(actual, missing, label) {
 
 for (const group of ['secret', 'context']) {
   test(`${group}-only entity ids cannot be renamed, force-deleted, confirmed, merged or reviewed`, async t => {
-    for (const operation of ['rename', 'force-delete', 'confirm', 'merge-source', 'merge-target', 'rejection']) {
+    for (const operation of ['rename', 'force-delete', 'confirm', 'merge-source', 'merge-target', 'rejection', 'name-evidence', 'name-review']) {
       await t.test(operation, async () => {
         const fixture = makeFixture(`${group}-${operation}`)
         const hidden = fixture[group]
@@ -170,6 +170,15 @@ for (const group of ['secret', 'context']) {
           method = 'mergeEntities'
           hiddenPayload = sessionPayload(fixture, { targetId: hidden[1].id, sourceIds: [fixture.visible[0].id] })
           missingPayload = sessionPayload(fixture, { targetId: missingId, sourceIds: [fixture.visible[0].id] })
+        } else if (operation === 'name-evidence') {
+          method = 'getAnchorCandidates'
+          hiddenPayload = sessionPayload(fixture, { evidenceFor: { entityId: hidden[0].id } })
+          missingPayload = sessionPayload(fixture, { evidenceFor: { entityId: missingId } })
+        } else if (operation === 'name-review') {
+          method = 'resolveAnchorReview'
+          const decision = { result: 'dismiss', reviewToken: 'a'.repeat(64), confirmed: true }
+          hiddenPayload = sessionPayload(fixture, { ...decision, entityId: hidden[0].id })
+          missingPayload = sessionPayload(fixture, { ...decision, entityId: missingId })
         } else {
           method = 'setEntityMergeRejection'
           hiddenPayload = sessionPayload(fixture, { sourceId: pair.sourceId, targetId: pair.targetId, reviewToken: pair.reviewToken, rejected: true, confirmed: true })

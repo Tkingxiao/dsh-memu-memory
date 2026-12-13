@@ -141,17 +141,13 @@ try {
     await page.waitForFunction(() => document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView.snapshot().length === 3405)
     assert.deepEqual(await page.locator('canvas.dshm-graph-canvas').evaluate(canvas => canvas.__dshmGraphView.viewport()), camera,
       'clearing search must restore the actual minimum-zoom camera')
-    const beforeRefresh = calls.length
-    await Promise.all([
-      page.waitForResponse(response => response.url().endsWith('/getGraph')
-        && !response.request().postDataJSON().payload.query && response.request().postDataJSON().payload.offset === 3000),
-      page.getByRole('button', { name: '总览', exact: true }).click(),
-    ])
+    const beforeFit = calls.length
+    await page.locator('button[title="适应全图"]').first().click()
     await page.waitForFunction(expected => {
       const view = document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView
       return view?.snapshot().length === 3405 && Math.abs(view.viewport().zoom - expected) < 1e-8
     }, fittedZoom)
-    assert.equal(calls.length, beforeRefresh + 2)
+    assert.equal(calls.length, beforeFit, 'fit changes the camera without reloading graph pages')
     assert.equal(await framed(page), true)
     assert.deepEqual((await snapshot(page)).map(node => [node.worldX, node.worldY]), original.map(node => [node.worldX, node.worldY]))
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
@@ -166,7 +162,7 @@ try {
     assert.equal(await framed(page), true)
     await capture(page, `${viewport.width}-all-libraries`)
     report.scenarios.push({ viewport, nodes: 3405, edges: edgeCount, pages: [3000, 405],
-      allFramed: true, searchRestoresCamera: true, refreshPreservesPositions: true, minimum: painted,
+      allFramed: true, searchRestoresCamera: true, fitPreservesPositions: true, fitDoesNotReload: true, minimum: painted,
       allLibraries: { libraries: 10, nodes: 5250, calls: allCalls.length, ms: aggregateMs, allFramed: true } })
     await context.close()
   }

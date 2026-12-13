@@ -59,7 +59,7 @@ function client() {
     window: { addEventListener() {}, removeEventListener() {}, location: { hash: '', search: '' },
       __ModuleLoader__: { load: ({ factory }) => { internals = factory(name => { if (name === 'react') return React; throw new Error(name) }).__test } } },
   }
-  vm.runInNewContext(source.replace('return module.exports', 'exports.__test = { useMemoryPages, useDebouncedValue, MemoryPageMore, MemoryWallPanel, EntityMergeReviewPanel, LexiconPanel, GraphStudioPanel, GraphCanvas, GraphActionsPanel, SessionActionsPanel, PipIndexesInput, BrowserMemoryCard }; return module.exports'), context)
+  vm.runInNewContext(source.replace('return module.exports', 'exports.__test = { useMemoryPages, useDebouncedValue, MemoryPageMore, MemoryWallPanel, MemoryAttachments, EntityMergeReviewPanel, LexiconPanel, GraphStudioPanel, GraphCanvas, GraphActionsPanel, SessionActionsPanel, PipIndexesInput, BrowserMemoryCard }; return module.exports'), context)
   const render = (component, initialProps) => {
     const owner = { hooks: [], pending: [], dirty: false, cursor: 0, props: initialProps, value: null }
     owner.draw = (props = owner.props) => {
@@ -395,6 +395,83 @@ test('wall search is server-side even when the matching text is beyond its previ
   wall.close()
 })
 
+test('image disclosures defer thumbnails until first expansion and retain them through collapse', async () => {
+  const ui = client()
+  const gallery = ui.render(ui.MemoryAttachments, { t: key => key, items: [{ sha256: 'a', url: '/image-a', caption: 'Real description' }] })
+  let tree = await gallery.flush()
+  const toggle = () => pick(tree, node => node.type === 'button')[0]
+  assert.equal(toggle().props['aria-expanded'], false)
+  assert.equal(pick(tree, node => node.type === 'img').length, 0)
+  toggle().props.onClick()
+  tree = await gallery.flush()
+  const image = pick(tree, node => node.type === 'img')[0]
+  assert.equal(image.props.src, '/image-a')
+  assert.equal(toggle().props['aria-expanded'], true)
+  assert.equal(pick(tree, node => node.props?.id === toggle().props['aria-controls']).length, 1)
+  toggle().props.onClick()
+  tree = await gallery.flush()
+  assert.equal(toggle().props['aria-expanded'], false)
+  assert.equal(pick(tree, node => node.type === 'img').length, 1, 'closing keeps the image mounted for the transition')
+  assert.equal(pick(tree, node => node.props?.id === toggle().props['aria-controls'])[0].props.inert, '')
+  toggle().props.onClick()
+  tree = await gallery.flush()
+  pick(tree, node => node.type === 'img')[0].props.onError()
+  tree = await gallery.flush()
+  assert.equal(pick(tree, node => node.type === 'img').length, 0)
+  assert.ok(JSON.stringify(tree).includes('attachmentMissing'))
+  gallery.close()
+})
+
+test('drawer closing retains the panel for its exit and ignores late reads and obsolete saves', async () => {
+  const ui = client(), oldRead = defer(), oldSave = defer()
+  const files = rows(0, 2).map((row, i) => ({ ...row, title: 'Image memory ' + i, content: 'Full body ' + i }))
+  let firstRead = true
+  const wall = ui.render(ui.MemoryWallPanel, { t: key => key, libraries: [{ id: 'lib-a' }], onOpen() {},
+    call: async (method, args) => {
+      if (method === 'browseWall') return { items: files, total: 2, snapshotRevision: 'one' }
+      if (method === 'updateMemory') return oldSave.promise
+      if (firstRead) { firstRead = false; return oldRead.promise }
+      return { id: args.id, libraryId: 'lib-a', entry: files.find(row => row.id === args.id) }
+    } })
+  let tree = await wall.flush()
+  const cards = () => pick(tree, node => node.props?.className === 'dshm-wall-item')
+  const drawer = () => pick(tree, node => node.props?.role === 'dialog')[0]
+  const close = () => pick(tree, node => node.props?.className === 'dshm-x' && node.props['aria-label'] === 'close')[0].props.onClick()
+  const finishExit = () => {
+    const backdrop = pick(tree, node => String(node.props?.className || '').startsWith('dshm-drawer-backdrop'))[0]
+    const target = {}
+    backdrop.props.onAnimationEnd({ target, currentTarget: target, animationName: 'dshm-fade-out' })
+  }
+  cards()[0].props.onClick()
+  tree = await wall.flush()
+  assert.ok(drawer())
+  close()
+  tree = wall.draw()
+  assert.ok(drawer(), 'exit animation keeps the drawer mounted')
+  assert.equal(drawer().props.inert, '')
+  oldRead.resolve({ id: 'm0', libraryId: 'lib-a', entry: files[0] })
+  tree = await wall.flush()
+  assert.equal(pick(tree, node => node.type === 'textarea').length, 0, 'a late read cannot change a closing drawer')
+  finishExit()
+  tree = await wall.flush()
+  assert.equal(drawer(), undefined)
+  assert.equal(ui.context.document.body.style.overflow, undefined)
+  cards()[0].props.onClick()
+  tree = await wall.flush()
+  const save = pick(tree, node => node.type?.name === 'Button' && node.props.children === 'save')[0].props.onClick()
+  close()
+  tree = wall.draw()
+  cards()[1].props.onClick()
+  tree = await wall.flush()
+  assert.equal(drawer().props['aria-label'], files[1].title)
+  oldSave.resolve({ ok: true })
+  await save
+  tree = await wall.flush()
+  assert.equal(drawer().props['aria-label'], files[1].title, 'an obsolete save cannot replace the newly opened memory')
+  assert.equal(drawer().props.inert, undefined, 'reopening cancels the old close timer')
+  wall.close()
+})
+
 test('wall aggregate 403 falls back once to the first library and keeps the aggregate choice disabled', async () => {
   const ui = client(), calls = []
   const wall = ui.render(ui.MemoryWallPanel, { t: key => key, libraries: [{ id: 'lib-a' }], onOpen() {},
@@ -533,7 +610,7 @@ test('graph overview stays bounded, expands clusters with their library and doma
   assert.equal(detail.limit, 3000)
   const footer = pick(tree, node => node.type === 'footer')[0]
   assert.ok(pick(footer, node => node.type === 'b').some(node => node.props.children === '10000'), 'full graph totals are not replaced by two loaded nodes')
-  pick(tree, node => node.type === 'button' && node.props.title === 'gsOverview')[0].props.onClick()
+  pick(tree, node => node.type === 'button' && node.props['aria-label'] === 'graphFit')[0].props.onClick()
   tree = await graph.flush()
   assert.equal(calls.filter(row => row.method === 'getGraph').at(-1).args.clusterId, undefined)
   assert.equal(pick(tree, node => node.type?.name === 'GraphCanvas')[0].props.graph.nodes[0].kind, 'cluster')
@@ -901,7 +978,7 @@ test('graph edit reads cannot reopen after selection, library, add-form changes 
     tree = await panel.flush()
     assert.equal(calls.filter(row => row.method === 'getMemory').length, 1)
     if (change === 'selection') manageRow('b').props.onClick()
-    if (change === 'library') pick(tree, node => node.type === 'select' && node.props['aria-label'] === 'currentLibrary')[0].props.onChange({ target: { value: 'lib-b' } })
+    if (change === 'library') pick(tree, node => node.type === 'select' && node.props['aria-label'] === 'gsManagerScope')[0].props.onChange({ target: { value: 'lib-b' } })
     if (change === 'add') pick(tree, node => node.type === 'button' && node.props.title === 'gsAddNode')[0].props.onClick()
     if (change === 'unmount') panel.close()
     else tree = panel.draw()
@@ -997,7 +1074,8 @@ test('management replaces 60 row pages, restarts a changed revision and stops af
   const panel = ui.render(ui.GraphStudioPanel, { t: key => key, libraries: [{ id: 'lib-a' }], call: async (method, args) => {
     calls.push({ method, args })
     if (changeOnNext && args.offset === 60) { changeOnNext = false; revision = 'r2' }
-    return managementGraph(all, args, churn ? 'churn-' + serial++ : revision)
+    const page = managementGraph(all, args, churn ? 'churn-' + serial++ : revision)
+    return churn ? { ...page, nextOffset: 0 } : page
   } })
   let tree = await panel.flush()
   action(tree, 'gsManage').props.onClick(); tree = await panel.flush()
@@ -1018,7 +1096,7 @@ test('management replaces 60 row pages, restarts a changed revision and stops af
   churn = true
   const churnStart = calls.length
   action(tree, 'refresh').props.onClick(); tree = await panel.flush()
-  assert.equal(calls.length - churnStart, 6, 'metadata/detail attempts stop after the initial attempt plus two restarts')
+  assert.equal(calls.length - churnStart, 3, 'invalid page retries stop after the initial attempt plus two restarts without duplicate metadata reads')
   assert.equal(managerRows(tree).length, 0)
   assert.ok(pick(tree, node => node.props?.role === 'alert' && node.props.children.includes('gsManagerChanged')).length)
   panel.close()
@@ -1195,7 +1273,7 @@ test('graph candidate entry defers candidate and ngram reads until opened and ne
   let tree = await panel.flush()
   assert.deepEqual(calls.map(item => item.method), ['suggestEntityMerges', 'getAnchorCandidates'])
   assert.ok(calls.every(item => item.args.libraryId === 'lib-a' && item.args.sessionId === 'credential'))
-  assert.equal(summaries.at(-1).pending, 39, 'the exact server pair total is counted, and a provisional entity is not counted again as a term candidate')
+  assert.equal(summaries.at(-1).pending, 38, 'the exact pair total and existing provisional entities count as pending; statistical nominations do not')
   assert.equal(summaries.at(-1).capped, false, 'a known server total is exact even when the visible batch is truncated')
   assert.equal(summaries.at(-1).loading, false)
   assert.equal(pick(tree, node => node.type === 'strong' && Array.isArray(node.props.children) && node.props.children.includes('gsReviewPending')).length, 1)
@@ -1206,6 +1284,178 @@ test('graph candidate entry defers candidate and ngram reads until opened and ne
   assert.equal(summaries.at(-1).pending, null)
   panel.draw({ ...props, open: true, refreshKey: 1 }); tree = await panel.flush()
   assert.equal(calls.length, 4)
+  panel.close()
+})
+
+test('159 mixed rows show 25 actual pending entities and keep 134 suggestions collapsed', async () => {
+  const ui = client(), summaries = []
+  const provisional = Array.from({ length: 25 }, (_, i) => ({ id: 'pending-' + i, name: 'Person ' + i, kind: 'person' }))
+  const tiers = { tier1: Array.from({ length: 37 }, (_, i) => ({ term: 'Evidenced ' + i })),
+    tier2: Array.from({ length: 97 }, (_, i) => ({ term: 'Statistical ' + i })) }
+  const panel = ui.render(ui.GraphActionsPanel, { libraryId: 'lib-a', open: true, t: key => key,
+    onSummary: value => summaries.push(value), call: async method => method === 'suggestEntityMerges'
+      ? { items: [], total: 0, totalExact: true, scanComplete: true }
+      : { entities: { provisional }, tiers } })
+  const tree = await panel.flush()
+  assert.equal(summaries.at(-1).pending, 25)
+  const suggestions = pick(tree, node => node.type === 'details' && pick(node, child => child.type === 'summary'
+    && String(child.props.children).includes('anchorNominations')).length)[0]
+  assert.ok(suggestions)
+  assert.notEqual(suggestions.props.open, true)
+  assert.ok(pick(suggestions, node => node.type === 'summary' && String(node.props.children).includes('134')).length)
+  panel.close()
+})
+
+test('review navigation follows Manage and opens a separate full-page workspace', async () => {
+  const ui = client()
+  const panel = ui.render(ui.GraphStudioPanel, { t: key => key, libraries: [{ id: 'lib-a' }],
+    call: async () => ({ nodes: [], edges: [], overview: true, mode: 'classic', domains: [] }) })
+  let tree = await panel.flush()
+  const navigation = pick(tree, node => node.type === 'div' && node.props.className === 'dshm-gs-seg')[0]
+  assert.deepEqual(pick(navigation, node => node.type === 'button').map(node => node.props.children), ['graphView', 'gsManage', 'gsReviewWorkspace'])
+  action(tree, 'gsReviewWorkspace').props.onClick()
+  tree = await panel.flush()
+  assert.ok(tree.props.className.includes('is-review'))
+  const review = pick(tree, node => node.type?.name === 'GraphActionsPanel')[0]
+  assert.equal(review.props.workspace, true)
+  assert.equal(review.props.open, true)
+  assert.equal(review.props.libraryId, 'lib-a')
+  const inspector = pick(tree, node => node.props?.className === 'dshm-gs-inspector')[0]
+  assert.equal(pick(inspector, node => node.type?.name === 'GraphActionsPanel').length, 0)
+  panel.close()
+})
+
+test('the full-page workspace separates 25 pending names, 134 suggestions and history', async () => {
+  const ui = client()
+  const provisional = Array.from({ length: 25 }, (_, i) => ({ id: 'entity-' + i, name: 'Person ' + i, kind: 'person' }))
+  const panel = ui.render(ui.GraphActionsPanel, { workspace: true, libraryId: 'lib-a', open: true, t: key => key,
+    call: async method => method === 'listEntityMergeReviews' ? { items: [], total: 0, totalExact: true }
+      : { entities: { provisional: [...provisional, { id: 'held', name: 'Held', reviewResult: 'hold' }] },
+        tiers: { tier1: Array.from({ length: 37 }, (_, i) => ({ term: 'Evidenced ' + i })),
+          tier2: Array.from({ length: 97 }, (_, i) => ({ term: 'Statistical ' + i })) } } })
+  let tree = await panel.flush()
+  const tabs = pick(tree, node => node.props?.role === 'tab')
+  assert.deepEqual(tabs.map(node => node.props.children[0]), ['gsReviewEntities', 'gsReviewTerms', 'gsReviewMerges', 'gsReviewHistory'])
+  assert.deepEqual(tabs.map(node => node.props.children[1].props.children), ['25', '134', '0', '1'])
+  assert.equal(pick(tree, node => node.props?.className?.startsWith('dshm-review-row')).length, 25)
+  tabs[1].props.onClick()
+  tree = await panel.flush()
+  assert.equal(pick(tree, node => node.props?.className?.startsWith('dshm-review-row')).length, 100)
+  const observer = ui.observers.at(-1)
+  assert.equal(observer.options.root, pick(tree, node => node.props?.className === 'dshm-review-list')[0].props.ref.current)
+  observer.callback([{ isIntersecting: false }])
+  tree = await panel.flush()
+  assert.equal(pick(tree, node => node.props?.className?.startsWith('dshm-review-row')).length, 100)
+  observer.callback([{ isIntersecting: true }]); observer.callback([{ isIntersecting: true }])
+  tree = await panel.flush()
+  assert.equal(pick(tree, node => node.props?.className?.startsWith('dshm-review-row')).length, 134)
+  assert.equal(pick(tree, node => node.props?.className === 'dshm-review-name')[0].props.children, 'Evidenced 0')
+  assert.equal(pick(tree, node => node.props?.className === 'dshm-review-foot')[0].props.children[0], 'reviewShowing')
+  panel.close()
+})
+
+test('review names paint before the merge scan and remain usable during a background refresh', async () => {
+  const ui = client(), mergeRead = defer(), secondRead = defer()
+  let reads = 0
+  const props = { workspace: true, libraryId: 'lib-a', open: true, refreshKey: 'first', t: key => key,
+    call: async method => method === 'listEntityMergeReviews' ? mergeRead.promise : ++reads === 1
+      ? { entities: { provisional: [{ id: 'one', name: 'Visible name' }] } } : secondRead.promise }
+  const panel = ui.render(ui.GraphActionsPanel, props)
+  let tree = await panel.flush()
+  assert.equal(pick(tree, node => node.props?.className === 'dshm-review-name')[0].props.children, 'Visible name')
+  mergeRead.resolve({ items: [], total: 0, totalExact: true })
+  await panel.flush()
+  panel.draw({ ...props, refreshKey: 'next' })
+  tree = await panel.flush()
+  assert.equal(pick(tree, node => node.props?.className === 'dshm-review-name')[0].props.children, 'Visible name')
+  assert.equal(pick(tree, node => node.props?.className === 'dshm-review-list')[0].props.ref.current.scrollTop, 0)
+  secondRead.resolve({ entities: { provisional: [{ id: 'two', name: 'Updated name' }] } })
+  tree = await panel.flush()
+  assert.equal(pick(tree, node => node.props?.className === 'dshm-review-name')[0].props.children, 'Updated name')
+  panel.close()
+})
+
+test('switching entity review libraries reuses only that library cached rows while refreshing', async () => {
+  const ui = client(), refresh = defer()
+  const reads = new Map()
+  const props = { libraries: [{ id: 'lib-a' }, { id: 'lib-b' }], initialLibraryId: 'lib-a', t: key => key,
+    call: async (_method, args) => {
+      reads.set(args.libraryId, (reads.get(args.libraryId) || 0) + 1)
+      if (reads.get(args.libraryId) > 1) return refresh.promise
+      return { items: [{ sourceId: args.libraryId, targetId: 'target', sourceName: args.libraryId, targetName: 'Target', reviewState: 'human' }], total: 1, totalExact: true }
+    } }
+  const panel = ui.render(ui.EntityMergeReviewPanel, props)
+  let tree = await panel.flush()
+  const select = () => pick(tree, node => node.type === 'select' && node.props['aria-label'] === 'entityReviewLibrary')[0]
+  select().props.onChange({ target: { value: 'lib-b' } })
+  tree = await panel.flush()
+  assert.equal(pick(tree, node => node.props?.className === 'dshm-entity-review-card')[0].props['data-library-id'], 'lib-b')
+  select().props.onChange({ target: { value: 'lib-a' } })
+  tree = await panel.flush()
+  assert.equal(pick(tree, node => node.props?.className === 'dshm-entity-review-card')[0].props['data-library-id'], 'lib-a')
+  assert.equal(pick(tree, node => node.props?.className === 'dshm-entity-review-content')[0].props['aria-busy'], true)
+  refresh.resolve({ items: [], total: 0, totalExact: true })
+  await panel.flush()
+  panel.close()
+})
+
+test('batch cancellation uses each evidence token, retains failures and requires two matching clicks', async () => {
+  const ui = client(), calls = [], dismissed = new Set()
+  const entities = ['a', 'b', 'c'].map(id => ({ id, name: 'Name ' + id, kind: 'person' }))
+  const panel = ui.render(ui.GraphActionsPanel, { workspace: true, libraryId: 'lib-b', sessionId: 'review-owner', open: true,
+    t: key => key === 'reviewResult' ? '{n} processed, {failed} failed' : key, call: async (method, args) => {
+      calls.push({ method, args })
+      if (method === 'listEntityMergeReviews') return { items: [], total: 0, totalExact: true }
+      if (method === 'getAnchorCandidates' && args.evidenceFor) return { reviewToken: args.evidenceFor.entityId.repeat(64) }
+      if (method === 'getAnchorCandidates') return { entities: { provisional: entities.map(row => ({ ...row, reviewResult: dismissed.has(row.id) ? 'dismiss' : null })) } }
+      if (method === 'resolveAnchorReview') {
+        if (args.entityId === 'b') throw new Error('candidate changed')
+        dismissed.add(args.entityId)
+        return { ok: true, result: args.result }
+      }
+      throw new Error('unexpected method ' + method)
+    } })
+  let tree = await panel.flush()
+  pick(tree, node => node.type === 'input' && node.props['aria-label'] === 'reviewSelectAll')[0].props.onChange({ target: { checked: true } })
+  tree = await panel.flush()
+  pick(tree, node => node.type?.name === 'Button' && node.props.children === 'reviewCancel')[0].props.onClick()
+  tree = await panel.flush()
+  assert.equal(calls.filter(row => row.method === 'resolveAnchorReview').length, 0)
+  pick(tree, node => node.type?.name === 'Button' && node.props.children === 'gsConfirmAction')[0].props.onClick()
+  tree = await panel.flush(); tree = await panel.flush()
+  const writes = calls.filter(row => row.method === 'resolveAnchorReview')
+  assert.equal(writes.length, 3)
+  assert.ok(writes.every(row => row.args.libraryId === 'lib-b' && row.args.sessionId === 'review-owner'
+    && row.args.reviewToken === row.args.entityId.repeat(64) && row.args.result === 'dismiss' && row.args.confirmed === true))
+  assert.deepEqual(pick(tree, node => node.props?.className === 'dshm-review-name').map(node => node.props.children), ['Name b'])
+  assert.ok(pick(tree, node => node.props?.role === 'status' && node.props.children.includes('2 processed, 1 failed')
+    && node.props.children.includes('candidate changed')).length)
+  panel.close()
+})
+
+test('multi-entity merge uses the selected master and only the selected library', async () => {
+  const ui = client(), calls = []
+  const panel = ui.render(ui.GraphActionsPanel, { workspace: true, libraryId: 'lib-a', open: true, t: key => key,
+    call: async (method, args) => {
+      calls.push({ method, args })
+      if (method === 'listEntityMergeReviews') return { items: [], total: 0, totalExact: true }
+      return { entities: { provisional: ['a', 'b', 'c'].map(id => ({ id, name: 'Name ' + id, kind: 'person' })) } }
+    } })
+  let tree = await panel.flush()
+  pick(tree, node => node.type === 'input' && node.props['aria-label'] === 'reviewSelectAll')[0].props.onChange({ target: { checked: true } })
+  tree = await panel.flush()
+  pick(tree, node => node.type === 'select' && node.props['aria-label'] === 'reviewTarget')[0].props.onChange({ target: { value: 'c' } })
+  tree = await panel.flush()
+  pick(tree, node => node.type?.name === 'Button' && node.props.children === 'reviewBatchMerge')[0].props.onClick()
+  tree = await panel.flush()
+  assert.equal(calls.filter(row => row.method === 'mergeEntities').length, 0)
+  pick(tree, node => node.type?.name === 'Button' && node.props.children === 'gsConfirmAction')[0].props.onClick()
+  await panel.flush()
+  const write = calls.find(row => row.method === 'mergeEntities')
+  assert.equal(write.args.libraryId, 'lib-a')
+  assert.equal(write.args.sessionId, undefined)
+  assert.equal(write.args.targetId, 'c')
+  assert.deepEqual(Array.from(write.args.sourceIds), ['a', 'b'])
   panel.close()
 })
 
@@ -1424,10 +1674,228 @@ test('graph candidate failures remain incomplete and graph data refresh preserve
   pick(tree, node => node.type?.name === 'GraphActionsPanel')[0].props.onChanged()
   tree = await graph.flush()
   assert.equal(pick(tree, node => node.type?.name === 'GraphCanvas')[0].props.graph.fitKey, fitKey, 'a write must not trigger fit or discard pinned-node coordinates')
-  pick(tree, node => node.type === 'button' && node.props.title === 'gsOverview')[0].props.onClick()
+  let fits = 0
+  pick(tree, node => node.type?.name === 'GraphCanvas')[0].props.apiRef.current = { fit: () => { fits++ } }
+  assert.equal(pick(tree, node => node.type === 'button' && node.props.title === 'gsOverview').length, 0)
+  pick(tree, node => node.type === 'button' && node.props['aria-label'] === 'graphFit')[0].props.onClick()
   tree = await graph.flush()
-  assert.notEqual(pick(tree, node => node.type?.name === 'GraphCanvas')[0].props.graph.fitKey, fitKey, 'explicit overview remains a navigation reset')
+  assert.equal(fits, 1, 'the existing toolbar fits the canvas without a duplicate footer action')
+  assert.equal(pick(tree, node => node.type?.name === 'GraphCanvas')[0].props.graph.fitKey, fitKey)
   graph.close()
+})
+
+test('management type and status filters apply before pagination in every selected library', async () => {
+  const ui = client(), calls = []
+  const libraries = [{ id: 'lib-a' }, { id: 'lib-b' }]
+  const data = [...rows(0, 130).map(row => ({ ...row, kind: 'memory', status: 'active' })),
+    ...rows(0, 75, 'z-person-').map((row, i) => ({ ...row, kind: 'person', title: row.id, status: i % 2 ? 'provisional' : 'confirmed' }))]
+  const panel = ui.render(ui.GraphStudioPanel, { t: key => key, libraries,
+    call: async (method, args) => { calls.push({ method, args }); return managementGraph(data, args) } })
+  let tree = await panel.flush()
+  action(tree, 'gsManage').props.onClick(); tree = await panel.flush()
+  assert.equal(pick(tree, node => node.type === 'select' && node.props['aria-label'] === 'currentLibrary').length, 0,
+    'management has one owning library selector')
+  pick(tree, node => node.type === 'select' && node.props['aria-label'] === 'gsManagerScope')[0].props.onChange({ target: { value: 'all' } })
+  tree = await panel.flush()
+  assert.equal(managerRows(tree).length, 60)
+  const select = label => pick(tree, node => node.type === 'select' && node.props['aria-label'] === label)[0]
+  const before = calls.length
+  select('gsAllKinds').props.onChange({ target: { value: 'person' } })
+  tree = await panel.flush()
+  assert.equal(managerRows(tree).length, 60, 'persons beyond the unfiltered first page are available')
+  assert.ok(managerRows(tree).every(row => JSON.stringify(row).includes('person')))
+  assert.ok(calls.slice(before).every(row => row.args.nodeKind === 'person' && row.args.limit <= 60))
+  assert.deepEqual([...new Set(calls.slice(before).map(row => row.args.libraryId))].sort(), ['lib-a', 'lib-b'])
+  const manager = pick(tree, node => node.props?.className === 'dshm-gs-manager')[0]
+  const count = pick(manager, node => node.props?.className === 'dshm-gs-count' && node.props.children === 'gsManagerPage')
+  assert.equal(count.length, 0, 'the footer is the single management pagination summary')
+  const first = new Set(managerRows(tree).map(row => row.props.key))
+  action(tree, 'gsManagerNext').props.onClick(); tree = await panel.flush()
+  assert.equal(managerRows(tree).length, 60)
+  assert.ok(managerRows(tree).every(row => !first.has(row.props.key)))
+  const statusBefore = calls.length
+  select('gsAllStatus').props.onChange({ target: { value: 'confirmed' } })
+  tree = await panel.flush()
+  assert.equal(action(tree, 'gsManagerPrevious').props.disabled, true, 'filter changes restart at offset zero')
+  assert.equal(managerRows(tree).length, 60)
+  assert.ok(calls.slice(statusBefore).every(row => row.args.nodeKind === 'person' && row.args.nodeStatus === 'confirmed'))
+  panel.close()
+})
+
+test('manager delete control stays neutral until a selected node is armed', async () => {
+  const ui = client(), panel = ui.render(ui.GraphStudioPanel, { t: key => key, libraries: [{ id: 'lib-a' }],
+    call: async (method, args) => method === 'getGraph' ? managementGraph([], args) : {} })
+  let tree = await panel.flush()
+  action(tree, 'gsManage').props.onClick(); tree = await panel.flush()
+  const remove = action(tree, 'gsRemoveNode')
+  assert.equal(remove.props.disabled, true)
+  assert.ok(!remove.props.className.includes('is-danger'))
+  assert.equal(remove.props.children, 'gsRemoveNode', 'an empty selection never looks like a pending destructive confirmation')
+  panel.close()
+})
+
+test('manager sort selector has a visible label separate from filter controls', async () => {
+  const ui = client(), panel = ui.render(ui.GraphStudioPanel, { t: key => key, libraries: [{ id: 'lib-a' }],
+    call: async (method, args) => method === 'getGraph' ? managementGraph([], args) : {} })
+  let tree = await panel.flush()
+  action(tree, 'gsManage').props.onClick(); tree = await panel.flush()
+  const wrapper = pick(tree, node => node.props?.className === 'dshm-gs-mgr-sort')[0]
+  assert.ok(wrapper)
+  assert.equal(pick(wrapper, node => node.type === 'span')[0].props.children, 'gsSort')
+  assert.equal(pick(wrapper, node => node.type === 'select')[0].props['aria-label'], 'gsSort')
+  panel.close()
+})
+
+test('management searches issue one bounded page request and never load the hidden canvas', async () => {
+  const ui = client(), calls = [], all = rows(0, 90).map(row => ({ ...row, kind: 'memory', title: 'Searchable memory ' + row.id }))
+  const panel = ui.render(ui.GraphStudioPanel, { t: key => key, libraries: [{ id: 'lib-a' }],
+    call: async (method, args) => { calls.push({ method, args }); return managementGraph(all, args) } })
+  let tree = await panel.flush()
+  const before = calls.length
+  action(tree, 'gsManage').props.onClick(); tree = await panel.flush()
+  assert.equal(calls.length - before, 1, 'a management page no longer asks for metadata and then the same graph')
+  assert.equal(calls.at(-1).args.management, true)
+  assert.equal(calls.at(-1).args.limit, 60)
+  const searchBefore = calls.length
+  pick(tree, node => node.type === 'input' && node.props['aria-label'] === 'gsSearch')[0].props.onChange({ target: { value: 'Searchable' } })
+  await panel.flush(); await new Promise(resolve => setTimeout(resolve, 280)); tree = await panel.flush()
+  assert.equal(calls.length - searchBefore, 1, 'search never triggers a parallel full-canvas query')
+  assert.equal(calls.at(-1).args.management, true)
+  assert.equal(calls.at(-1).args.query, 'Searchable')
+  assert.equal(calls.at(-1).args.limit, 60)
+  assert.equal(managerRows(tree).length, 60)
+  panel.close()
+})
+
+test('graph management footer reports its library and filtered page total instead of canvas edge totals', async () => {
+  const ui = client(), nodes = rows(0, 75).map(row => ({ ...row, kind: 'memory', title: row.id }))
+  const panel = ui.render(ui.GraphStudioPanel, { t: key => key === 'gsManagerPage' ? 'Loaded {n} / filtered total {total} · page sorting'
+      : key === 'gsAllLibraries' ? 'All libraries' : key,
+    libraries: [{ id: 'lib-a', name: 'Target library' }],
+    call: async (method, args) => {
+      if (method !== 'getGraph') return {}
+      if (args.management) return managementGraph(nodes, args)
+      return { overview: true, mode: 'classic', nodes: [{ id: 'canvas-node', kind: 'memory' }],
+        edges: [{ from: 'canvas-node', to: 'canvas-node-2', kind: 'relation' }],
+        totals: { nodes: 900, edges: 800 }, domains: [] }
+    } })
+  let tree = await panel.flush()
+  action(tree, 'gsManage').props.onClick()
+  tree = await panel.flush()
+  const footer = pick(tree, node => node.type === 'footer')[0]
+  assert.equal(footer.props.children.length, 2)
+  assert.equal(footer.props.children[0].props.children, 'Target library')
+  assert.equal(footer.props.children[1].props.children, 'Loaded 60 / filtered total 75 · page sorting')
+  assert.equal(pick(footer, node => node.type === 'b').length, 0, 'paged management rows are not reported as whole-graph totals')
+  panel.close()
+})
+
+test('management keeps long node IDs distinguishable and exposes the full ID on hover', async () => {
+  const ui = client(), ids = ['ent-abcdefghijklmnop-01', 'ent-abcdefghijklmnop-02']
+  const nodes = ids.map(id => ({ id, kind: 'person', title: 'Same entity name', status: 'confirmed' }))
+  const panel = ui.render(ui.GraphStudioPanel, { t: key => key, libraries: [{ id: 'lib-a' }],
+    call: async (method, args) => method === 'getGraph' ? managementGraph(nodes, args) : {} })
+  let tree = await panel.flush()
+  action(tree, 'gsManage').props.onClick(); tree = await panel.flush()
+  const cells = ids.map(id => {
+    const row = managerRows(tree).find(item => item.props.key === id)
+    return pick(row, node => node.props?.className === 'dshm-gs-mgr-id')[0]
+  })
+  assert.deepEqual(cells.map(cell => cell.props.children), ids.map(id => `${id.slice(0, 4)}…${id.slice(-3)}`))
+  assert.deepEqual(cells.map(cell => cell.props.title), ids)
+  assert.notEqual(cells[0].props.children, cells[1].props.children, 'shared ID prefixes do not make rows look identical')
+  panel.close()
+})
+
+test('management exposes full node titles when the table shortens them', async () => {
+  const ui = client(), titles = ['Shared entity name with suffix 01', 'Shared entity name with suffix 02']
+  const nodes = titles.map((title, index) => ({ id: `entity-${index}`, kind: 'person', title, status: 'confirmed' }))
+  const panel = ui.render(ui.GraphStudioPanel, { t: key => key, libraries: [{ id: 'lib-a' }],
+    call: async (method, args) => method === 'getGraph' ? managementGraph(nodes, args) : {} })
+  let tree = await panel.flush()
+  action(tree, 'gsManage').props.onClick(); tree = await panel.flush()
+  const cells = titles.map((_, index) => {
+    const row = managerRows(tree).find(item => item.props.key === `entity-${index}`)
+    return pick(row, node => node.props?.className === 'dshm-gs-mgr-title')[0]
+  })
+  assert.deepEqual(cells.map(cell => cell.props.title), titles)
+  assert.deepEqual(cells.map(cell => cell.props.children[0]), titles)
+  panel.close()
+})
+
+test('PNG export belongs to graph view and management cannot export its hidden canvas', async () => {
+  const ui = client(); let exports = 0, clicks = 0
+  ui.context.document.createElement = tag => {
+    assert.equal(tag, 'a')
+    return { click: () => { clicks++ }, remove() {} }
+  }
+  const panel = ui.render(ui.GraphStudioPanel, { t: key => key, libraries: [{ id: 'lib-a' }],
+    call: async (method, args) => {
+      if (method !== 'getGraph') return {}
+      if (args.management) return managementGraph(rows(0, 2), args)
+      return { overview: true, mode: 'classic', nodes: rows(0, 2), edges: [], totals: { nodes: 2, edges: 0 }, domains: [] }
+    } })
+  let tree = await panel.flush()
+  const canvas = pick(tree, node => node.type?.name === 'GraphCanvas')[0]
+  canvas.props.apiRef.current = { exportPng: () => { exports++; return 'data:image/png;base64,test' } }
+  const toolbarExport = () => pick(tree, node => node.type === 'button' && node.props.title === 'gsExport'
+    && node.props.className.includes('is-graph-control'))[0]
+  toolbarExport().props.onClick()
+  assert.equal(exports, 1)
+  assert.equal(clicks, 1)
+  action(tree, 'gsManage').props.onClick()
+  tree = await panel.flush()
+  const manager = pick(tree, node => node.props?.className === 'dshm-gs-manager')[0]
+  assert.equal(pick(manager, node => node.type === 'button' && node.props.title === 'gsExport').length, 0,
+    'the paginated manager has no canvas export button')
+  toolbarExport().props.onClick()
+  assert.equal(exports, 1, 'a hidden graph toolbar event cannot export while management is active')
+  assert.equal(clicks, 1)
+  panel.close()
+})
+
+test('graph rule counts only include rules available in the current graph', async () => {
+  const ui = client(), graphByLibrary = {
+    'lib-a': ['legacy-a', 'legacy-b'],
+    'lib-b': ['current'],
+    'lib-c': [],
+  }
+  const panel = ui.render(ui.GraphStudioPanel, { t: key => key,
+    libraries: [{ id: 'lib-a' }, { id: 'lib-b' }, { id: 'lib-c' }],
+    call: async (method, args) => {
+      if (method !== 'getGraph') return {}
+      const rules = graphByLibrary[args.libraryId] || []
+      return { mode: 'classic', nodes: rules.flatMap((_, index) => [{ id: `from-${index}` }, { id: `to-${index}` }]),
+        edges: rules.map((rule, index) => ({ from: `from-${index}`, to: `to-${index}`, rule })), domains: [] }
+    } })
+  let tree = await panel.flush()
+  const count = () => pick(tree, node => node.props?.className === 'dshm-gs-count'
+    && node.type === 'span')[0]?.props.children
+  const selectLibrary = async libraryId => {
+    pick(tree, node => node.type === 'select' && node.props['aria-label'] === 'currentLibrary')[0]
+      .props.onChange({ target: { value: libraryId } })
+    tree = await panel.flush()
+  }
+  const rulesButton = () => action(tree, 'gsRules')
+  rulesButton().props.onClick()
+  tree = await panel.flush()
+  const disableRule = async rule => {
+    const popup = pick(tree, node => node.props?.className?.startsWith('dshm-gs-pop'))[0]
+    const label = pick(popup, node => node.type === 'label'
+      && JSON.stringify(node.props.children).includes(rule))[0]
+    assert.ok(label, `missing rule checkbox for ${rule}`)
+    label.props.children[0].props.onChange()
+    tree = await panel.flush()
+  }
+  assert.equal(count(), '2/2')
+  await disableRule('legacy-a')
+  await disableRule('legacy-b')
+  assert.equal(count(), '0/2')
+  await selectLibrary('lib-b')
+  assert.equal(count(), '1/1', 'disabled rules from the previous graph do not reduce this graph count')
+  await selectLibrary('lib-c')
+  assert.equal(count(), '0/0', 'an empty graph never shows a negative enabled-rule count')
+  panel.close()
 })
 
 test('standalone session actions require an explicit conversation and verify scope/domain write read-backs', async () => {

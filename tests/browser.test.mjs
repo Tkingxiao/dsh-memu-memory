@@ -28,9 +28,10 @@ function seed(libraryId, id, entry) {
 test('browser RPC calls resolve to the documented surface including the diagnostic report', () => {
   const root = path.resolve(import.meta.dirname, '..')
   const methods = new Set(extractDispatchMethods(fs.readFileSync(path.join(root, 'lib', 'rpc.js'), 'utf8')))
-  assert.equal(methods.size, 113)
+  assert.equal(methods.size, 114)
   assert.ok(methods.has('setMemoryIntegration'))
   assert.ok(methods.has('getDiagnosticReport'))
+  assert.ok(methods.has('resolveAnchorReview'))
   assert.ok(methods.has('getDiagnostics'), 'the legacy diagnostics endpoint remains registered')
   const dangling = [...fs.readFileSync(path.join(root, 'lib', 'client.js'), 'utf8').matchAll(/\bcall\(\s*["']([A-Za-z]+)["']/g)]
     .map(match => match[1]).filter(method => !methods.has(method))

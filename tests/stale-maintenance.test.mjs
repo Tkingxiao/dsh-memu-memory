@@ -74,6 +74,22 @@ test('expired drafts are archived after the retention window, never deleted', ()
   assert.equal(entryOf(binding, 'draft-fresh').status, 'expired', 'status is unchanged while inside the window')
 })
 
+test('the cycle honors configurable draft retention and records a quiet lifecycle check once per day', () => {
+  const binding = bindingFor('stale-config', 'proj-config')
+  const now = Date.now()
+  putEntry(binding, 'draft-config', { layer: 'short_term', status: 'expired', expiredAt: isoDaysAgo(8), expiresAt: isoDaysAgo(8) })
+  state.updateSettings({ expiredDraftRetentionDays: 7 })
+  cycle.runShortTermPass(null, { now })
+  assert.equal(entryOf(binding, 'draft-config').status, 'archived')
+  assert.equal(state.getCycleState().lastLifecycleCheck.retentionDays, 7)
+  const first = state.getCycleState().lastLifecycleCheck.at
+  cycle.runShortTermPass(null, { now: now + 60_000 })
+  assert.equal(state.getCycleState().lastLifecycleCheck.at, first)
+  cycle.runShortTermPass(null, { now: now + 25 * 3_600_000 })
+  assert.notEqual(state.getCycleState().lastLifecycleCheck.at, first)
+  state.updateSettings({ expiredDraftRetentionDays: 30 })
+})
+
 test('overdueOpenCommitments only returns open commitments past due by the threshold', () => {
   const binding = bindingFor('stale-overdue', 'proj-overdue')
   putEntry(binding, 'owes-10d', { commitment: { action: '陪复习', counterparty: '主人', due_at: dayKey(-10), status: 'open' } })

@@ -23,6 +23,7 @@
 ### 6.4 读历史会话与标题
 
 - `ctx.sessionQuery.listSessions()` / `readSession()` / `observeSession()`。
+- 观察租约在提供 `data.readEvents` 时按固定 `cursor + 1` 异步读取，完成后释放；缺方法的受支持宿主保留 `events` 读取，方法抛错不当空日志。`captureSessionSnapshot` 与全局整理的观察回退共用这一入口，持久日志领先的交叉核对继续执行。
 - `SessionRecord` 只有 `{ header, live, persisted, formatStatus }`，**没有 title**。
 - 标题走 `readTitleSnapshots(ids)` → 每项 `{ sessionId, status, value: { session, title? } }`，文本在 `value.title.title`；`status === "rejected"` 的项只有 `reason`。未命名会话没有 title 事件，UI 必须准备短 id 回退。
 
@@ -39,9 +40,9 @@
 
 ### 6.6 定时器
 
-`ctx.interval`（cordis 随作用域回收；没有才退回 unref 的 `setInterval`）是插件级周期清扫用的那一把。`ctx.schedule` 是**宿主任务表**，有两代 API，先探测再调用（`lib/salient-wake.js` 的 `scheduleFlavor()`）。
+`ctx.interval`（cordis 随作用域回收；没有才退回 unref 的 `setInterval`）是插件级周期清扫用的那一把。`ctx.schedule` 是可选的**宿主级任务表**，先探测 `create/list/edit` 再调用（`lib/salient-wake.js` 的 `scheduleFlavor()`）。
 
-**0.2.2+ 宿主级任务表（日期唤醒使用这一代；2026-11-05 在 rc.1 核对）**
+**0.2.2+ 宿主级任务表（日期唤醒使用这一代）**
 
 ```js
 schedule.create({
@@ -61,17 +62,6 @@ schedule.edit({ id, action: 'delete' })    // 已结束的任务同样可以删
 - 投递是 at-least-once，receipt 只证明进了 inbox；任务持久化在宿主的 `storages/schedule.json`，用户在宿主 schedule UI 里看得见、也能手删。
 - subagent 会话被 `validateTarget` 拒绝（错误码 `subagent_session`），已归档会话是 `invalid_rule`。
 
-**0.2.0–0.2.1 会话级提醒（日期唤醒不支持，探测后跳过）**
-
-```js
-schedule.create(sessionId, { title, prompt, at: { ... } })
-schedule.list({ sessionId })               // -> 数组
-schedule.delete({ sessionId, id })
-```
-
-- 任务绑定单个会话；没有 `edit`，状态只有 `active | inactive`。`scheduleFlavor()` 用「有没有 `edit`」区分两代：有 → `global`，否则有 `delete` → `session`。
-- 旧宿主上 `runSalientWakePass()` 返回 `{ skipped: 'schedule-api' }`，写一条 `stage:'schedule-api'` 的活动日志并只 warn 一次；被动注入不受影响。**不要**把新 API 的 `{title,prompt,timing,target}` 直接喂给旧 API——旧 `list` 必须逐会话调用。
-
 事件：`ctx.on("agent/status", { agent, status })`，`AgentStatus = idle | running`；另有 `session/created`、`session/disposed`、`session/flush`；事件类型含 `turn/start`、`turn/end`（`step/*`、`user/message…`）与 `compaction/*`。**`turn/end` 不 await flush，不要在那里读存储；判 fork 成败只读事件对象本身。**
 
 
@@ -80,7 +70,7 @@ schedule.delete({ sessionId, id })
 ```js
 ctx.inject([connection, webServer], c => c.effect(() =>
   c.webServer.register({ kind: prefix, path: /dsh-memu-memory, handler })));
-// handler 内做 connection.requestRejection + envelope 编解码
+// handler 复用 WebServer 的 peer；缺 peer 时能力探测来源守卫，再做 envelope 编解码
 ctx.slots.inject(settings.section, ...)              // 设置页
 ctx.inject([sidebarRightTabs], ...) + ctx.slots.register({ name: sidebar.right.pane.tab, key })
 ```
@@ -119,16 +109,10 @@ ctx.inject([sidebarRightTabs], ...) + ctx.slots.register({ name: sidebar.right.p
 
 ### 6.9 宿主版本适配记录
 
-完整流程与真机命令见 `docs/host-adaptation.md`；这里只留结论。
+适配流程、调用链与决策见 `docs/host-adaptation.md`；本节只留稳定接口结论。逐构建的核对等级与未覆盖面统一见 `docs/host-versions.md` §13.1。
 
-现代宿主的 WebServer prefix 路由声明 `auth:'required'` 并复用 handler 第三个参数的已认证 peer；没有 peer 时才执行旧来源守卫。记忆工具声明 `environment:'independent'`，选择远程执行环境不改变记忆数据所在宿主。React 18/19 均在 peer 范围内，客户端继续使用宿主注入的 React；Session 种子核对脚本按实际导出选择旧 `Session.create` 或新 `Session.fromData`。具体构建、证据与未覆盖面统一见宿主台账。
+现代宿主的 WebServer prefix 路由声明 `auth:'required'` 并复用 handler 第三个参数的已认证 peer；没有 peer 时才执行旧来源守卫。记忆工具向 `defineTool` 同时传 `host: 'independent'` 与旧名 `environment: 'independent'`。宿主编译器只保留识别的字段，记忆数据始终属于绑定会话。React 18/19 均在 peer 范围内，客户端继续使用宿主注入的 React；Session 种子核对脚本按实际导出选择旧 `Session.create` 或新 `Session.fromData`。具体构建、证据与未覆盖面统一见宿主台账。
 
-| 宿主构建 | 日期 | 结论 |
-|---|---|---|
-| `0.2.1-rc.3` | 2026-10-27 | 本文档的基线事实；但 §6.6 当时的 schedule 形状实际属于 `0.2.2`，1.2.6 已更正 |
-| `0.2.2-alpha.3` | 2026-11-03 | vendor（cordis 4.1 / timer 1.2 / include 1.1）与新 schedule API 在这一版定型 |
-| `0.2.2-rc.1` | 2026-11-05 | 已核对模型工具表、首轮 guide、设置页、侧栏、RPC 与新会话弹窗；alpha.3→rc.1 在插件使用的宿主 `src` 上未发现差异 |
-
-当前客户端启动图事实（0.2.2-rc.1 页面实测）：`{"id":"dsh-memu-memory","inject":["@deepseek-ai/dsh-client-store","@deepseek-ai/dsh-client-locale","@deepseek-ai/dsh-client-connection","@deepseek-ai/dsh-client-ui-settings","@deepseek-ai/dsh-client-ui-sidebar-right"],"immediately":true}`；`inject` 里没有启动图行的包会被忽略，不是错误。
+客户端启动图由 `dsh.client` 的 `platform`、`inject` 与 `immediately` 声明控制；`inject` 中没有启动图行的包会被忽略，不是错误。当前构建与逐版本核对以宿主台账为准。
 
 ---

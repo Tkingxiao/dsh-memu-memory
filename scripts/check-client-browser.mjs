@@ -105,12 +105,45 @@ async function checkOrphanManagement({ page, base, viewport, calls, write }) {
   assert.equal(await page.locator('.dshm-gs-topbar select[aria-label="当前记忆库"]').inputValue(), book.id)
   await page.waitForFunction(() => !!document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView)
   assert.equal((await graphSnapshot(page)).length, 0)
+  if (viewport.width > 1100) {
+    const rules = page.getByRole('button', { name: '规则筛选', exact: true })
+    await rules.click()
+    const popup = page.locator('.dshm-gs-pop.is-open')
+    await popup.waitFor({ state: 'visible' })
+    await page.waitForFunction(() => {
+      const popup = document.querySelector('.dshm-gs-pop.is-open')?.getBoundingClientRect()
+      const panel = document.querySelector('.dshm-gs')?.getBoundingClientRect()
+      return popup && panel && popup.left >= panel.left && popup.right <= panel.right
+    })
+    const bounds = await page.evaluate(() => {
+      const popup = document.querySelector('.dshm-gs-pop.is-open').getBoundingClientRect()
+      const panel = document.querySelector('.dshm-gs').getBoundingClientRect()
+      return { popup: { left: popup.left, right: popup.right }, panel: { left: panel.left, right: panel.right }, viewport: innerWidth }
+    })
+    assert.ok(bounds.popup.left >= bounds.panel.left && bounds.popup.right <= bounds.panel.right,
+      'rule filter stays inside the graph panel instead of clipping over left navigation')
+    assert.ok(bounds.popup.left >= 0 && bounds.popup.right <= bounds.viewport, 'rule filter stays inside the browser viewport')
+    assert.ok((await popup.innerText()).includes('当前没有带规则'), 'the open filter content remains readable')
+    await shot(page, 'graph-' + viewport.width + '-rules')
+    await rules.click()
+  }
   const start = calls.length
   await page.locator('.dshm-gs-topbar').getByRole('button', { name: '管理', exact: true }).click()
   const manager = page.locator('.dshm-gs-manager'), rows = manager.locator('.dshm-gs-mgr-row')
+  const footer = page.locator('.dshm-gs-status')
   const include = manager.getByRole('checkbox', { name: '包含未关联实体', exact: true })
   await manager.getByRole('button', { name: '刷新', exact: true }).waitFor({ state: 'visible' })
   await page.waitForFunction(() => !document.querySelector('.dshm-gs-mgr-foot button[title="刷新"]')?.disabled)
+  await page.waitForFunction(() => document.querySelector('.dshm-gs-status')?.textContent.includes('已加载 0 / 筛选共 0'))
+  assert.ok((await footer.innerText()).includes(book.name), 'management footer names its target library')
+  const removeNode = manager.locator('.dshm-gs-mgr-head button[aria-label="删除节点"]')
+  assert.equal(await removeNode.isDisabled(), true)
+  assert.equal(await removeNode.innerText(), '删除节点', 'an empty manager never shows destructive confirmation text')
+  assert.ok(!(await removeNode.getAttribute('class')).includes('is-danger'))
+  assert.equal(await manager.locator('.dshm-gs-mgr-sort > span').innerText(), '排序方式', 'the current sort value is visibly identified as sorting')
+  assert.equal(await manager.locator('.dshm-gs-count').count(), 0, 'management count appears only in the footer')
+  assert.equal(await manager.getByRole('button', { name: '导出 PNG', exact: true }).count(), 0,
+    'management cannot export the hidden canvas')
   assert.equal(await rows.count(), 0); assert.equal(await include.isChecked(), false)
   await manager.getByRole('button', { name: '新增节点', exact: true }).click()
   await manager.getByRole('button', { name: '实体', exact: true }).click()
@@ -137,19 +170,32 @@ async function checkOrphanManagement({ page, base, viewport, calls, write }) {
   for (let i = 0; i < 64; i++) graph.createEntity({ libraryId: book.id, name: `Unlinked decoy ${viewport.width} ${i}`, status: 'confirmed' })
   await page.reload(); await page.locator('#boot').waitFor({ state: 'hidden' })
   await page.locator('.dshm-gs-topbar').getByRole('button', { name: '管理', exact: true }).click()
-  const firstPage = await write('getGraph', () => include.check(), args => args.includeOrphans === true && args.zoom === 1 && args.offset === 0 && args.limit === 60)
+  const firstPage = await write('getGraph', () => include.check(), args => args.includeOrphans === true && args.offset === 0 && args.limit === 60)
   await page.waitForFunction(() => document.querySelectorAll('.dshm-gs-mgr-row').length === 60)
   const ids = new Set(firstPage.nodes.map(node => node.id))
   assert.equal(ids.size, 60)
   assert.deepEqual((await rows.locator('.dshm-gs-mgr-title').allTextContents()).sort(), firstPage.nodes.map(node => node.title).sort())
+  const displayedIds = await rows.locator('.dshm-gs-mgr-id').evaluateAll(items => items.slice(0, 5).map(item => ({
+    full: item.title, displayed: item.textContent,
+  })))
+  assert.ok(displayedIds.every(item => item.full.length > 8 && item.displayed === `${item.full.slice(0, 4)}…${item.full.slice(-3)}`),
+    'long IDs show both ends while retaining the full value on hover')
+  const displayedTitles = await rows.locator('.dshm-gs-mgr-title').evaluateAll(items => items.slice(0, 5).map(item => ({
+    full: item.title, text: item.textContent, clipped: item.scrollWidth > item.clientWidth,
+  })))
+  assert.ok(displayedTitles.every(item => item.full === item.text && item.full.length > 8),
+    'node title cells retain their full name in the hover text')
+  if (viewport.width <= 420) assert.ok(displayedTitles.some(item => item.clipped), 'the narrow fixture exercises a clipped title cell')
   const secondPage = await write('getGraph', () => manager.getByRole('button', { name: '下一页', exact: true }).click(),
-    args => args.includeOrphans === true && args.zoom === 1 && args.offset === 60 && args.limit === 60)
+    args => args.includeOrphans === true && args.offset === 60 && args.limit === 60)
   await page.waitForFunction(() => document.querySelectorAll('.dshm-gs-mgr-row').length === 5)
   assert.ok(secondPage.nodes.every(node => !ids.has(node.id)), 'replacement pages must not reuse any full entity ID from page one')
   assert.deepEqual((await rows.locator('.dshm-gs-mgr-title').allTextContents()).sort(), secondPage.nodes.map(node => node.title).sort())
   await shot(page, `graph-${viewport.width}-page2`)
+  assert.ok((await footer.innerText()).includes('已加载 5 / 筛选共 65'))
   await manager.getByRole('button', { name: '上一页', exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.dshm-gs-mgr-row').length === 60)
+  assert.ok((await footer.innerText()).includes('已加载 60 / 筛选共 65'))
   const search = page.locator('.dshm-gs-topbar input[aria-label="搜索节点 / 证据…"]')
   await search.fill(created.id)
   await page.waitForFunction(expected => {
@@ -187,7 +233,8 @@ async function checkOrphanManagement({ page, base, viewport, calls, write }) {
   await shot(page, `graph-${viewport.width}-deleted`)
   report.scenarios.push({ name: 'unlinked-entity-management', viewport, libraryId: book.id, entityId: created.id,
     emptyLibrary: true, linked: false, refreshReadback: true, pageReloadReadback: true, replacementPages: [60, 5],
-    multiEntityAliasRead: true, aliasesPreserved: true, deleteTwoClicks: true, defaultCanvasUnchanged: true, controlBoxes })
+    multiEntityAliasRead: true, aliasesPreserved: true, deleteTwoClicks: true, compactNodeIds: true,
+    defaultCanvasUnchanged: true, controlBoxes })
   await page.goto('about:blank')
   state.archiveLibrary(book.id)
 }

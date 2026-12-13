@@ -97,6 +97,18 @@ function host({ transcript = eventsFor('I completed the repair battery task this
 function keepOpen(task) { const item = task.assigned[0]; return { results: [{ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'keep_open' }] } }
 function rows() { return Object.values(ledger.loadMaintenanceLedger().items) }
 
+test('one maintenance pass reads a shared session snapshot once for several memories', async () => {
+  const binding = library('shared-snapshot')
+  put(binding, 'task-first')
+  put(binding, 'task-second')
+  const ctx = host({ answer: keepOpen })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.reviewed, 2)
+  assert.equal(ctx.seen.reads.filter(id => id === binding.sessionId).length, 1)
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-first'].commitment.status, 'open')
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-second'].commitment.status, 'open')
+})
+
 test('host create failures retain their stage, original call site and safe signature and retry without closing memory', async () => {
   const binding = library(); put(binding)
   const ctx = host()

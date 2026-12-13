@@ -14,9 +14,10 @@ const seconds = Number(process.argv[3] || 6)
 const chromeExe = ['chromium-1248/chrome-win64/chrome.exe', 'chromium-1194/chrome-win/chrome.exe', 'chromium-1117/chrome-win/chrome.exe']
   .map(rel => path.join(process.env.LOCALAPPDATA || '', 'ms-playwright', rel))
   .find(p => fs.existsSync(p))
-if (!chromeExe) throw new Error('no chromium build under %LOCALAPPDATA%/ms-playwright — run `npx playwright install chromium`')
+const channel = process.env.UI_BROWSER_CHANNEL
+if (!chromeExe && !channel) throw new Error('no chromium build under %LOCALAPPDATA%/ms-playwright; set UI_BROWSER_CHANNEL=msedge or install Chromium')
 
-const browser = await chromium.launch({ headless: true, executablePath: chromeExe })
+const browser = await chromium.launch({ headless: true, ...(channel ? { channel } : { executablePath: chromeExe }) })
 
 async function measure(label, setup) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })

@@ -5,11 +5,36 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import semver from 'semver'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..')
 const GATE = path.join(REPO, 'scripts', 'check-doc-drift.mjs')
 const gate = await import(pathToFileURL(GATE).href)
+
+test('host ranges admit retained prereleases with npm and host gate semantics and match the lock', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const lock = JSON.parse(fs.readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+  const ranges = [manifest.engines.dsh, ...Object.entries(manifest.peerDependencies)
+    .filter(([name]) => name.startsWith('@deepseek-ai/dsh-')).map(([, range]) => range)]
+  for (const range of ranges) {
+    for (const version of manifest.dsh.compatibility.dshReleases) {
+      assert.equal(semver.satisfies(version, range), true, `${version}: npm ${range}`)
+      assert.equal(semver.satisfies(version, range, { includePrerelease: true }), true, `${version}: host ${range}`)
+    }
+    for (const version of ['0.2.0', '0.2.1', '0.2.1-rc.5']) {
+      assert.equal(semver.satisfies(version, range, { includePrerelease: true }), false, `${version}: ${range}`)
+    }
+  }
+  for (const version of ['0.3.0-alpha.1', '0.3.0-rc.1']) {
+    assert.ok(manifest.dsh.compatibility.dshReleases.includes(version), `Missing verified DSH build ${version}`)
+  }
+  assert.equal(lock.version, manifest.version)
+  assert.equal(lock.packages[''].version, manifest.version)
+  assert.deepEqual(lock.packages[''].engines, manifest.engines)
+  assert.deepEqual(lock.packages[''].peerDependencies, manifest.peerDependencies)
+  assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies)
+})
 
 const tempRoots = []
 after(() => {
@@ -243,9 +268,88 @@ function makeHostFixture(options = {}) {
 
 const hostCheck = (root) => gate.checkHostVersions(root)
 
+test('the seed checker resolves session-data and cordis from the CLI-resolved store peer scope', () => {
+  const root = tempDir()
+  write(root, 'package.json', '{"type":"module"}')
+  const cliEntry = path.join(root, 'apps', 'cli', 'lib', 'bin.js')
+  write(root, 'apps/cli/lib/bin.js', '// CLI package-resolution anchor\n')
+  const sessionName = '@deepseek-ai/dsh-session'
+  const storeName = '@deepseek-ai/dsh-session-store'
+  const dataName = '@deepseek-ai/dsh-session-data'
+  const cordisName = '@deepseek-ai/cordis'
+  const sessionRoot = path.join(root, 'node_modules', ...sessionName.split('/'))
+  const storeRoot = path.join(root, 'node_modules', ...storeName.split('/'))
+  const storePeerRoot = path.join(storeRoot, 'node_modules', '@deepseek-ai')
+  const storeRequireOnly = (name) => {
+    const entry = name === dataName ? path.join(storePeerRoot, 'dsh-session-data', 'index.js')
+      : name === cordisName ? path.join(storePeerRoot, 'cordis', 'index.js')
+        : name === storeName ? path.join(storeRoot, 'index.js') : null
+    assert.ok(entry)
+    return entry
+  }
+
+  write(root, `node_modules/${sessionName}/package.json`, JSON.stringify({
+    name: sessionName, version: '0.3.0-alpha.1', type: 'module',
+    exports: { '.': './index.js', './package.json': './package.json' },
+  }))
+  write(root, `node_modules/${sessionName}/index.js`, `
+    export function buildForkSeed(events, lastSeq) { return { events, lastSeq } }
+    export function checkSessionLog(_id, header, seed, inheritedEventCount) {
+      return { header, events: seed.events, inheritedEventCount }
+    }
+  `)
+  write(root, `node_modules/${storeName}/package.json`, JSON.stringify({ name: storeName, type: 'module', exports: './index.js' }))
+  write(root, `node_modules/${storeName}/index.js`, `
+    export class Session {
+      static fromData(data, options) {
+        if (options.mode !== 'create') throw new Error('wrong Session mode')
+        data.append({ type: 'session/end-seed', seq: data.events.length, data: { inherited: true } })
+        return { readEvents: () => data.readEvents() }
+      }
+    }
+  `)
+  write(root, `node_modules/${storeName}/node_modules/${dataName}/package.json`, JSON.stringify({ name: dataName, type: 'module', exports: './index.js' }))
+  write(root, `node_modules/${storeName}/node_modules/${dataName}/index.js`, `
+    export class SessionDataService {
+      constructor(ctx) { if (!ctx) throw new Error('service needs Context'); this.ctx = ctx }
+      getStates(data) { if (data.service !== this) throw new Error('data is not bound to creator service'); return { asOfSeq: data.events.length - 1, states: {}, meta: {} } }
+    }
+    export class ArraySessionData {
+      constructor(log, service) { this.events = log.events; this.service = service }
+      append(event) { this.events.push(event) }
+      readEvents() { return Promise.resolve([...this.events]) }
+      getStates() { return this.service.getStates(this) }
+      close() { return Promise.resolve() }
+    }
+  `)
+  write(root, `node_modules/${storeName}/node_modules/${cordisName}/package.json`, JSON.stringify({ name: cordisName, type: 'module', exports: './index.js' }))
+  write(root, `node_modules/${storeName}/node_modules/${cordisName}/index.js`, 'export class Context { constructor() { this.fiber = { dispose: async () => { console.log("context-scope-disposed") } } } }\n')
+  assert.equal(fs.existsSync(path.join(sessionRoot, 'node_modules', '@deepseek-ai', 'dsh-session-data')), false,
+    'fixture must reproduce dsh-session lacking the peer link')
+  assert.equal(fs.existsSync(storeRequireOnly(dataName)), true)
+  assert.equal(fs.existsSync(storeRequireOnly(storeName)), true)
+  const result = spawnSync(process.execPath, [path.join(REPO, 'scripts/check-seed-compat.mjs'), '--host-cli', cliEntry], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.match(result.stdout, /store peer @deepseek-ai\/dsh-session-data: .*dsh-session-store.*node_modules/)
+  assert.match(result.stdout, /SessionData\.getStates\(\): PASS/)
+  assert.match(result.stdout, /Session\.readEvents\(\): PASS \(\d+ events; inherited marker at seq \d+\)/)
+  assert.match(result.stdout, /Cordis Context fiber\.dispose\(\): PASS/)
+  assert.match(result.stdout, /context-scope-disposed/)
+  assert.match(result.stdout, /PASS/)
+})
+
 test('host-versions: a complete ledger passes', () => {
   const result = hostCheck(makeHostFixture())
   assert.equal(result.status, 'ok', JSON.stringify(result.details))
+})
+
+test('host-versions: newer minor builds require ledger evidence and cannot branch running code', () => {
+  const root = makeHostFixture({ docs: { 'docs/host-adaptation.md': 'Target `0.3.0-alpha.1`.' } })
+  assert.ok(hostCheck(root).details.some(line => line.includes('0.3.0-alpha.1') && line.includes('no row')))
+  const declared = makeHostFixture({ rows: [ledgerRow('0.3.0-alpha.1')], package: { dsh: { compatibility: { dshReleases: ['0.3.0-alpha.1'] } } } })
+  assert.equal(hostCheck(declared).status, 'ok')
+  write(declared, 'lib/versiongate.js', "export const host = '0.3.0-alpha.1'\n")
+  assert.ok(hostCheck(declared).details.some(line => line.includes('running code')))
 })
 
 test('host-versions: a build named in another doc without a ledger row fails', () => {

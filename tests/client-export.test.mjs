@@ -31,6 +31,7 @@ let effects = []
 let dirty = false
 let forced = null
 let generation = 0
+let renderedElements = new WeakMap()
 
 const React = {
   createElement: makeElement,
@@ -51,7 +52,11 @@ const React = {
   useMemo: (fn) => fn(),
   useEffect(fn, deps) { effects.push({ fn, deps, index: cursor++ }) },
   useLayoutEffect() {},
-  useRef: (value) => ({ current: value }),
+  useRef(value) {
+    const index = cursor++
+    if (hooks[index] === undefined) hooks[index] = { current: value }
+    return hooks[index]
+  },
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
 }
 
@@ -90,7 +95,7 @@ globalThis.document = {
   addEventListener() {},
   removeEventListener() {},
   head: { appendChild() {} },
-  body: { appendChild() {} },
+  body: { style: {}, appendChild() {} },
 }
 
 // The import ZIP path POSTs to a host route; record instead of hitting nothing.
@@ -190,6 +195,7 @@ async function renderPage(component, props, pageValue, { remount = false } = {})
   if (remount) { hooks = []; generation++ }
   effects = []
   cursor = 0
+  renderedElements = new WeakMap()
   forced = pageValue === undefined ? null : { index: pageHookIndex, value: pageValue }
   const tree = component(props)
   assert.ok(tree, 'component rendered nothing')
@@ -197,6 +203,12 @@ async function renderPage(component, props, pageValue, { remount = false } = {})
 }
 
 let pageHookIndex = -1
+
+// Tree inspection must not execute a component twice within the same render.
+function renderedElement(node) {
+  if (!renderedElements.has(node)) renderedElements.set(node, node.type(node.props))
+  return renderedElements.get(node)
+}
 
 function collectPageHook() {
   const zeroes = hooks.map((value, index) => (value === 0 ? index : -1)).filter((index) => index >= 0)
@@ -208,7 +220,7 @@ function treeText(node, depth = 0) {
   if (node === null || node === undefined || depth > 400) return ''
   if (typeof node === 'string' || typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map((child) => treeText(child, depth + 1)).join(' ')
-  if (typeof node.type === 'function') return treeText(node.type(node.props), depth + 1)
+  if (typeof node.type === 'function') return treeText(renderedElement(node), depth + 1)
   return `${node.props?.className || ''} ${treeText(node.props?.children, depth + 1)}`
 }
 
@@ -221,7 +233,7 @@ function walkNodes(node, visit, depth = 0) {
   if (typeof node !== 'object') return
   if (visit(node, depth) === false) return
   if (typeof node.type === 'function') {
-    walkNodes(node.type(node.props), visit, depth + 1)
+    walkNodes(renderedElement(node), visit, depth + 1)
     return
   }
   walkNodes(node.props?.children, visit, depth + 1)
@@ -512,6 +524,11 @@ test('the memory wall reports save, archive and bulk outcomes through onNotice',
   const closeButtons = view.nodes.filter((node) => typeof node.type === 'function' && node.props?.children === 'close')
   assert.ok(closeButtons.length >= 1)
   closeButtons[closeButtons.length - 1].props.onClick()
+  view = await rerenderAt(9)
+  const closingBackdrop = view.nodes.find(node => node.props?.className === 'dshm-drawer-backdrop is-closing')
+  assert.ok(closingBackdrop, 'the drawer stays mounted until its exit finishes')
+  const target = {}
+  closingBackdrop.props.onAnimationEnd({ target, currentTarget: target, animationName: 'dshm-fade-out' })
   view = await rerenderAt(9)
   for (const effect of view.effects) effect.fn()
   await settle(); await settle()
