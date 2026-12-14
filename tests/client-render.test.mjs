@@ -270,8 +270,8 @@ test('session, integration and policy settings stay in separate sibling sections
   const groups = [
     ['settingsGroupSession', ['newSessionPrompt', 'newSessionDefault', 'sidebarSettings']],
     ['settingsGroupIntegration', ['inboundToolNames']],
-    ['policyReadonly', ['activeMemoryMinScore', 'activeMemoryStarvationMinutes', 'activeMemoryCooldownMinutes',
-      'activeMemoryRecallCooldownMinutes', 'unpinBudgetPerSession', 'unpinCooldownMinutes']],
+    ['activeMemoryPolicy', ['activeMemoryMinScore', 'activeMemoryStarvationMinutes', 'activeMemoryCooldownMinutes', 'activeMemoryRecallCooldownMinutes']],
+    ['policyReadonly', ['unpinBudgetPerSession', 'unpinCooldownMinutes']],
   ]
   for (const [title, labels] of groups) {
     const matches = sections.filter(node => node.props.title === title)
@@ -603,7 +603,7 @@ test('the sidebar tab renders with the two-layer header', async () => {
 
 test('diagnostic observations show their full metadata without empty context or failure retry advice', () => {
   const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  const technical = source.slice(source.indexOf('      const diagTechnical ='), source.indexOf('      const fetchDiagnosticReport ='))
+  const technical = source.slice(source.indexOf('      const diagTechnical ='), source.indexOf('      const downloadDiagnosticReport ='))
   const row = source.slice(source.indexOf('      const diagEventRow ='), source.indexOf('      const diagFilters ='))
   const render = new Function('h', 'Button', 'Tag', 'S', 'diagTone', 'diagLevelLabel', 't', 'diagLayerNames', 'diagMuted', 'diagBusy',
     technical + row + '\nreturn diagEventRow')(

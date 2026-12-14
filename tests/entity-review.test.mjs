@@ -61,6 +61,49 @@ test('a silent or unsuccessful model retries with persisted backoff and a redact
   assert.equal(graph.suggestEntityMerges({ libraryId: binding.libraryId, reviewState: 'model' }).items.length, 1)
 })
 
+test('a stalled candidate is paused per library after three verified no-progress attempts', async () => {
+  const binding = fixture('auto-stalled'), calls = []
+  const request = async () => { calls.push(true); return { ok: true, settled: true } }
+  await runEntityReviewPass({}, { now, request })
+  assert.ok(!state.getSessionBinding(binding.sessionId).lastEntityReviewAt, 'a model reply alone is not a decision')
+  state.ensureSession('other-conversation', { cwd: path.join(home, binding.sessionId), agentPreset: 'coding' })
+  assert.equal(state.getSessionBinding('other-conversation').libraryId, binding.libraryId)
+  await runEntityReviewPass({}, { now: now + 60_000, request })
+  assert.equal(calls.length, 1, 'a different conversation cannot bypass the retry clock')
+  await runEntityReviewPass({}, { now: now + 3 * 60_000, request })
+  await runEntityReviewPass({}, { now: now + 10 * 60_000, request })
+  assert.equal(calls.length, 3)
+  const library = state.getLibrary(binding.libraryId)
+  const queue = Object.values(library.entityReviewQueue || {})
+  assert.equal(queue.length, 1)
+  assert.equal(queue[0].paused, true)
+  state.flushState()
+  assert.equal(Object.values(JSON.parse(fs.readFileSync(path.join(home, 'state.json'), 'utf8')).libraries[binding.libraryId].entityReviewQueue)[0].paused, true)
+  state.updatePrivateIndex(binding.libraryId, index => { index.entries['memory-evidence'].recallCount = 12 })
+  await runEntityReviewPass({}, { now: now + 24 * 60 * 60_000, request })
+  assert.equal(calls.length, 3, 'a paused pair is left for manual review until evidence changes')
+  assert.equal(graph.suggestEntityMerges({ libraryId: binding.libraryId, reviewState: 'model' }).items.length, 1)
+  assert.equal(graph.suggestEntityMerges({ libraryId: binding.libraryId, reviewState: 'human' }).items.length, 0, 'no synthetic hold')
+  state.updatePrivateIndex(binding.libraryId, index => { index.entries['memory-evidence'].content = 'These are two separate people.' })
+  await runEntityReviewPass({}, { now: now + 25 * 60 * 60_000, request })
+  assert.equal(calls.length, 4, 'new evidence reopens the pair')
+})
+
+test('settlement requires the exact durable decision even after a pair vanishes', () => {
+  for (const decision of ['merged', 'hidden', 'renamed']) {
+    const { libraryId, sessionId } = fixture('verify-' + decision)
+    const exec = { agent: { session: { header: { id: sessionId } } } }
+    const pairs = graph.suggestEntityMerges({ libraryId, exec }).items
+    const { sourceId, targetId, reviewToken } = pairs[0]
+    if (decision === 'merged') graph.mergeEntities({ libraryId, sourceIds: [sourceId], targetId, reviewToken })
+    if (decision === 'hidden') state.updatePrivateIndex(libraryId, index => { index.entries['memory-evidence'].visibility = 'secret' })
+    if (decision === 'renamed') graph.renameEntity({ libraryId, entityId: sourceId, name: 'Different Name' })
+    assert.equal(graph.pendingEntityReviewPairs({ libraryId, exec, pairs, verify: true }).length, decision === 'merged' ? 0 : 1)
+    assert.equal(graph.pendingEntityReviewPairs({ libraryId, exec, pairs: [{ ...pairs[0], reviewToken: '0'.repeat(64) }], verify: true }).length, 1)
+    assert.equal(Object.hasOwn(graph.graphExport(libraryId), 'mergeReceipts'), false)
+  }
+})
+
 test('disabled, running, recently active and archived sessions never dispatch background reviews', async () => {
   const active = fixture('auto-active', { lastTurnAt: new Date(now - 1000).toISOString() })
   const running = fixture('auto-running'), archived = fixture('auto-archived'), disabled = fixture('auto-disabled', { useLibrary: false })

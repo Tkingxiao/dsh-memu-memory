@@ -457,7 +457,7 @@ test('auxiliary link and lexicon tools alone do not prove the worker can write m
 test('the brief teaches direct writes with the injected catalog and the receipt buckets', () => {
   const brief = buildWorkerBrief({
     snapshot: { fromSeq: 0, throughSeq: 5, eventCount: 6, hash: 'brief01' },
-    probe: { tools: ['memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'] },
+    probe: { tools: ['memu_private_remember', 'memu_private_remember_batch', 'memu_private_update', 'memu_private_link', 'memu_private_link_suggest'] },
     contract: 'BRIEF-CONTRACT',
   })
   assert.match(brief, /memu_private_remember_batch\(\{items:\[\.\.\.\]\}\)/, 'the batch call shape is spelled out')

@@ -9,6 +9,7 @@ process.env.DSH_HOME = home
 process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
 const state = await import('../lib/state.js')
+const { displayedIds } = await import('./displayed-refs.mjs')
 const inject = await import('../lib/inject.js')
 const { estTokens } = await import('../lib/budget.js')
 const { listDiagnostics } = await import('../lib/diagnostics.js')
@@ -47,7 +48,7 @@ test('first-step + guide + two possible mid-turn hints share one total, even wit
   const first = await f.pre([f.user])
   const initial = memoryMessages(first.messages)
   assert.ok(initial.some(message => textOf(message).includes('<memory-guide')), 'guide marker intact')
-  assert.ok(initial.some(message => textOf(message).includes('[mem-token-budget]')), 'real recalled id retained')
+  assert.ok(displayedIds(f.id, initial).includes('mem-token-budget'), 'real recalled id retained')
   await accept(f, first.messages)
   const used = initial.reduce((sum, message) => sum + estTokens(textOf(message)), 0)
   assert.equal(inject.injectionTokenDiagnostics(f.id, 1).estimated, used)

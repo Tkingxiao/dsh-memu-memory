@@ -10,6 +10,7 @@ process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
 
 const state = await import('../lib/state.js')
+const { displayedIds, displayedRefs } = await import('./displayed-refs.mjs')
 const inject = await import('../lib/inject.js')
 const budget = await import('../lib/budget.js')
 
@@ -60,7 +61,7 @@ test('turnTokens stays the recall budget while injectionTotalTokens gates the wh
   const out = await inject.injectForStep({ agent: turn.agent, decision: turn.decision, turn: 1, step: 1, signal: { aborted: false } })
   const text = pluginText(out.messages)
   const used = budget.estTokens(text)
-  assert.ok(text.includes('[mem-budget-recall]'), text)
+  assert.ok(displayedIds(turn.agent.session.header.id, out.messages).includes('mem-budget-recall'), text)
   assert.ok(used <= 2000, 'used ' + used)
   assert.ok(used <= 640 + 200, 'the recall block is capped by turnTokens, not the total: ' + used)
 })
@@ -96,7 +97,8 @@ test('budget-omitted display callbacks never mark unseen entries, dates or nudge
   assert.ok(budget.estTokens(text) <= 300)
   const refs = accepted.acceptedMemoryMessages.flatMap(record => record.refs)
   assert.ok(refs.length > 0 && refs.length < 16)
-  for (const ref of refs) assert.ok(text.includes(`[${ref.id}]`))
+  const shown = displayedRefs(id, out.messages)
+  for (const ref of refs) assert.ok(shown.some(row => row.scope === ref.scope && row.libraryId === ref.libraryId && row.id === ref.id))
   const entries = state.loadPrivateIndex(binding.libraryId).entries
   for (const [entryId, entry] of Object.entries(entries)) {
     assert.equal(Number(entry.injectCount || 0), refs.some(ref => ref.id === entryId) ? 1 : 0, `callback count follows displayed ${entryId}`)
@@ -133,21 +135,24 @@ test('accepted replay restores context without renewing typed cooldown or inject
   const id = 'budget-replay-cooldown'
   const cwd = path.join(home, id)
   const binding = state.ensureSession(id, { cwd, agentPreset: 'coding' })
-  const memoryId = 'mem-replay-' + 'x'.repeat(140)
-  const entry = { title: '旧记忆', content: 'already shown body', status: 'active', layer: 'must_remember' }
-  state.updatePrivateIndex(binding.libraryId, index => { index.entries[memoryId] = entry })
+  const memoryId = 'mem-replay-test'
+  const entry = { title: '旧记忆', content: 'already shown body', status: 'active', layer: 'must_remember', conflicts_with: 'mem-other' }
+  state.updatePrivateIndex(binding.libraryId, index => {
+    index.entries[memoryId] = entry
+    index.entries['mem-other'] = { ...entry, title: '另一版记忆', conflicts_with: memoryId }
+  })
   const { memoryRef } = await import('../lib/paths.js')
   state.setSessionBinding(id, { useGlobal: false })
   state.markInjectedRefs(id, [memoryRef({ scope: 'private', libraryId: binding.libraryId, id: memoryId, entry })], 1, { messageId: 'replay-original', hostTurn: 1 })
   state.setSessionBinding(id, { reinjectPending: true, replayIds: [memoryId] })
-  // Pin partition is too small for the whole id, while the independent replay fits.
+  // The pin partition cannot fit the atomic conflict group, even with short IDs. The independent replay fits.
   const previous = state.getSettings()
   state.updateSettings({ anchorTokens: 160, injectionTotalTokens: 400, randomCueChance: 0, habitsInjection: false })
   try {
     const turn = makeTurn(id, { cwd, agentPreset: 'coding', text: '请继续' })
     const out = await inject.injectForStep({ agent: turn.agent, decision: turn.decision, turn: 2, step: 1 })
     assert.ok(pluginText(out.messages).includes('[replay'))
-    assert.ok(pluginText(out.messages).includes(`[${memoryId}]`))
+    assert.deepEqual(displayedIds(id, out.messages), [memoryId], 'only the replay should surface this entry')
     assert.deepEqual(state.getSessionBinding(id).replayIds, [memoryId], 'a proposed replay does not consume its IDs')
     const handlers = new Map()
     inject.registerInjection({ on: (topic, fn) => { handlers.set(topic, fn); return () => {} }, logger: { warn() {} } })

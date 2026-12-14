@@ -83,7 +83,10 @@ function host({
                   rec.followedUp.push(message)
                   // 子会话的 binding 是在 create 之后才写入的，这里必须现取。
                   const childBinding = state.getSessionBinding(spec.sessionId)
-                  for (const id of workerWrites) writeMemory(childBinding.libraryId, id)
+                  for (const id of workerWrites) {
+                    emit(childSession, { type: 'tool/call', data: { name: 'memu_private_remember', id } })
+                    writeMemory(childBinding.libraryId, id)
+                  }
                   if (workerText) {
                     const text = typeof workerText === 'function' ? workerText(childBinding) : workerText
                     emit(childSession, { type: 'assistant/message', seq: 90, data: { message: { content: [{ type: 'text', text }] } } })
@@ -328,4 +331,70 @@ test('the same snapshot is not consolidated twice', async () => {
   assert.equal(second.skipped, 'already-consolidated')
   assert.equal(second.settled, true)
   assert.equal(ctx.rec.created.length, 1, 'an unchanged snapshot is not paid for twice')
+})
+
+test('short failures stop retries, preserve pending history, and allow another route to recover', async () => {
+  const id = 'generic-no-tools'
+  state.ensureSession(id, { cwd: path.join(home, id) })
+  const ctx = host({ workerText: fence({ status: 'failed', reasonCode: 'tools-unavailable' }),
+    requestConfig: { provider: 'antigravity', model: 'model-a' },
+    headerTools: [{ name: 'memu_private_remember' }, { name: 'memu_private_update' }] })
+  const result = await requestPrivateConsolidation(ctx, id, { force: true })
+  assert.equal(result.reasonCode, 'tools-unavailable')
+  assert.equal(result.retryable, false)
+  assert.match(result.error, /mcpBridge/)
+  assert.equal(ledger.sessionState(id).checked, null)
+  assert.ok(ledger.sessionState(id).pending)
+  for (let i = 0; i < 4; i++) assert.equal((await requestPrivateConsolidation(ctx, id)).skipped, 'tools-paused')
+  const other = 'generic-same-proxy'
+  state.ensureSession(other, { cwd: path.join(home, other) })
+  assert.equal((await requestPrivateConsolidation(ctx, other)).skipped, 'tools-paused')
+  assert.equal(ctx.rec.created.length, 1)
+  const native = host({ workerText: 'no_value', requestConfig: { provider: 'native', model: 'model-b' } })
+  const recovered = await requestPrivateConsolidation(native, id)
+  assert.equal(recovered.settled, true, recovered.error)
+  assert.equal(state.getSessionBinding(id).consolidationToolPause, undefined)
+})
+
+test('a concurrent library write cannot settle a zero-call worker that continued the parent dialogue', async () => {
+  const id = 'unrelated-diff'
+  const binding = state.ensureSession(id, { cwd: path.join(home, id) })
+  const ctx = host({ workerText: () => {
+    writeMemory(binding.libraryId, 'mem-other-session')
+    return '我们接下来讨论刚才的问题。'
+  } })
+  const result = await requestPrivateConsolidation(ctx, id, { force: true })
+  assert.equal(result.reasonCode, 'receipt-unverified')
+  assert.equal(ledger.sessionState(id).checked, null)
+  assert.ok(state.loadPrivateIndex(binding.libraryId).entries['mem-other-session'])
+})
+
+test('zero-call parent continuation is not a no-value result, legitimate no_value still succeeds', async () => {
+  const id = 'generic-zero-tool-prose'
+  state.ensureSession(id, { cwd: path.join(home, id) })
+  const ctx = host({ workerText: '你刚才问的那个问题，我们继续聊吧。', requestConfig: { provider: 'antigravity', model: 'model-b' } })
+  const result = await requestPrivateConsolidation(ctx, id, { force: true })
+  assert.equal(result.reasonCode, 'receipt-unverified')
+  assert.equal(result.retryable, false)
+  assert.match(result.error, /mcpBridge/)
+  assert.equal(ledger.sessionState(id).checked, null)
+  const retry = host({ workerText: 'no_value', requestConfig: { provider: 'antigravity', model: 'model-b' } })
+  assert.equal((await requestPrivateConsolidation(retry, id, { force: true })).settled, true)
+})
+
+test('identity-free negative receipts cannot authorize success or contradict the current identity', () => {
+  const autoReceipt = { jobId: 'job-a', snapshotHash: 'a'.repeat(64), checkedRange: { fromSeq: 0, throughSeq: 1 } }
+  const decide = text => receipt.decideCompletion({ text, expectedJobId: 'job-a', expectedSnapshotHash: autoReceipt.snapshotHash,
+    autoReceipt, beforeIds: new Set(), index: { entries: {} } })
+  const failure = { status: 'failed', reasonCode: 'tools-unavailable' }
+  for (const text of [JSON.stringify(failure), fence(failure), '当前环境中未提供 memu_private_remember，无法写入。']) {
+    const result = decide(text)
+    assert.equal(result.reasonCode, 'tools-unavailable')
+    assert.equal(result.retryable, false)
+    assert.equal(result.advance, false)
+  }
+  assert.equal(decide(fence({ ...failure, jobId: 'job-b' })).reasonCode, 'receipt-identity-mismatch')
+  assert.equal(decide(fence({ status: 'completed', outcome: 'no_value', checkedRange: autoReceipt.checkedRange })).reasonCode, 'receipt-identity-mismatch')
+  const partial = receipt.decideCompletion({ text: '已写入，关联工具不可用。', beforeIds: new Set(), index: { entries: { saved: {} } }, autoReceipt })
+  assert.deepEqual(partial.createdIds, ['saved'])
 })

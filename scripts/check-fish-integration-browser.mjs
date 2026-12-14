@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright'
 
 const fish = path.resolve(process.argv[2] || '../dsh-fish')
+const fishVersion = JSON.parse(fs.readFileSync(path.join(fish, 'package.json'), 'utf8')).version
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fish-memu-browser-'))
 process.env.DSH_MEMU_MEMORY_HOME = path.join(home, 'memu')
 process.env.DSH_HOME = home
@@ -35,7 +36,7 @@ registerRpc({ get: () => undefined, logger: console, inject: (_deps, callback) =
   webServer: { register: route => { if (route.path === '/dsh-memu-memory') handler = route.handler; return () => {} } } }) })
 const fishSource = fs.readFileSync(path.join(fish, 'lib/client.js'), 'utf8')
   .replace('return module.exports', 'exports.ProviderFixture = () => { useStyleOnce(); return h(MemoryProviderControl) }; exports.ChannelFixture = () => { useStyleOnce(); return h(UpdateChannelControl) }; return module.exports')
-const updateRoute = buildDataRoutes({ root, deps: { version: '1.3.1' }, selfUpdater: { reset() {}, status: () => ({ phase: 'idle' }) } }).find(([route]) => route === '/update')[1]
+const updateRoute = buildDataRoutes({ root, deps: { version: fishVersion }, selfUpdater: { reset() {}, status: () => ({ phase: 'idle' }) } }).find(([route]) => route === '/update')[1]
 const html = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>:root{--dsw-alias-bg-base:#f4f5f9;--dsw-alias-bg-layer-1:white;--dsw-alias-bg-layer-2:#eceef5;--dsw-alias-label-primary:#1a1e2b;--dsw-alias-label-secondary:#5f6577;--dsw-alias-label-tertiary:#747986;--dsw-alias-border-l1:#d8dce2;--dsw-alias-border-l2:#c5cbd5;--dsw-alias-brand-primary:#3b5bdb;--dsw-alias-brand-text:white}body{margin:0;font:14px system-ui;background:#f4f5f9;color:#1a1e2b}#root{margin:24px auto;max-width:1100px}#root.dfish{padding:20px;max-width:760px}</style>
 <script src="/dsh-memu-memory/ui-assets/react.js"></script><script src="/dsh-memu-memory/ui-assets/react-dom.js"></script>
@@ -62,6 +63,17 @@ try {
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 } })
   const fishPage = await context.newPage(), memuPage = await context.newPage()
   for (const page of [fishPage, memuPage]) page.on('pageerror', error => errors.push(String(error)))
+  async function checkBackend(backend) {
+    const connected = backend === 'memu'
+    const hasText = connected ? /已连接 MemU|日常记忆已经连到 MemU/ : /已识别 MemU|自带记忆在本地；也可以连一个兼容的插件后端/
+    await fishPage.getByRole('status').filter({ hasText }).waitFor()
+    assert.equal(await fishPage.getByRole('combobox').inputValue(), backend)
+    const status = memoryProviderStatus(root)
+    assert.equal(status.backend, backend)
+    assert.equal(status.connected, connected)
+    assert.equal(status.transfer?.phase, 'complete')
+    assert.equal(service.list()[0].connected, connected)
+  }
   await fishPage.goto(`${origin}/fish-fixture`)
   await fishPage.getByRole('combobox').selectOption('memu')
   await fishPage.getByRole('dialog', { name: '连接 MemU' }).waitFor()
@@ -70,7 +82,7 @@ try {
   assert.notEqual(modalBackground, 'rgba(0, 0, 0, 0)', 'confirmation must have an opaque surface')
   assert.equal(memoryProviderStatus(root).connected, false)
   await fishPage.getByRole('button', { name: '确认连接', exact: true }).click()
-  await fishPage.getByRole('status').filter({ hasText: '已连接 MemU' }).waitFor()
+  await checkBackend('memu')
   await memuPage.goto(`${origin}/memu-fixture#/settings/settings`)
   try { await memuPage.getByRole('button', { name: '迁回原插件并断开', exact: true }).waitFor({ timeout: 10000 }) }
   catch (error) { console.error(JSON.stringify({ errors, body: await memuPage.locator('body').innerText() })); throw error }
@@ -81,7 +93,7 @@ try {
   await fishPage.getByRole('button', { name: '刷新连接状态', exact: true }).click()
   fishPage.once('dialog', dialog => dialog.accept())
   await fishPage.getByRole('button', { name: '确认断开', exact: true }).click()
-  await fishPage.getByRole('status').filter({ hasText: '已识别 MemU' }).waitFor()
+  await checkBackend('native')
   await memuPage.reload()
   await memuPage.getByRole('button', { name: '使用 MemU 记忆', exact: true }).waitFor()
   assert.equal(memoryProviderStatus(root).backend, 'native')
@@ -94,13 +106,12 @@ try {
   await fishPage.getByRole('button', { name: '刷新连接状态', exact: true }).click()
   fishPage.once('dialog', dialog => dialog.accept())
   await fishPage.getByRole('button', { name: '确认连接', exact: true }).click()
-  await fishPage.getByRole('status').filter({ hasText: '已连接 MemU' }).waitFor()
+  await checkBackend('memu')
   await memuPage.reload()
   await memuPage.getByRole('button', { name: '迁回原插件并断开', exact: true }).waitFor()
   await fishPage.getByRole('combobox').selectOption('native')
   await fishPage.getByRole('button', { name: '确认迁回并断开', exact: true }).click()
-  await fishPage.getByRole('status').filter({ hasText: '已识别 MemU' }).waitFor()
-  assert.equal(service.list()[0].connected, false)
+  await checkBackend('native')
   await fishPage.goto(`${origin}/fish-updates-fixture`)
   assert.equal(await fishPage.getByRole('combobox').inputValue(), 'release')
   await fishPage.getByRole('combobox').selectOption('beta')
@@ -112,7 +123,7 @@ try {
   await fishPage.waitForFunction(() => !document.querySelector('select').disabled)
   assert.equal((await loadConfig(root)).config.updates.channel, 'release')
   assert.deepEqual(errors, [])
-  const report = { ok: true, scenarios: ['fish-confirm-cancel-free', 'fish-connect', 'memu-recognizes-connected-fish', 'memu-disconnect', 'memu-connect', 'fish-disconnect', 'release-beta-switch-and-reload'],
+  const report = { ok: true, fishVersion, scenarios: ['fish-confirm-cancel-free', 'fish-connect', 'memu-recognizes-connected-fish', 'memu-disconnect', 'memu-connect', 'fish-disconnect', 'release-beta-switch-and-reload'],
     errors, limits: ['isolated HTTP fixture', 'no live DSH or user memories', 'no model calls'] }
   fs.writeFileSync('logs/fish-memu-browser.json', JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report))

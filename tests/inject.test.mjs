@@ -10,6 +10,7 @@ process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
 
 const state = await import('../lib/state.js')
+const { displayedIds } = await import('./displayed-refs.mjs')
 const inject = await import('../lib/inject.js')
 const budget = await import('../lib/budget.js')
 
@@ -206,7 +207,7 @@ test('pre-step inserts a plugin message right after the user message', async () 
   assert.equal(out.messages[1].source.form, 'recall')
 
   const injected = out.messages[1].content[0].text
-  assert.ok(injected.includes('[mem-recall]'), 'per-turn recall must surface the matching entry by id')
+  assert.ok(displayedIds('inject-step', injected).includes('mem-recall'), 'per-turn recall must surface the matching entry by id')
   assert.ok(injected.includes('Deploy convention'), 'the title is what reaches the prompt')
   assert.equal(injected.includes('The deploy script lives in tools/deploy.ps1'), false,
     'the turn block is a title card; the body stays behind memu_private_recall')

@@ -9,6 +9,8 @@ process.env.DSH_MEMU_HOME = home
 
 const state = await import('../lib/state.js')
 const cycle = await import('../lib/cycle.js')
+// These lifecycle fixtures use short idle periods to exercise dispatch and cleanup.
+state.updateSettings({ activeMemoryStarvationMinutes: 15, activeMemoryCooldownMinutes: 0 })
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}

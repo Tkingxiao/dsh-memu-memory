@@ -9,6 +9,7 @@ import sharp from 'sharp'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-media-'))
 process.env.DSH_MEMU_HOME = home
 const state = await import('../lib/state.js')
+const { displayedIds } = await import('./displayed-refs.mjs')
 const media = await import('../lib/media.js')
 const memory = await import('../lib/memory.js')
 const inject = await import('../lib/inject.js')
@@ -94,10 +95,7 @@ test('image-only turns retrieve a saved image and expose the image count in stat
   const message = { id: 'image-only-native-user', role: 'user', ...event(4).data }
   const decision = await inject.injectForStep({ agent: exec.agent, decision: { kind: 'enter', messages: [message] }, turn: 2, step: 1 })
   assert.ok(decision.messages.length > 1)
-  const injectedText = decision.messages
-    .filter(message => message?.source?.kind === 'plugin:dsh-memu-memory')
-    .map(message => String(message?.content?.[0]?.text || '')).join('\n')
-  assert.ok(injectedText.includes(saved.id))
+  assert.ok(displayedIds(exec.agent.session.header.id, decision.messages).includes(saved.id))
   assert.equal(state.getSessionBinding('images').recentQueries.at(-1).imageCount, 1)
   const tools = []
   registerTools({ tools: { register: tool => { tools.push(tool); return () => {} } } })

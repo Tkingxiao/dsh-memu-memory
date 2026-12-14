@@ -27,6 +27,8 @@ import {
 import { parseReceipt, RECEIPT_FENCE } from '../lib/consolidation-receipt.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+// The fixed historical comparison set is calibrated to a 15-minute idle tail.
+const REPLAY_POLICY = { ...ACTIVE_MEMORY_POLICY, starvationMinutes: 15 }
 export const FIXTURE_DIR = path.join(ROOT, 'tests', 'fixtures', 'active-memory-ab')
 export const MANIFEST_FILE = 'manifest.json'
 export const SCHEMA_VERSION = 1
@@ -695,7 +697,7 @@ export function canAdvance(credential) {
 
 async function executeRow(input) {
   const { caseDef, snapshot, row, worker } = input
-  const policy = ACTIVE_MEMORY_POLICY
+  const policy = REPLAY_POLICY
   const events = snapshot.events
   const limit = snapshot.throughSeq
   const fullPrefix = row.path === 'full-prefix-fork'
@@ -1203,7 +1205,7 @@ export async function runAb(options) {
       policy: {
         version: ACTIVE_MEMORY_POLICY.version,
         minScore: ACTIVE_MEMORY_POLICY.minScore,
-        starvationMinutes: ACTIVE_MEMORY_POLICY.starvationMinutes,
+        starvationMinutes: REPLAY_POLICY.starvationMinutes,
         largeTranscriptEvents: ACTIVE_MEMORY_POLICY.largeTranscriptEvents,
         recallCooldownMinutes: ACTIVE_MEMORY_POLICY.recallCooldownMinutes,
         weights: { ...ACTIVE_MEMORY_POLICY.weights },

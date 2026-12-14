@@ -19,6 +19,8 @@ const cycle = await import('../lib/cycle.js')
 const privateLib = await import('../lib/private.js')
 const ledger = await import('../lib/consolidation-ledger.js')
 const activityLog = await import('../lib/activity-log.js')
+// Use the original dispatch cadence to isolate lease, freeze and cursor behavior.
+state.updateSettings({ activeMemoryStarvationMinutes: 15, activeMemoryCooldownMinutes: 0 })
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}

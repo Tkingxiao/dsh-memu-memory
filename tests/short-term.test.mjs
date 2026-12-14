@@ -10,6 +10,7 @@ process.env.DSH_MEMU_HOME = home
 const state = await import('../lib/state.js')
 const memory = await import('../lib/memory.js')
 const inject = await import('../lib/inject.js')
+const { displayedIds } = await import('./displayed-refs.mjs')
 const privateMod = await import('../lib/private.js')
 
 test.after(() => {
@@ -76,6 +77,22 @@ test('an expired short_term entry leaves the anchor and the recall path', async 
   assert.equal(after.text.includes(id), false)
   const recalledAgain = await memory.privateRecall({ exec, query: 'migration checklist', topK: 5 })
   assert.equal(recalledAgain.files.some((file) => file.name === id), false)
+})
+
+test('a current human question can surface a recently expired title with a short ID, never its body', async () => {
+  const sessionId = 'short-question', cwd = path.join(home, sessionId)
+  const { libraryId } = state.ensureSession(sessionId, { cwd, agentPreset: 'coding' })
+  const exec = execFor(sessionId, cwd)
+  const { id } = await memory.privateRemember({ exec, layer: 'short_term', title: 'Glacier migration', content: 'BODY-ONLY-OLD-DRAFT' })
+  rewindDeadline(libraryId, id)
+  memory.expireShortTerm()
+  const user = { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'What happened with Glacier migration?' }] }
+  const out = await inject.injectForStep({ ...exec, decision: { kind: 'enter', messages: [user] }, turn: 1, step: 1 })
+  const text = out.messages.filter(m => m.source?.kind === 'plugin:dsh-memu-memory').flatMap(m => m.content.map(b => b.text)).join('\n')
+  assert.match(text, /expired="true"[\s\S]*\[M1\].*Glacier migration/)
+  assert.deepEqual(displayedIds(sessionId, out.messages), [id])
+  assert.ok(!text.includes(id) && !text.includes('BODY-ONLY-OLD-DRAFT'))
+  assert.equal(state.loadPrivateIndex(libraryId).entries[id].status, 'expired')
 })
 
 test('the anchor shows short_term as a pointer card, never as body text', async () => {
@@ -179,4 +196,87 @@ test('expiry cannot overwrite review or supersession and uses the supplied clock
   for (const status of ['pending_review', 'superseded', 'archived', 'suppressed']) assert.equal(entries['held-' + status].status, status)
   assert.equal(entries['held-active'].expiredAt, new Date(now).toISOString())
   assert.equal(entries['held-active'].updatedAt, new Date(now).toISOString())
+})
+
+const DAY = 86_400_000
+const deadline = Date.parse('2026-11-12T16:00:00Z')
+const expiredDraft = {
+  layer: 'short_term', status: 'expired', domain: 'coding', expiresAt: new Date(deadline).toISOString(),
+  title: '迁移清单 migration checklist', content: '昨天的迁移清单保存在 docs/migrate.md，今天继续整理。',
+}
+
+test('grace recall follows the actual deadline, even if the expiry sweep ran several days late', () => {
+  const sessionId = 'short-grace-window'
+  const { libraryId } = state.ensureSession(sessionId, { cwd: path.join(home, sessionId), agentPreset: 'coding' })
+  const id = 'mem-expiry-window'
+  state.updatePrivateIndex(libraryId, index => { index.entries[id] = { ...expiredDraft, status: 'active' } })
+  const recall = (now, options) => memory.recentExpiredShortTerm({ sessionId, now, query: '迁移清单在哪？', ...options })
+  assert.equal(recall(deadline - 1), null)
+  const hit = recall(deadline)
+  assert.equal(hit.id, id)
+  assert.equal(hit.ref.libraryId, libraryId)
+  assert.equal(hit.ref.scope, 'private')
+  assert.equal(hit.ref.id, id)
+  assert.equal(hit.expiresAt, expiredDraft.expiresAt)
+  assert.equal(recall(deadline, { excludedRefs: [hit.ref] }), null)
+  assert.equal(recall(deadline, { excludedRefs: [{ ...hit.ref, libraryId: 'another' }] }).id, id)
+  assert.equal(recall(deadline, { settings: { expiredShortTermRecallDays: 0 } }), null)
+  assert.equal(recall(deadline + 3 * DAY - 1, { settings: {} }).id, id, 'legacy settings default to three days')
+  memory.expireShortTerm({ now: deadline + 3 * DAY })
+  assert.equal(recall(deadline + 3 * DAY), null, 'the sweep does not extend the window')
+  const extended = recall(deadline + 3 * DAY, { settings: { expiredShortTermRecallDays: 4 } })
+  assert.equal(extended.entry.status, 'expired')
+  assert.equal(memory.isMemoryEligible(extended.entry), false)
+  assert.equal(state.loadPrivateIndex(libraryId).entries[id].status, 'expired')
+})
+
+test('grace recall picks just one relevant topic and never releases protected or conflicting rows', () => {
+  const sessionId = 'short-grace-scope'
+  const binding = state.ensureSession(sessionId, { cwd: path.join(home, sessionId), agentPreset: 'coding' })
+  const recall = (query, options) => memory.recentExpiredShortTerm({ sessionId, now: deadline + DAY, query, ...options })
+  state.updatePrivateIndex(binding.libraryId, index => {
+    for (const [id, patch] of Object.entries({
+      missing: { expiresAt: undefined }, other: { layer: 'long_term' }, secret: { visibility: 'secret' },
+      never: { disclosure: 'never_say' }, asked: { disclosure: 'only_if_asked' }, hidden: { context: { characterId: 'other' } },
+      invalid: { valid_to: '2026-11-10' }, future: { valid_from: '2026-11-20' }, otherDomain: { domain: 'rp' },
+      conflict: { conflicts_with: 'reverse' }, reverse: {}, muted: { marginalized: true },
+      waiting: { status: 'pending_review' }, replaced: { status: 'superseded' }, suppressed: { status: 'suppressed' },
+      archived: { status: 'archived' }, promised: { commitment: { status: 'open', action: '核对清单' } }, legacyOpen: { openLoop: true },
+    })) index.entries[id] = { ...expiredDraft, ...patch }
+  })
+  assert.equal(recall('migration checklist'), null)
+  state.updatePrivateIndex(binding.libraryId, index => {
+    index.entries['mem-match'] = expiredDraft
+    index.entries['mem-weaker'] = { ...expiredDraft, title: '日志', content: 'migration checklist' }
+  })
+  assert.equal(recall('Where was the MIGRATION checklist?').id, 'mem-match')
+  assert.equal(recall('迁移清单').id, 'mem-match')
+  assert.equal(recall('migration checklist', { binding: { ...binding, useLibrary: false } }), null)
+  for (const query of ['昨天', '继续', '今天怎么样', '迁', 'check', 'deployment rollback']) assert.equal(recall(query), null)
+  state.setSessionBinding(sessionId, { memoryContext: { characterId: 'new-character' } })
+  assert.equal(recall('migration checklist', { binding }), null, 'a snapshot from before a context change cannot release a draft')
+  state.setSessionBinding(sessionId, { useLibrary: false })
+  assert.equal(recall('migration checklist'), null)
+})
+
+test('an open commitment outlives expired draft retention and closes in place before archival', async () => {
+  const sessionId = 'short-grace-close'
+  const cwd = path.join(home, sessionId)
+  const { libraryId } = state.ensureSession(sessionId, { cwd, agentPreset: 'coding' })
+  const id = 'mem-protected'
+  const now = deadline + 31 * DAY
+  state.updatePrivateIndex(libraryId, index => {
+    index.entries[id] = { ...expiredDraft, commitment: { status: 'open', action: '核对清单', due_at: '2026-11-15' } }
+    index.entries['mem-legacy'] = { ...index.entries[id], expiredAt: expiredDraft.expiresAt, expiresAt: undefined }
+  })
+  const sweep = () => memory.archiveExpiredDrafts({ now }).archived.filter(item => item.libraryId === libraryId)
+  assert.deepEqual(sweep(), [])
+  const result = await memory.privateUpdate({ exec: execFor(sessionId, cwd), id, commitment: { status: 'done', evidence_seq: 9 } })
+  assert.equal(result.entry.status, 'expired')
+  assert.equal(result.entry.commitment.status, 'done')
+  assert.deepEqual(sweep(), [{ libraryId, id }])
+  const after = state.loadPrivateIndex(libraryId).entries[id]
+  assert.equal(after.status, 'archived')
+  assert.equal(after.commitment.evidence_seq, 9)
+  assert.equal(after.content, expiredDraft.content)
 })

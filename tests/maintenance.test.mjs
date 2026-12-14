@@ -604,3 +604,29 @@ test('overdue reminder uses all candidates and eventually logs beyond 20 and 500
   assert.equal(Object.keys(state.getCycleState().overdueReviewAt).length, 500)
   assert.equal(cycle.runOverdueReviewPass(host(), { now: NOW + 28 }).noted, 0)
 })
+
+test('the shared 500-entry cap respects each library and reminder age without hiding newly overdue commitments', () => {
+  const libraries = [library('a'), library('b')]
+  for (const binding of libraries) {
+    const template = put(binding)
+    const batch = {}
+    for (let i = 0; i < 260; i++) {
+      const id = 'task-' + String(i).padStart(4, '0')
+      const days = i % 2 ? 15 : 31
+      batch[id] = { ...template, id, createdAt: iso(NOW - 40 * DAY), commitment: { ...template.commitment, due_at: iso(NOW - days * DAY) } }
+    }
+    state.updatePrivateIndex(binding.libraryId, index => { index.entries = batch })
+    put(binding, 'just-due', { commitment: { action: 'reserve a ticket', status: 'open', due_at: iso(NOW - 2 * DAY) } })
+  }
+  const pass = now => cycle.runOverdueReviewPass(null, { now }).rows
+  const seen = Array.from({ length: 13 }, (_, i) => pass(NOW + i)).flat()
+  assert.equal(new Set(seen.map(row => row.libraryId + ':' + row.id)).size, 520)
+  assert.equal(Object.keys(state.getCycleState().overdueReviewAt).length, 500)
+  assert.deepEqual(pass(NOW + 13), [])
+  assert.deepEqual(pass(NOW + DAY).map(row => row.id), ['just-due', 'just-due'])
+  assert.deepEqual(pass(NOW + 3 * DAY), [])
+  const week = pass(NOW + 7 * DAY + 100)
+  assert.equal(week.length, 40)
+  assert.ok(week.every(row => row.daysOverdue < 31))
+  assert.ok(week.some(row => row.id === 'task-0001'))
+})

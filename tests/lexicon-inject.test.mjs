@@ -369,9 +369,11 @@ test('the second turn inside the cooldown window injects no lexicon block but st
     await host.admit(out)
     return out
   }
-  await send('c1', '关于冷却验证词', 1)
+  const first = await send('c1', '关于冷却验证词', 1)
+  assert.match(pluginTexts(first).join('\n'), /\[lexicon · 词典\]/)
   const second = await send('c2', '再说一次冷却验证词', 2)
   const texts = pluginTexts(second)
+  assert.doesNotMatch(texts.join('\n'), /\[lexicon · 词典\]/, 'a dictionary-only anchor is delivered once')
   assert.ok(!texts.some(text => text.includes('<memory-lexicon>')), 'cooldown blocks the repeat injection')
   const entry = Object.values(lexicon.loadLexicon(binding.libraryId).terms)[0]
   assert.deepEqual(entry.hitCounts, { candidate: 2, injection: 1, query: 0 })
@@ -396,6 +398,13 @@ test('the B channel also rides the real inbound batch path', async () => {
   assert.match(texts[0], /表面发糖、实际虐心/)
   const entry = Object.values(lexicon.loadLexicon(binding.libraryId).terms)[0]
   assert.deepEqual(entry.hitCounts, { candidate: 1, injection: 1, query: 0 })
+  inbound.ingestInboundBatch({
+    sessionId: binding.sessionId, session: agent.session, ctx: null,
+    batch: { type: inbound.INBOUND_TYPE, version: 1, producer: 'friend-app', batchId: 'bridge:2',
+      messages: [{ id: 'bridge-2', role: 'user', context: {}, content: [{ type: 'text', text: '今天去哪儿散步？' }] }] },
+  })
+  const next = await inject.injectForStep({ agent, decision: { kind: 'enter', messages: [] }, turn: 2, step: 1, ctx: host.ctx })
+  assert.doesNotMatch(pluginTexts(next).join('\n'), /\[lexicon ·|<memory-lexicon>/)
 })
 
 test('plugin notices, tool results and assistant text are not lexicon text sources', async () => {

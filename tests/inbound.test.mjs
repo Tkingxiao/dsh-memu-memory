@@ -11,6 +11,7 @@ process.env.DSH_HOME = home
 process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
 const state = await import('../lib/state.js')
+const { displayedIds } = await import('./displayed-refs.mjs')
 const inbound = await import('../lib/inbound.js')
 const inject = await import('../lib/inject.js')
 const memory = await import('../lib/memory.js')
@@ -55,12 +56,27 @@ async function saved(f, title = '部署脚本') {
   return memory.privateRemember({ exec: f.exec, title, content: '部署脚本放在 tools/deploy.ps1，传入 staging token。' })
 }
 
+test('only the inbound human message can reopen a recently expired title, not the surrounding tool output', async () => {
+  const f = fixture('inbound-expired')
+  const title = 'Glacier migration'
+  const { id } = await memory.privateRemember({ exec: f.exec, layer: 'short_term', title, content: 'OLD-DRAFT-BODY' })
+  state.updatePrivateIndex(f.binding.libraryId, index => { index.entries[id].expiresAt = new Date(Date.now() - 60000).toISOString() })
+  inbound.observeInboundEvent({}, f.session, result('wait-first', title, { memoryInbound: batch('unrelated', 'Where is the bakery?') }))
+  const first = await continueStep(f)
+  assert.ok(!displayedIds(f.id, first.messages).includes(id))
+  inbound.observeInboundEvent({}, f.session, result('wait-second', 'ok', { memoryInbound: batch('related', title) }))
+  const out = await continueStep(f, 3)
+  assert.deepEqual(displayedIds(f.id, out.messages), [id])
+  assert.match(textOf(out), /expired="true"[\s\S]*\[M1\].*Glacier migration/)
+  assert.doesNotMatch(textOf(out), /OLD-DRAFT-BODY/)
+})
+
 test('a declared tool-result message batch recalls on step 2 without another user turn or model call', async () => {
   const f = fixture('meta')
   const entry = await saved(f)
   inbound.observeInboundEvent({}, f.session, result('wait-call', 'opaque presentation', { memoryInbound: batch('msg-1', '部署脚本在哪里') }))
   const out = await continueStep(f)
-  assert.ok(textOf(out).includes(`[${entry.id}]`))
+  assert.ok(displayedIds(f.id, out.messages).includes(entry.id))
   assert.equal(out.messages[0].source.kind, 'plugin:dsh-memu-memory')
   assert.equal(out.messages[0].source.form, 'recall')
   assert.equal(state.getSessionBinding(f.id).inbound.pending.length, 0)
@@ -81,7 +97,7 @@ test('inbound injection honors injectionTotalTokens even when turnTokens is larg
     })
     inbound.ingestInboundBatch({ sessionId: f.id, batch: batch('budget', '部署脚本在哪里') })
     const text = textOf(await continueStep(f, 2))
-    assert.ok(text.includes('[' + entry.id + ']'), text)
+    assert.ok(displayedIds(f.id, text).includes(entry.id), text)
     assert.ok(budget.estTokens(text) <= 160, 'used ' + budget.estTokens(text) + ' estimated tokens')
   } finally {
     state.updateSettings({
@@ -157,11 +173,11 @@ test('dedupe expires by logical message batches even when the physical turn stay
   state.updateSettings({ dedupeTurns: 2, globalEveryNTurns: 2 })
   try {
     inbound.ingestInboundBatch({ sessionId: f.id, batch: batch('a', '部署脚本在哪里') })
-    assert.ok(textOf(await continueStep(f, 2)).includes(entry.id))
+    assert.ok(displayedIds(f.id, (await continueStep(f, 2)).messages).includes(entry.id))
     inbound.ingestInboundBatch({ sessionId: f.id, batch: batch('b', '部署脚本在哪里') })
-    assert.ok(!textOf(await continueStep(f, 3)).includes(entry.id))
+    assert.ok(!displayedIds(f.id, (await continueStep(f, 3)).messages).includes(entry.id))
     inbound.ingestInboundBatch({ sessionId: f.id, batch: batch('c', '部署脚本在哪里') })
-    assert.ok(textOf(await continueStep(f, 4)).includes(entry.id))
+    assert.ok(displayedIds(f.id, (await continueStep(f, 4)).messages).includes(entry.id))
   } finally { state.updateSettings({ dedupeTurns: 16, globalEveryNTurns: 6 }) }
 })
 
@@ -172,7 +188,7 @@ test('real user inbox messages admitted on a later step work without a tool adap
   const decision = { kind: 'enter', messages: [user] }
   const out = await accept(f, await inject.injectForStep({ agent: f.agent, turn: 1, step: 7, decision }))
   assert.equal(out.messages[0], user, 'do not rewrite or disguise the producer message')
-  assert.ok(textOf(out).includes(entry.id))
+  assert.ok(displayedIds(f.id, out.messages).includes(entry.id))
   const again = await inject.injectForStep({ agent: f.agent, turn: 1, step: 8, decision })
   assert.equal(again, decision)
 })
@@ -297,7 +313,7 @@ test('retrieval errors stay fail-open, preserve the batch and use a retry delay'
     state.setSessionBinding(f.id, { inbound: { ...current.inbound, retryAt: null } })
     const entry = await saved(f)
     const out = await continueStep(f, 3)
-    assert.ok(textOf(out).includes(`[${entry.id}]`), 'the retried recall lands as a title card')
+    assert.ok(displayedIds(f.id, out.messages).includes(entry.id), 'the retried recall lands as a title card')
     assert.ok(textOf(out).includes('部署脚本'), 'the title is what the block carries')
     assert.ok(!textOf(out).includes('tools/deploy.ps1'), 'the body stays behind memu_private_recall')
     assert.equal(state.getSessionBinding(f.id).inbound.pending.length, 0)
@@ -366,7 +382,7 @@ test('restored pending batches drain on a first step even with no native user me
   state.flushState()
   state.clearCaches()
   const out = await continueStep(f, 1)
-  assert.ok(textOf(out).includes(entry.id))
+  assert.ok(displayedIds(f.id, out.messages).includes(entry.id))
   assert.equal(state.getSessionBinding(f.id).inbound.pending.length, 0)
 })
 
@@ -381,7 +397,7 @@ test('global cadence advances by external batches and not by tool-loop steps', a
     for (const [id, query, step] of [['g1', 'unrelated ordinary words', 2], ['g2', 'Unique Neptune Global', 3]]) {
       inbound.ingestInboundBatch({ sessionId: f.id, batch: batch(id, query) })
       const out = await continueStep(f, step)
-      if (step === 3) assert.ok(textOf(out).includes('gmem-transport'))
+      if (step === 3) assert.ok(displayedIds(f.id, out.messages).includes('gmem-transport'))
     }
     assert.equal(state.getSessionBinding(f.id).inbound.clock, 2)
     await continueStep(f, 4)
@@ -402,7 +418,7 @@ test('public event hooks recognize declared result metadata and record idle tran
     await handlers.get('session/event')(f.session, result('hook-tool', 'result', { memoryInbound: batch('hook-message', '部署脚本在哪里') }))
     const decision = { kind: 'enter', messages: [] }
     const out = await handlers.get('agent/pre-step')({ agent: f.agent, turn: 1, step: 2 }, async () => decision)
-    assert.ok(textOf(out).includes(entry.id))
+    assert.ok(displayedIds(f.id, out.messages).includes(entry.id))
     handlers.get('agent/status')({ agent: f.agent, status: 'idle' })
     assert.ok(state.getSessionBinding(f.id).lastAgentIdleAt)
     await handlers.get('session/event')(f.session, result('bad-tool', 'bad', { memoryInbound: { type: inbound.INBOUND_TYPE, version: 1 } }))

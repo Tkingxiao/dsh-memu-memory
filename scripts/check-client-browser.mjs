@@ -21,11 +21,12 @@ fs.mkdirSync(output, { recursive: true })
 state.updateSettings({ autoInstallEngine: false, sleepConsolidation: false, memoryMode: 'local' })
 const books = ['Browser A', 'Browser B'].map(name => state.createLibrary({ name, cwd: path.join(home, name) }))
 const managementBooks = []
+const exportOnly = process.argv.includes('--export-only')
 const managementOnly = process.argv.includes('--management-only')
 const engineOnly = process.argv.includes('--engine-only')
 const vectorOnly = process.argv.includes('--vector-only')
 const wallOnly = process.argv.includes('--wall-only')
-const reportFile = path.join(output, managementOnly ? 'recovery-ui-browser-orphan-report.json' : engineOnly ? 'engine-settings-browser-report.json' : vectorOnly ? 'model-buttons-browser-report.json' : wallOnly ? 'wall-pagination-browser-report.json' : 'recovery-ui-browser-report.json')
+const reportFile = path.join(output, exportOnly ? 'diagnostics-export-browser.json' : managementOnly ? 'recovery-ui-browser-orphan-report.json' : engineOnly ? 'engine-settings-browser-report.json' : vectorOnly ? 'model-buttons-browser-report.json' : wallOnly ? 'wall-pagination-browser-report.json' : 'recovery-ui-browser-report.json')
 const actionEntities = []
 const id = i => 'mem-ui-' + String(i).padStart(4, '0')
 for (const [bookIndex, book] of books.entries()) {
@@ -428,6 +429,55 @@ try {
       void response.json().then(body => replies.push({ method: response.request().postDataJSON().method,
         args: response.request().postDataJSON().payload, ...body.result })).catch(() => {})
     })
+    if (exportOnly) {
+      if (viewport.width < 500) await page.addInitScript(() => {
+        navigator.canShare = ({ files }) => files?.[0] instanceof File
+        navigator.share = async ({ files }) => {
+          if (window.rejectShare) throw new DOMException('Blocked', window.rejectShare)
+          window.sharedFile = { name: files[0].name, gesture: navigator.userActivation.isActive, text: await files[0].text() }
+        }
+      })
+      await page.goto(base + '#/settings/diagnostics')
+      await page.locator('.dshm-diag-facts').waitFor()
+      await page.evaluate(() => navigator.clipboard.writeText(''))
+      await page.getByRole('button', { name: '复制全部', exact: true }).click()
+      await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes('"redacted"'))
+      const copied = await page.evaluate(() => navigator.clipboard.readText())
+      const source = replies.findLast(row => row.method === 'getDiagnosticReport' && row.value?.text)?.value.text
+      assert.ok(source)
+      assert.equal(copied.replace(/\r\n/g, '\n'), source)
+      assert.equal(JSON.parse(copied).redacted, true)
+      assert.ok(!copied.includes(privateMarker) && !copied.includes(process.env.UI_BROWSER_API_KEY))
+      if (viewport.width < 500) {
+        const share = page.getByRole('button', { name: '分享或保存文件' })
+        await share.click()
+        await page.waitForFunction(() => window.sharedFile)
+        const file = await page.evaluate(() => window.sharedFile)
+        assert.equal(file.gesture, true)
+        assert.equal(file.text, source)
+        assert.match(file.name, /diagnostics-.*\.json$/)
+        await page.evaluate(() => { window.rejectShare = 'AbortError' })
+        await share.click()
+        assert.equal(await page.locator('[data-report-fallback]').count(), 0)
+        await page.evaluate(() => { window.rejectShare = 'NotAllowedError' })
+        await share.click()
+      } else {
+        const downloadEvent = page.waitForEvent('download')
+        await page.getByRole('button', { name: '下载脱敏报告', exact: true }).click()
+        const download = await downloadEvent
+        assert.equal(fs.readFileSync(await download.path(), 'utf8'), source)
+      }
+      const fallback = page.locator('[data-report-fallback] textarea')
+      await fallback.waitFor()
+      assert.equal(await fallback.inputValue(), source)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+      await fallback.scrollIntoViewIfNeeded()
+      await shot(page, `export-${viewport.width}`)
+      report.scenarios.push({ name: 'diagnostic-export', viewport, redacted: true, bytesMatch: true,
+        method: viewport.width < 500 ? 'simulated share, cancel and rejection' : 'download' })
+      await context.close()
+      continue
+    }
     if (managementOnly) {
       await checkOrphanManagement({ page, base, viewport, calls, write })
       await context.close()

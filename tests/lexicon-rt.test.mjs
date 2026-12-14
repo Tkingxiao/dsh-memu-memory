@@ -293,7 +293,8 @@ test('sensitive meaning/usage/examples/aliases/evidence never leave indexed auto
     process.env.DSH_MEMU_RT_INDEX = mode
     const automatic = scope.recallLexicon(f.binding(), 'quartz')
     assert.deepEqual(new Set(automatic.lexicon.map(hit => hit.termId)), new Set(['lex-sensitive', 'lex-legacy']))
-    const proposal = inject.injectLexiconTurn({ binding: f.binding(), sessionId: f.id, userTexts: ['quartz'], tokenBudget: 800 })
+    assert.equal(inject.injectLexiconTurn({ binding: f.binding(), sessionId: f.id, userTexts: ['quartz'], tokenBudget: 800 }).text, '')
+    const proposal = inject.injectLexiconTurn({ binding: f.binding(), sessionId: f.id, userTexts: ['Pause'], tokenBudget: 800 })
     const anchor = inject.buildLexiconAnchor(f.binding()).text
     for (const output of [JSON.stringify(automatic), JSON.stringify(proposal), anchor]) {
       assert.doesNotMatch(output, /meaning-marker|usage-marker|example-marker|alias-marker|evidence-marker|SecretSurfaceMarker|lex-secret/)

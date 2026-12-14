@@ -11,6 +11,7 @@ process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
 
 const state = await import('../lib/state.js')
+const { displayedIds } = await import('./displayed-refs.mjs')
 const memory = await import('../lib/memory.js')
 const inject = await import('../lib/inject.js')
 const budget = await import('../lib/budget.js')
@@ -283,7 +284,7 @@ test('the hint ships in the same plugin message as the recall block', async () =
   assert.equal(out.messages.length, 2)
   assert.equal(out.messages[1].source.kind, 'plugin:dsh-memu-memory', 'memory follows the human turn')
   const text = out.messages[1].content[0].text
-  assert.ok(text.includes('[mem-fresh-message]'))
+  assert.ok(displayedIds(agent.session.header.id, text).includes('mem-fresh-message'))
   assert.equal((text.match(/<memory-freshness>/g) || []).length, 1)
   assert.ok(text.indexOf('<memory-freshness>') > text.lastIndexOf('</memory-context>'))
   assert.equal(state.getSessionBinding('chain-freshness-message').lastRecallError, undefined)

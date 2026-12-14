@@ -218,8 +218,10 @@ test('dates, cues and reminder limits discard other domains before selecting ent
     assert.deepEqual(rows.map(row => row.id), ['mem-reminder-rp'])
   }
   assert.deepEqual(inject.buildAnniversary(f.sessionId, f.binding, now).ids, ['mem-reminder-rp'])
-  assert.deepEqual(inject.buildOpenLoopNudge(f.binding, state.getSettings(), f.sessionId, { now }).ids, ['mem-reminder-rp'])
+  assert.deepEqual(inject.buildOpenLoopNudge(f.binding, state.getSettings(), f.sessionId, { now }).ids, [], 'dated commitments have a dedicated reminder')
   assert.deepEqual(inject.buildCommitmentNudge(f.binding, state.getSettings(), f.sessionId, { now }).ids, ['mem-reminder-rp'])
+  for (const domain of ['coding', 'rp']) seed(f.libraryId, 'mem-undated-' + domain, { domain, openLoop: true })
+  assert.deepEqual(inject.buildOpenLoopNudge(f.binding, state.getSettings(), f.sessionId, { now }).ids, ['mem-undated-rp'])
   // A session-less maintenance scan still inspects the complete library.
   assert.deepEqual(overdueOpenCommitments({ ...opts, sessionId: null, limit: 10 }).map(row => row.id).sort(),
     ['mem-reminder-coding', 'mem-reminder-rp'])

@@ -23,6 +23,8 @@ const SAMPLE = {
   autoReviewAnchors: false,
   expiredDraftRetentionDays: 7,
   openLoopRemindDays: 14,
+  overdueCommitmentRemindDays: 4,
+  expiredShortTermRecallDays: 0,
   freshnessHint: false,
   freshnessDays: 90,
   crossLibraryRecall: true,
@@ -63,8 +65,10 @@ test('each new setting is writable through setSettings', async () => {
 })
 
 test('the numeric settings clamp to their documented domain instead of vanishing', async () => {
-  const low = await rpc.dispatch({}, 'setSettings', { patch: { openLoopRemindDays: 0 } })
+  const low = await rpc.dispatch({}, 'setSettings', { patch: { openLoopRemindDays: 0, overdueCommitmentRemindDays: 0, expiredShortTermRecallDays: 90 } })
   assert.equal(low.openLoopRemindDays, 1)
+  assert.equal(low.overdueCommitmentRemindDays, 1)
+  assert.equal(low.expiredShortTermRecallDays, 30)
   const high = await rpc.dispatch({}, 'setSettings', { patch: { freshnessDays: 999999 } })
   assert.equal(high.freshnessDays, 3650)
 })

@@ -24,8 +24,8 @@
  *   GET  /v1/models             (also /models)
  *   GET  /health                (liveness only)
  *
- * The SSE reply is deliberately plain text: it never claims a tool call, so a
- * measurement run cannot turn into a fake tool round.
+ * The CLI and default measurement runs only send plain text. An isolated host
+ * fixture can explicitly supply a tool call to exercise a real tool round.
  */
 import fs from 'node:fs'
 import http from 'node:http'
@@ -367,6 +367,7 @@ function nowIso() {
  * @param {number} [options.port] TCP port; 0 asks the OS.
  * @param {string} [options.model] Model id to advertise.
  * @param {string} [options.reply] Plain-text assistant reply.
+ * @param {(body: object) => object|null} [options.toolCallFor] Optional chat-completions tool call for an isolated fixture.
  * @param {string|null} [options.log] JSONL path to append; null disables it.
  * @returns {Promise<{url:string,port:number,model:string,log:string|null,server:http.Server,close:()=>Promise<void>}>}
  */
@@ -382,7 +383,7 @@ export async function startMockLlm(options = {}) {
   const attempts = requestedPort === 0 ? 8 : 1
   for (let attempt = 1; ; attempt += 1) {
     const server = http.createServer((req, res) => {
-      void handleRequest({ req, res, state, model, reply, log })
+      void handleRequest({ req, res, state, model, reply, log, toolCallFor: options.toolCallFor })
     })
     const actualPort = await listenOn(server, requestedPort)
     // 显式指定的端口一律尊重（测试里要用它复现 EADDRINUSE）；只有 OS 随机分配的
@@ -440,7 +441,7 @@ function closeServer(server) {
   })
 }
 
-async function handleRequest({ req, res, state, model, reply, log }) {
+async function handleRequest({ req, res, state, model, reply, log, toolCallFor }) {
   const url = new URL(req.url || '/', 'http://127.0.0.1')
   const pathname = url.pathname
 
@@ -511,6 +512,9 @@ async function handleRequest({ req, res, state, model, reply, log }) {
   }
 
   try {
+    const call = toolCallFor?.(body)
+    const finishReason = call ? 'tool_calls' : 'stop'
+    if (call) reply = ''
     if (body.stream === false) {
       const completion = {
         id,
@@ -519,8 +523,8 @@ async function handleRequest({ req, res, state, model, reply, log }) {
         model: analysis.model,
         choices: [{
           index: 0,
-          message: { role: 'assistant', content: reply },
-          finish_reason: 'stop',
+          message: { role: 'assistant', content: reply, ...(call ? { tool_calls: [call] } : {}) },
+          finish_reason: finishReason,
         }],
         usage: {
           prompt_tokens: 0,
@@ -539,13 +543,13 @@ async function handleRequest({ req, res, state, model, reply, log }) {
       })
       const base = { id, created, model: analysis.model }
       if (writeSse(res, completionChunk({ ...base, delta: { role: 'assistant', content: '' } }))) frames.sent += 1
-      for (const text of splitReply(reply)) {
+      const deltas = call ? [{ tool_calls: [{ index: 0, ...call }] }] : splitReply(reply).map(content => ({ content }))
+      for (const delta of deltas) {
         if (aborted.value || res.destroyed) break
-        if (writeSse(res, completionChunk({ ...base, delta: { content: text } }))) frames.sent += 1
+        if (writeSse(res, completionChunk({ ...base, delta }))) frames.sent += 1
       }
       if (!aborted.value && !res.destroyed) {
-        // Explicit stop; no tool_calls are ever fabricated.
-        writeSse(res, completionChunk({ ...base, delta: {}, finishReason: 'stop' }))
+        writeSse(res, completionChunk({ ...base, delta: {}, finishReason }))
         frames.sent += 1
         res.write('data: [DONE]\n\n')
         res.end()

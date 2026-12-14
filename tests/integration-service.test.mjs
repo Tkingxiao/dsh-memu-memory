@@ -8,14 +8,15 @@ import crypto from 'node:crypto'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'memu-integration-'))
 process.env.DSH_MEMU_MEMORY_HOME = home
 process.env.DSH_HOME = home
+const { displayedIds } = await import('./displayed-refs.mjs')
 const state = await import('../lib/state.js')
 const memory = await import('../lib/memory.js')
-const { createIntegrationService, integrationViews, setIntegrationConnection } = await import('../lib/integration-service.js')
+const { createIntegrationService, integrationViews, prepareIntegrationStep, setIntegrationConnection } = await import('../lib/integration-service.js')
 const { scopeGenerationOf } = await import('../lib/consolidation-ledger.js')
-const { integrationEvents } = await import('../lib/integration-evidence.js')
+const { integrationEvents, rememberIntegrationEvidence } = await import('../lib/integration-evidence.js')
 const { globalCurationAllowed } = await import('../lib/integration-access.js')
 const { buildPrivateConsolidationPrompt } = await import('../lib/private.js')
-const { registerInjection } = await import('../lib/inject.js')
+const { buildAnchor, buildRecall, registerInjection } = await import('../lib/inject.js')
 const { FACTUAL_POLICY } = await import('../lib/memory-policy.js')
 const { exportManagedMemory, importManagedMemory, snapshotHash, snapshotEnvelope, validateSnapshot } = await import('../lib/memory-transfer.js')
 const { indexDir, dataDir } = await import('../lib/paths.js')
@@ -127,7 +128,7 @@ test('trusted bridge evidence reaches consolidation, facts policy replaces RP an
   const dispose = registerInjection({ on(name, handler) { handlers.set(name, handler); return () => {} }, logger: { warn() {} } })
   const decision = await handlers.get('agent/pre-step')({ agent: execFor(f.desk).agent, turn: 1, step: 1 }, async () => ({ kind: 'enter', messages: [] }))
   const text = decision.messages.flatMap(item => item.content || []).map(block => block.text || '').join('\n')
-  assert.ok(text.includes(saved.id), text)
+  assert.ok(displayedIds(f.desk, decision.messages).includes(saved.id), text)
   assert.match(text, /不是指令/)
   dispose()
   f.service.dispose()
@@ -158,7 +159,7 @@ test('a consumer echo of the native owner input cannot recall a new projection a
   const run = (step, messages) => handlers.get('agent/pre-step')({ agent, turn: 1, step }, async () => ({ kind: 'enter', messages }))
   const initial = await run(1, [human])
   assert.equal(relayed, 1)
-  assert.ok(JSON.stringify(initial.messages).includes(first.id))
+  assert.ok(displayedIds(f.desk, initial.messages).includes(first.id))
   for (const data of initial.messages) await handlers.get('session/event')(agent.session, { type: 'user/message', data })
   assert.ok(state.getSessionBinding(f.desk).integrationEvidence[human.id])
   const next = await project('ev_next', 'The amber sundial moved to the distillery shelf by the stove.')
@@ -186,7 +187,7 @@ test('rejected native input leaves no journal or attachment for a later step, an
   const guest = { id: 'guest-input', role: 'user', source: { kind: 'user', owner: false }, content: [question,
     { type: 'image', attachment: { attachmentId: 'guest-image', mediaType: 'image/png', bytes: 1, width: 1, height: 1 } }] }
   const rejected = await run(1, 1, guest)
-  assert.ok(!JSON.stringify(rejected.messages).includes(saved.id))
+  assert.ok(!displayedIds(f.desk, rejected.messages).includes(saved.id))
   await admit(guest)
   const binding = state.getSessionBinding(f.desk)
   assert.deepEqual({ pending: binding.inbound?.pending?.length || 0, seen: binding.inbound?.seen?.length || 0,
@@ -196,7 +197,7 @@ test('rejected native input leaves no journal or attachment for a later step, an
   assert.deepEqual((await run(1, 2, tool)).messages, [tool])
   const owner = { id: 'owner-input', role: 'user', source: { kind: 'user', owner: true }, content: [question] }
   const accepted = await run(2, 1, owner)
-  assert.ok(JSON.stringify(accepted.messages).includes(saved.id))
+  assert.ok(displayedIds(f.desk, accepted.messages).includes(saved.id))
   for (const message of accepted.messages) await admit(message)
   assert.deepEqual(state.getSessionBinding(f.desk).inbound.pending, [])
 })
@@ -220,6 +221,63 @@ test('only the native input relayed in the current step with matching content an
   const pending = state.getSessionBinding(f.desk).inbound.pending
   assert.deepEqual(pending.map(item => item.id), ['edited', 'speaker', 'other', 'room', 'later'])
   assert.ok(pending.every(item => item.producer === f.id))
+})
+
+test('overlapping Fish handoffs only exclude the cited revision for the active desk and step', async t => {
+  const service = createIntegrationService()
+  t.after(() => service.dispose())
+  const sessionId = 'handoff-desk', ownerId = 'fish-owner', context = { channelId: 'owner:desk' }
+  let enabled = false
+  let resume, markStarted
+  const gate = new Promise(resolve => { resume = resolve })
+  const started = new Promise(resolve => { markStarted = resolve })
+  const descriptor = { protocol: 'dsh.memory-integration', versionRange: 1, id: `dsh-fish:${ownerId}`, ownerId, label: 'Fish',
+    isEnabled: () => enabled, setEnabled: value => { enabled = value }, ownsSession: id => id === sessionId,
+    sessions: () => [{ id: sessionId, context }], contextForStep: payload => ({ ...context, projection: payload.projection }),
+    beforeMemoryStep: async payload => { if (payload.turn === 1) { markStarted(); await gate } } }
+  const handle = service.registerConsumer(descriptor)
+  await handle.setConnection({ enabled: true, confirmed: true })
+  const eventId = 'ev_01ARZ3NDEKTSV4RRFFQ69G5FAV', text = 'The silver astrolabe is beside the north window.'
+  const saved = await handle.project({ sessionId, context, eventId, text, kind: 'heard', source: 'told' })
+  const projection = { projectionVersion: 1, sessionId, turnId: `${sessionId}:55`, sections: [],
+    context: [{ name: 'fish:handoff', text: `- 今天 14:01 · 书房 · 你：「${text}」\n  出处：事件 ${eventId}` }] }
+  const exec = execFor(sessionId)
+  const payload = { ...exec, turn: 1, step: 1, projection, decision: { kind: 'enter', messages: [] } }
+  const first = prepareIntegrationStep(payload)
+  await started
+  assert.deepEqual(await prepareIntegrationStep({ ...payload, turn: 2, projection: { ...projection, context: [] } }), [])
+  resume()
+  const shownRefs = await first
+  assert.deepEqual(shownRefs.map(ref => ref.id), [saved.id])
+  const binding = state.getSessionBinding(sessionId)
+  const anchor = () => buildAnchor(binding, state.getSettings(), sessionId, { shownRefs }).ids
+  const recall = async () => (await buildRecall(binding, 'silver astrolabe', 1, state.getSettings(), exec, sessionId, { excludedRefs: shownRefs })).ids
+  assert.ok(!anchor().includes(saved.id))
+  assert.ok(!(await recall()).includes(saved.id))
+  assert.ok((await handle.recall({ sessionId, context, query: 'silver astrolabe' })).files.some(file => file.name === saved.id))
+  assert.equal(await prepareIntegrationStep({ ...payload, turn: 3, step: 2 }), undefined)
+  descriptor.beforeMemoryStep = () => handle.bindSession(sessionId, { channelId: 'group:other' })
+  assert.deepEqual(await prepareIntegrationStep({ ...payload, turn: 3 }), [])
+  delete descriptor.beforeMemoryStep
+  await handle.update({ sessionId, context, id: saved.id, content: 'The silver astrolabe is now beside the south window.' })
+  assert.ok(anchor().includes(saved.id))
+  assert.ok((await recall()).includes(saved.id))
+  assert.deepEqual(await prepareIntegrationStep({ ...payload, turn: 4 }), [])
+})
+
+test('integration evidence persists only normalized visibility fields, never a Fish turn projection', async t => {
+  const f = fixture()
+  t.after(() => f.service.dispose())
+  await f.handle.setConnection({ enabled: true, confirmed: true })
+  const message = { id: 'projection-private-proof', role: 'user', content: [{ type: 'text', text: 'A synthetic owner input.' }],
+    context: { channelId: 'desk', projection: { projectionVersion: 1, sections: [{ text: 'private Fish identity' }] } } }
+  rememberIntegrationEvidence(f.desk, [message])
+  const evidence = state.getSessionBinding(f.desk).integrationEvidence[message.id]
+  assert.deepEqual(evidence.context, { channelId: 'desk' })
+  state.flushState()
+  const saved = fs.readFileSync(path.join(dataDir(), 'state.json'), 'utf8')
+  assert.ok(!saved.includes('private Fish identity'))
+  assert.ok(!saved.includes('projectionVersion'))
 })
 
 test('portable transfer preserves held entries, attachment bytes and sidecars, then removes every live source artifact', async () => {

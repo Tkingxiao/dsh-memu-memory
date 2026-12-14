@@ -103,6 +103,7 @@ registerHooks({
 
 const state = await import(new URL('lib/state.js', REPO_URL))
 const inject = await import(new URL('lib/inject.js', REPO_URL))
+const { resolveShortMemoryRef } = await import(new URL('lib/short-refs.js', REPO_URL))
 const mock = await import(new URL('scripts/mock-llm.mjs', REPO_URL))
 
 const SESSION = 'sim-session'
@@ -236,7 +237,11 @@ for (let turn = 1; turn <= parsed.turns; turn += 1) {
   for (const message of messages.filter((item) => !known.has(item))) {
     if (recallProbeId && message.source?.kind === 'plugin:dsh-memu-memory') {
       for (const block of textOf(message).matchAll(/<memory-context\b[^>]*>([\s\S]*?)<\/memory-context>/g)) {
-        if (block[1].includes(`[${recallProbeId}]`)) recallProbeDelivered = true
+        for (const [, label] of block[1].matchAll(/^- (?:[A-Z] )?\[(M[1-9]\d*|mem[-_][a-z0-9_-]+)\]/gim)) {
+          if (!block[0].startsWith('<memory-context scope="private"')) continue
+          const ref = resolveShortMemoryRef(SESSION, label, 'private')
+          if (ref ? ref.id === recallProbeId && ref.libraryId === libraryId : label === recallProbeId) recallProbeDelivered = true
+        }
       }
     }
     const analysis = mock.analyzeMessage({ role: 'user', content: textOf(message) })

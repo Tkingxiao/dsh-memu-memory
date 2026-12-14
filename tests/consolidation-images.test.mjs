@@ -149,7 +149,7 @@ async function imageFixture(runner, scenario, count = 5) {
             written.push(saved.id)
           }
           const events = [
-            { seq: childEvents.length, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Image review completed.' }] } } },
+            { seq: childEvents.length, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'no_value' }] } } },
             { seq: childEvents.length + 1, type: 'turn/end', data: { turn: sent.length, reason: { kind: 'completed' } } },
           ]
           childEvents.push(...events)

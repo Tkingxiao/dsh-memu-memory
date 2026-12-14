@@ -59,6 +59,17 @@ function workerExec(libraryId) {
   return { agent: { session: { header: { id: sessionId } } } }
 }
 
+test('automatic entity review skips mixed visibility references but leaves the manual candidate available', () => {
+  const { libraryId, sourceId, targetId } = fixture('mixed-visibility')
+  const exec = workerExec(libraryId)
+  const options = { libraryId, exec, reviewState: 'model', blockedReviewKeys: new Set() }
+  addEvidence(libraryId, sourceId, targetId)
+  assert.equal(graph.suggestEntityMerges(options).items.length, 1)
+  addEvidence(libraryId, sourceId, targetId, { hidden: true })
+  assert.equal(graph.suggestEntityMerges(options).items.length, 0)
+  assert.equal(graph.suggestEntityMerges({ libraryId }).items.length, 1)
+})
+
 test('a real RPC decision persists, removes the actual pair and can restore it in reverse order', async () => {
   const args = fixture('persist')
   const before = graph.graphExport(args.libraryId)

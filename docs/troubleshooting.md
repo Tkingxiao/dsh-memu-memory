@@ -328,13 +328,17 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **守卫**：`tests/freshness.test.mjs`（三信号真值表、缺字段/NaN 不命中、一次性过期 vs 年度日期）+ `tests/injection-chain.test.mjs`（命中出、全基线不出、`anchor-only` 不出、开关关不出）。
 
+**短编号失效或仍显示完整 ID。** `M1`、`[M1]` 只在原会话的原作用域有效。切换作用域后请在当前会话重新检索。跨库命中只能读，不能用短号改写。若新记忆持续显示完整 ID，检查 `lastRecallError` 是否记录 `memory references unavailable`，排查状态文件读写。旧完整 ID 仍可用。守卫见 `tests/short-refs-state.test.mjs` 与 `tests/short-refs-tools.test.mjs`。
+
 ### 3.23 实体合并的疑问与风险（S9 图谱）
 
 **症状**：节点图里两个人名指同一个人；或者合并后担心「链接改了、记忆是不是丢了」。
 
 **落点**：候选来自 `suggestEntityMerges`（纯读，同 `kind` + 包含/编辑距离，上限20）。未裁决项自动复用对应会话的模型和整理执行器处理；有证据才合并/排除，不确定才 `hold`。人工操作仍须两次点击确认。合并改的是**指向**：来源实体的名字进别名（cap30，超出在回执里明说）、私有索引链接改指主节点、关系快照按端点对重键（冲突保留主节点侧）。**记忆正文与条数不变**，`docs/memory-semantics.md` §8.14 是口径；回执数字来自返回值。
 
-**待 AI 处理太多 / 只能逐库找候选**：记忆页默认可看全部库，候选和图谱管理行都标所属库。自动任务服从空闲整理开关，等待对应会话空闲，每批4对、每轮2任务；失败在 binding 的 `lastEntityReviewError` 留信号并退避。模型未实际保存裁决不能算成功；原 `hold` 的证据未变化时不重复提交，正文/关系证据变化后才重开。侧边栏只提醒人工 `hold`。守卫：`tests/entity-review.test.mjs`、`tests/consolidation-fork.test.mjs` 与 `tests/client-pagination.test.mjs`。
+**实体自动裁决失败，将退避重试。** `entity-review-tools-missing` 表示子会话缺少候选或裁决工具，插件会在模型派发前中止。仅提供 `get(name, agent)` 的注册表也会逐个探测。`entity-review-not-settled` 表示仍有候选未能核验已保存的裁决。模型口头表示已处理、改名或候选不再可见都不能证明已完成。暂停的候选仍可在记忆页人工处理，暂停本身不会生成 `hold`，也不影响普通整理的检查点。
+
+**待 AI 处理太多 / 只能逐库找候选**：记忆页默认可看全部库，候选和图谱管理行都标所属库。自动任务服从空闲整理开关，等待对应会话空闲，每批4对、每轮2任务；失败在 binding 的 `lastEntityReviewError` 留信号并退避。同一记忆库的会话共享候选退避，连续三次没有检测到持久裁决就暂停该候选，等待人工处理或证据指纹变化。实体复核 fork 会在子作用域重新验证并挂载 `memu_private_entity_merge_suggest` / `memu_private_entity_merge_decide`；父会话只有 remember/update 工具时，不再误以为实体裁决工具可用。模型未实际保存裁决不能算成功；原 `hold` 的证据未变化时不重复提交，正文/关系证据变化后才重开。侧边栏只提醒人工 `hold`。守卫：`tests/entity-review.test.mjs`、`tests/consolidation-fork.test.mjs` 与 `tests/client-pagination.test.mjs`。
 
 想回退只能靠备份：`lib/backup.js` 的既有导出/备份路径，合并本身没有 undo。
 
@@ -778,7 +782,7 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **根因**：RRF 名次归一弱化词法原始分差；仅以完整消息词法分判断层又可能把回复样板当主题。折叠代表若丢失词法证据、或跨库去重后仍使用已删除条目的 topLex，会错误处罚最终候选。
 
-**处理**：`lexical` 保留原始查询分值，`lexicalEvidence` 对可识别的 QQ 包装和纯回复风格指令单独计主题证据，不改变语义请求；清理保留标识符、URL、小数与换行，日期加权不计入主题证据。断层门槛仍为 ≥24 且 ≥第二名4倍；系数取 `max(零证据底线, sqrt(证据/topLex))`，少量词法证据不会更差。只有最终保留的候选参与判定；同事实代表继承词法证据和每路最佳 rank。跨库按复合 `[libraryId,id]` 身份合并（§8.15），两库同 id 是两条事实、各自持有统一语料里的证据，不互相借用；外库强命中是真实候选而不是被替换掉的幽灵。
+**处理**：`lexical` 保留原始查询分值，`lexicalEvidence` 对可识别的转录头和纯回复风格指令单独计主题证据，不改变语义请求；清理保留标识符、URL、小数与换行，日期加权不计入主题证据。断层门槛仍为 ≥24 且 ≥第二名4倍；系数取 `max(零证据底线, sqrt(证据/topLex))`，少量词法证据不会更差。只有最终保留的候选参与判定；同事实代表继承词法证据和每路最佳 rank。跨库按复合 `[libraryId,id]` 身份合并（§8.15），两库同 id 是两条事实、各自持有统一语料里的证据，不互相借用；外库强命中是真实候选而不是被替换掉的幽灵。
 
 **单次折减**：库内、跨库和有效候选阶段都保留 `fusion.rawRetrievalScore`。外层从未折减排名重新融合，有效候选过滤后重算一次，不把前一阶段系数连乘。`fusion.lexicalDominant`、`lexicalDominantId`、`lexicalDiscount`、`dominanceStage` 以及结果的 `fusion.lexicalDominance` 显示触发来源和实际系数；被过滤条目不能继续施加折减。
 
@@ -920,17 +924,17 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 ### 3.48 欠账一直提醒却不结案 / 过期草稿越积越多
 
-**症状**：`[commitment]` 卡每天还在提示"已逾期 N 天"，但库里那条 `commitment.status` 一直是 `open`；或者归档视图里的 `expired` 草稿越积越多，召回又永远看不到它们。
+**约定为何仍未结案？** 截止时间只决定提醒时间。整理时，`[memory-catalog]` 后的欠账列表最多列 8 条已逾期的约定。整理依据可核验的用户证据更新 `commitment.status` 为 `done`、`cancelled` 或 `expired`。证据不足时保持 `open`。仅凭过期、提醒或助手自述无法自动结案。
 
-**落点**：这是两条"只提醒不结案"的链。承诺逾期只有注入提醒（`dueCommitments` 与 overdue 兜底腿），整理提示词只教"写 `commitment`"，没教"按证据结案"，于是欠账永远 open。短期草稿过期只改 `status=expired` 退出召回（`isMemoryEligible` 的即时拦截 + `expireShortTerm` 清扫），注释里的"保留供升级"没有期限——`expired` 草稿会永久占索引，只能人工删。
+**怎样核对提醒时间？** 会话在首次逾期时即可提醒。检查当前绑定的 `openLoopRemindedAt` 和「逾期约定复提间隔」`overdueCommitmentRemindDays`（默认 3 天）。逾期第 15 天起至少间隔 7 天，第 31 天起至少间隔 14 天。旧设置 `openLoopRemindDays` 仍用于普通带日期的未完事项。周期检查 `runOverdueReviewPass` 在逾期满 3 天后才写「欠账待结案」活动，时间记录在 `cycle.overdueReviewAt`，与会话提醒分开，周期任务不改状态。
 
-**现在（1.4.1 起）**：`[memory-catalog]` 后带**欠账单列**（`overdueOpenCommitments`，最多 8 条），整理页与 worker 任务书要求"先清欠账再查过时"——open 且已过 `due_at` 的承诺按本窗证据写 `done`/`cancelled`/`expired`，没有证据就保留并写明仍欠着；`valid_to` 已过或已被明确取代的旧条目改 `status=archived` 或补正窗口。周期兜底只提示：`runOverdueReviewPass` 对逾期 ≥7 天的 open 承诺写一条 `check` 活动日志（同一条 7 天内不重复，节流表在 `state.cycle.overdueReviewAt`），**不改 status**；过期草稿在 TTL 之后再留 30 天，由 `archiveExpiredDrafts` 改标 `archived`（不删除，正文仍可升回 `long_term`）。assistant 自主归档仍需用户明确授权；获授权的多条归档应走 `memu_private_update(action=archive, ids=[...])` 单次批量提交，assistant 自己拟定的计划不构成授权。插件按 TTL 自动归档是独立的固定保留规则。口径见 `docs/memory-semantics.md` §8.9。
+**过期后为什么还有标题，或一直没归档？** 到 `expiresAt` 后，普通检索、精确读取和锚点都看不到草稿正文。默认 3 天内，真实用户消息再次提到相关话题时，可回顾当前库一条标为已过期的标题。在「短期记忆过期回顾期」把 `expiredShortTermRecallDays` 设为 0 即可关闭。未结案的显式承诺会单独提醒约定内容，并阻止这条草稿自动归档。结案后按原过期时间检查保留期，归档仍保留正文，可升回 `long_term`。搜索「过期草稿归档」可核对处理结果。
 
-**怎么确认**：活动日志搜「欠账待结案」「过期草稿归档」；`state.json` 的 `cycle.overdueReviewAt` 是节流表；承诺是否结案只看 `commitment.status`（应被整理改成 `done`/`cancelled`/`expired`，周期任务永远不动它）。想让某条提前结案，直接让 agent 调 `memu_private_update` 或整理一次。
+助手归档仍需用户明确授权，获授权后多条归档可用 `memu_private_update(action=archive, ids=[...])`。插件按 TTL 自动归档遵循独立保留规则，详见 `docs/memory-semantics.md` §8.9 和 §8.14。
 
 **周期与保留期（2026-12-11）**：没有独立深夜任务，宿主运行时每五分钟执行。长期记忆基础半衰 14 天仅影响强度，不触发归档；短期默认 72 小时到期，过期后再保留 30 天。设置中的「过期草稿保留天数」可缩短后一个窗口。每天一次「生命周期检查」包含零变更与跳过计数，`cycle.lastLifecycleCheck` 留最近时间；处理成功才记变化。2026-12-11 实库最早一批过期于 11 月 16 日，按 30 天规则到 12 月 16 日才满足归档条件。维护账本里的 snapshot-unavailable、needs_confirmation、unchanged-evidence 是其它资格或证据问题，缩短衰减不能消除它们。
 
-**守卫**：`tests/stale-maintenance.test.mjs` —— 保留期归档（旧的归档、窗口内不动、legacy 回退 `expiresAt`、活草稿不碰）、逾期判定门槛（open/逾期天数/marginalized/done）、周期提示只写一次且不改状态、目录欠账单列包含 id/due/天数/对象。
+**守卫** `tests/short-term.test.mjs`、`tests/stale-maintenance.test.mjs`、`tests/reminder-fairness.test.mjs` 覆盖回顾资格、未结案保护、归档和两种提醒节奏。
 
 ### 3.49 引擎安装卡在 installing 几天不动（current=none）
 
@@ -1095,11 +1099,15 @@ port 入口固定受限读取，secret、context/knownBy 边界和不具备读�
 
 **重复入站**。宿主和集成服务可能在同一步传入同一条原文。如果首步只结清其中一条，遗留副本可能在工具返回后经 `injectInboundForStep()` 触发普通召回。排查时要核对原始消息编号和队列，即使未看到重复的记忆编号，也可能是已投放编号去重生效。
 
+**Fish 交接重复**。若当前 Fish 提供只读 `projectionVersion: 1`，MemU 只去掉与首步投影中相邻 `出处：事件 ev_*` 和交接说话方原文同时精确匹配、且属于同一主人及书房的条目。首步尚未出现的交接页、无出处、正文有变化或投影版本未知时保持原召回行为。被 Fish 引用的 `ev_*` 不会传播到另一条 MemU 记忆作为排除条件；新事件仍可出现。
+
 MemU 1.5.1 会在当前回调中核对授权范围、会话、消息与批次编号、内容块、频道和说话人。完全一致的原文副本共用宿主入站记录，首步接纳后仍保留整理证据。独立的人类消息批次照常处理。若内容经过拼接或截断，先核对两边的内容块是否仍完全一致。
 
 **中途补充的默认条件**。`collectMidTurnEvidence()` 只统计工具结果，同一批次内去重，每条最多计 2000 字符。累计达到 3 个结果或 6000 字符才可能出现提示卡，正文召回还须同时达到 6 个结果和 15000 字符。普通 `runtime-context` 和技能目录不参与计分或查询。若 Step 2 确有中途补充标记，核对运行副本及当时的 `midTurnMinSteps`、`midTurnMinUnits`、`midTurnMinChars`、`midTurnFullUnits`、`midTurnFullChars`。
 
-**回归验证**。`tests/integration-service.test.mjs` 断言首步召回真实记忆编号、保留整理证据、清空原文副本，并在另一条新记忆已可检索时验证工具步骤没有追加记忆。`tests/injection-chain.test.mjs` 覆盖默认步距和长 `runtime-context` 与工具结果同批时的证据筛选。
+**回归验证**。`tests/integration-service.test.mjs` 断言首步召回真实记忆编号、保留整理证据、清空原文副本，并在另一条新记忆已可检索时验证工具步骤没有追加记忆。`tests/injection-chain.test.mjs` 覆盖默认步距和长 `runtime-context` 与工具结果同批时的证据筛选。Fish 投影回归见 `tests/fish-projection.test.mjs` 和 `scripts/check-fish-integration.mjs --require-projection-v1`。
+
+`node scripts/check-fish-live-host.mjs --require-native-recall` 使用隔离配置验证默认行为。对已合入 Fish #240 的版本，加 `--require-fish-cue` 会在隔离配置中启用 `withExternalMemory`，验证未在身份段完整展示的判断与 MemU 召回同时出现在首步。两种模式都检查工具返回后双方没有重复投放。
 
 ### 3.57 worker 退役后永久撞旧编号、维护只报 review-failed（2026-12-06）
 
@@ -1116,3 +1124,10 @@ MemU 1.5.1 会在当前回调中核对授权范围、会话、消息与批次编
 **领域选择命中范围**：弹窗与侧边栏的领域行使用非 label 容器，select 有独立可访问名称；收窄控件宽度本身挡不住外层 label 转发空白点击。`scripts/check-scope-diagnostics-browser.mjs` 使用真实浏览器验证空白/提示区域不聚焦、不展开领域控件，并验证词典跨库切换及写入无 403、错误会话凭据仍被服务端拒绝。
 
 先核对客户端的新旧会话闸：首次非空列表里的已有内容会话属于历史基线，绑定缺字段或开关不同都不能让它进入弹窗 RPC；观察到空白或基线后新增的会话才可询问。否则把「没选过域」当成「新会话」，就会升级后重问所有老会话。合格的新会话再看 `getSessionPromptState`：`shouldPrompt:false` 表示文件夹两层关闭；`newSessionPromptDismissed` 只在会话或文件夹已定好范围时静默套默认值，不能覆盖明确开关。`domainSource:'chosen'` 作为已答凭据，不靠字段缺失判断新旧。`tests/new-session-gate.test.mjs` 覆盖已开/已关/无绑定的老会话、首次异步列表、首条消息竞态、插件新增会话及已有选择保留；桌面浏览器脚本同时断言历史会话无 RPC、无弹窗、无绑定变化。
+
+
+### 整理提示工具不可用或模型在续写对话
+
+先对照子会话的 `request/header.tools`、模型返回的工具调用和库中实际落盘的 ID。宿主声明工具并不能证明中间适配器已转发。`dsh-agy-link@0.6.110` 的反向 MCP 桥接默认关闭。使用该路线时检查 `mcpBridge` 及 `mcpToolAllowlist` 是否允许记忆写入工具。也可以在记忆维护中指定支持工具的模型。插件不会自行更换服务商或提升权限。
+
+`tools-unavailable` 即使缺少任务 ID 也会保留为失败，有冲突的身份仍会拒绝。子会话未调用工具且续写父对话时不结算，也不认领并发写入。自动整理对缺工具的会话和路线组合暂停 24 小时。Antigravity 明确报告缺工具时，同一路线另暂停 6 小时。手动尝试可以复核修复结果，切换可用路线可继续处理。失败不推进游标。模型输出被截断时检查宿主的输出限制。`low` 是思考强度，无法保证输出长度。

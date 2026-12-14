@@ -17,7 +17,7 @@ const graph = await import('../lib/graph.js')
 const { snapshotHash } = await import('../lib/consolidation-snapshot.js')
 const forkModel = await import('../lib/fork-model.js')
 const { dataDir, setWarnSink } = await import('../lib/paths.js')
-const { retireWorker, restrictWorkerTools } = await import('../lib/worker-pool.js')
+const { retireWorker, restrictWorkerTools, ensureEntityReviewTools } = await import('../lib/worker-pool.js')
 const { CORE_WRITE_TOOLS, WORKER_TOOL_ALLOW } = await import('../lib/consolidation-worker.js')
 const { requestPrivateConsolidation, isConsolidating, consolidationWaitBudget, CONSOLIDATION_WAIT_POLICY, CONSOLIDATION_WINDOW_EVENTS, isEffortRefused, markEffortRefused, effortRefusalOf, compactSeedEvents, selectConsolidationWindow, selectTailTurnWindow, mustCoverCandidates, mergeMustCover, candidateCovered, seedLimitsFor } = await import('../lib/private.js')
 // 这些用例验证“路由继承”，不是推理强度；默认 medium 由 config 测试单独覆盖。
@@ -56,6 +56,75 @@ test('native worker restrictions preserve auxiliary tools when a merged alias is
   assert.deepEqual(attempts, [WORKER_TOOL_ALLOW, available])
   assert.ok(result.allowed.includes('memu_private_link_suggest'))
   assert.equal(result.allowed.includes('shell'), false)
+})
+
+test('entity review verifies and mounts its decision tools even when the parent exposes only core writes', async () => {
+  const registered = []
+  const child = { agent: { ctx: { tools: {
+    get: name => registered.includes(name) || ['memu_private_remember', 'memu_private_update'].includes(name) ? { name } : undefined,
+    register: definition => { registered.push(definition.name); return () => {} },
+  } } } }
+  const result = await ensureEntityReviewTools({ get: id => id === 'entity-child' ? child : null }, 'entity-child', 'parent',
+    { attached: ['memu_private_remember', 'memu_private_update'], requested: CORE_WRITE_TOOLS, partial: true })
+  assert.deepEqual(result.missing, [])
+  assert.deepEqual(result.attached.sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest'])
+  assert.ok(registered.includes('memu_private_entity_merge_decide'))
+  assert.ok(registered.includes('memu_private_entity_merge_suggest'))
+})
+
+test('a get-only registry with folded batch writes keeps both inherited entity tools', async () => {
+  const available = WORKER_TOOL_ALLOW.filter(name => name !== 'memu_private_remember_batch')
+  const attempted = []
+  const child = { ctx: { tools: {
+    get(name, agent) { assert.equal(agent, child); return available.includes(name) ? { name } : undefined },
+    restrict({ allow }) {
+      attempted.push(allow)
+      if (allow.some(name => !available.includes(name))) throw new Error('unknown global tool')
+      return () => {}
+    },
+  } } }
+  const restriction = await restrictWorkerTools({ get: () => child }, 'legacy-child', 'parent')
+  assert.deepEqual(attempted, [WORKER_TOOL_ALLOW, available])
+  assert.deepEqual(restriction.allowed, available)
+})
+
+test('an opaque child allowlist cannot verify inherited or partially registered review tools', async () => {
+  for (const partial of [false, true]) {
+    const id = 'opaque-entity-tools-' + partial
+    const { libraryId } = state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
+    graph.createEntity({ libraryId, name: 'Harbor Lin' })
+    graph.createEntity({ libraryId, name: 'Harbor Lin Mian' })
+    const pairs = graph.suggestEntityMerges({ libraryId }).items
+    const tools = { restrict: () => () => {} }
+    if (partial) tools.register = tool => {
+      if (tool.name === 'memu_private_entity_merge_decide') throw new Error('registration refused')
+      return () => {}
+    }
+    const ctx = host({ live: true, headerTools: WORKER_TOOL_ALLOW, childCtxFactory: () => ({ tools }) })
+    const result = await requestPrivateConsolidation(ctx, id, { entityReviewOnly: true, entityReviewPairs: pairs })
+    assert.equal(result.reasonCode, 'entity-review-not-settled', 'unknown visibility keeps the persisted-decision fallback')
+    const { detail } = startedEntryFor(ctx, id)
+    assert.deepEqual(detail.reviewToolsAttached, partial ? ['memu_private_entity_merge_suggest'] : [])
+    assert.equal(detail.reviewToolsVerified, false)
+  }
+})
+
+test('a child missing entity decision tools cannot spend a turn or report successful settlement', async () => {
+  const id = 'missing-entity-tools'
+  const binding = state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
+  graph.createEntity({ libraryId: binding.libraryId, name: 'Harbor Lin' })
+  graph.createEntity({ libraryId: binding.libraryId, name: 'Harbor Lin Mian' })
+  const pairs = graph.suggestEntityMerges({ libraryId: binding.libraryId }).items
+  const ctx = host({ live: true, headerTools: WORKER_TOOL_ALLOW,
+    childCtxFactory: () => ({ tools: { get: name => CORE_WRITE_TOOLS.includes(name) ? { name } : undefined } }) })
+  const result = await requestPrivateConsolidation(ctx, id, { entityReviewOnly: true, entityReviewPairs: pairs })
+  assert.equal(result.ok, false)
+  assert.equal(result.settled, false)
+  assert.equal(result.reasonCode, 'entity-review-tools-missing')
+  assert.equal(ctx.rec.forkFollowups.length, 0)
+  assert.equal(ctx.rec.disposed.length, 1)
+  assert.equal(graph.suggestEntityMerges({ libraryId: binding.libraryId }).items.length, 1)
+  assert.equal(state.getSessionBinding(id).lastSleepSeq, undefined)
 })
 
 test('the consolidation entry reads SessionData before creating and settling the seeded fork', async () => {
@@ -610,7 +679,7 @@ test('thin evidence holds the fork back until the starvation threshold', async (
 
 test('starvation wakes a thin session so it can never be starved', async () => {
   state.ensureSession('fork-starved', { cwd: path.join(home, 'proj-starved'), agentPreset: 'coding' })
-  state.setSessionBinding('fork-starved', { lastTurnAt: new Date(Date.now() - 40 * 60_000).toISOString() })
+  state.setSessionBinding('fork-starved', { lastTurnAt: new Date(Date.now() - 181 * 60_000).toISOString() })
   const ctx = host({ live: true })
   const result = await requestPrivateConsolidation(ctx, 'fork-starved')
   assert.equal(result.ok, true)
@@ -1449,6 +1518,18 @@ for (const runner of ['fork', 'worker']) {
     }
   }
 
+  test(`${runner} omits unsupported low effort on the first call when the exact model has no reasoning`, async t => {
+    const id = `no-reasoning-${runner}`
+    const parentOptions = Object.freeze({ provider: id, model: 'plain', maxTokens: 4096 })
+    const ctx = host({ live: true, parentOptions, llm: { resolveModelInfo: async (provider, model) => ({ provider, id: model, name: model }) } })
+    cleanupEffortHost(t, ctx, id)
+    state.updateSettings({ consolidationModelMode: 'inherit', consolidationRunner: runner, consolidationReasoningEffort: 'low' })
+    state.ensureSession(id, { cwd: home, agentPreset: 'coding' })
+    const result = await requestPrivateConsolidation(ctx, id, { force: true })
+    assert.equal(result.settled, true, result.error)
+    assert.deepEqual(ctx.rec.created.map(item => item.agentOptions), [parentOptions])
+  })
+
   test(`${runner} applies an allowed explicit effort after custom fallback and checks only the effective route`, async (t) => {
     const id = `effort-override-${runner}`
     const parentOptions = Object.freeze({ provider: id, model: 'model', reasoningEffort: 'medium', maxTokens: 4096 })
@@ -1784,4 +1865,31 @@ test('a fork inherits the preset the session selected, not the one in its header
   assert.deepEqual(ctx.rec.forkLogLines.filter((line) => line.type === 'agent-preset/selected'),
     [{ type: 'agent-preset/selected', data: { agentPreset: 'custom-preset' } }],
     'the fork log records the composition the model saw')
+})
+
+
+test('child-local write tools survive the inherited mask and agent-team schemas never reach dispatch', async () => {
+  const id = 'no-agent-team'
+  const extra = ['interrupt_agent', 'list_agents', 'send_message', 'spawn_teammate', 'team_task_create',
+    'team_task_get', 'team_task_list', 'team_task_update', 'wait_agent']
+  let inherited = extra
+  let visibleDuringTurn
+  const tools = {
+    definitions: () => [...CORE_WRITE_TOOLS, ...inherited].map(name => ({ name })),
+    restrict({ allow = [], deny = [] }) {
+      if ([...allow, ...deny].some(name => !extra.includes(name))) throw new Error('unknown global tool')
+      const previous = inherited
+      inherited = inherited.filter(name => allow.includes(name))
+      return () => { inherited = previous }
+    },
+  }
+  state.ensureSession(id, { cwd: path.join(home, id) })
+  const ctx = host({ live: true, headerTools: [...CORE_WRITE_TOOLS, ...extra], childCtxFactory: () => ({ tools }),
+    turnReason: () => { visibleDuringTurn = tools.definitions().map(tool => tool.name); return { kind: 'completed' } } })
+  const result = await requestPrivateConsolidation(ctx, id, { force: true })
+  assert.equal(result.settled, true, result.error)
+  assert.deepEqual(visibleDuringTurn, CORE_WRITE_TOOLS)
+  const brief = JSON.stringify(ctx.rec.forkFollowups[0].message)
+  assert.doesNotMatch(brief, /memu_private_remember_batch|memu_private_link|spawn_teammate|team_task_/)
+  assert.deepEqual(inherited, extra)
 })

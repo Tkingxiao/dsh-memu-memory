@@ -110,21 +110,29 @@ test('overdueOpenCommitments only returns open commitments past due by the thres
   assert.equal(loose.includes('marginal'), false)
 })
 
-test('the cycle notes overdue promises once per week and never closes them itself', () => {
+test('the cycle notes open promises from day three and never closes them itself', () => {
   const binding = bindingFor('stale-pass', 'proj-pass')
   putEntry(binding, 'promise-1', { title: '陪主人复习', commitment: { action: '陪复习', counterparty: '主人', due_at: dayKey(-12), status: 'open' } })
   putEntry(binding, 'promise-2', { title: '寄相册', commitment: { action: '寄相册', due_at: dayKey(-8), status: 'open' } })
 
-  const first = cycle.runOverdueReviewPass(null, { now: Date.now() })
+  putEntry(binding, 'promise-3', { title: '送票', commitment: { action: '送票', due_at: dayKey(-3), status: 'open' } })
+  putEntry(binding, 'promise-4', { title: '送书', commitment: { action: '送书', due_at: dayKey(-2), status: 'open' } })
+  const start = Date.now()
+  const first = cycle.runOverdueReviewPass(null, { now: start })
+  assert.deepEqual(first.rows.filter(row => row.libraryId === binding.libraryId).map(row => row.id), ['promise-1', 'promise-2', 'promise-3'])
   assert.ok(first.noted >= 2, 'both promises are past the threshold')
   const entry = activity.listEvents({ kind: 'check', limit: 50 }).find((row) => String(row.message).includes('欠账待结案'))
   assert.ok(entry, 'a check entry is written to the activity log')
   assert.ok(entry.detail.ids.includes('promise-1'))
 
   const second = cycle.runOverdueReviewPass(null, { now: Date.now() })
-  assert.equal(second.noted, 0, 'the same week must not repeat the note')
+  assert.equal(second.noted, 0, 'the same day must not repeat the note')
 
-  const later = cycle.runOverdueReviewPass(null, { now: Date.now() + 8 * 86_400_000 })
+  const dayFour = cycle.runOverdueReviewPass(null, { now: start + 86_400_000 })
+  assert.deepEqual(dayFour.rows.filter(row => row.libraryId === binding.libraryId).map(row => row.id), ['promise-4'])
+  const thirdDay = cycle.runOverdueReviewPass(null, { now: start + 3 * 86_400_000 })
+  assert.deepEqual(thirdDay.rows.filter(row => row.libraryId === binding.libraryId).map(row => row.id), ['promise-2', 'promise-3'])
+  const later = cycle.runOverdueReviewPass(null, { now: start + 8 * 86_400_000 })
   assert.ok(later.noted >= 2, 'after the repeat window it comes back')
 
   assert.equal(entryOf(binding, 'promise-1').commitment.status, 'open', 'status is evidence-driven, never auto-closed')

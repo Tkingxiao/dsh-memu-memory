@@ -739,7 +739,7 @@ test('char limit, window limit and idle TTL retire the epoch at acquire time', a
   birthed.push(windows.forkId)
 
   // 条件 4：距上一窗 whenIdle 超 TTL（30 分钟）。
-  const ttl = await runAcquire({ forkSessionId: 'w2', index: 3, chars: 0, windows: 1, scopeGeneration: generation, parentSession: sessionId, timeouts: 0, lastIdleAt: new Date(Date.now() - 31 * 60_000).toISOString() })
+  const ttl = await runAcquire({ forkSessionId: 'w2', index: 3, chars: 0, windows: 1, scopeGeneration: generation, parentSession: sessionId, timeouts: 0, lastIdleAt: new Date(Date.now() - workerPool.WORKER_EPOCH_IDLE_TTL_MS - 60_000).toISOString() })
   assert.equal(ttl.ok, true, ttl.error || '')
   assert.equal(ttl.birth, true)
   assert.deepEqual(ttl.retired.map((r) => r.reason), ['idle-ttl'])

@@ -12,6 +12,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-guide-'))
 process.env.DSH_HOME = home
 process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
+const { displayedIds } = await import('./displayed-refs.mjs')
 
 const state = await import('../lib/state.js')
 const inject = await import('../lib/inject.js')
@@ -145,7 +146,8 @@ test('the guide is one plugin message; an unchanged rule set is not appended aga
   assert.match(String(firstGuides[0].content[0].text), /^<memory-guide rules="/)
   assert.equal(firstGuides[0].source.form, 'recall')
   assert.ok(guideText(firstOut.messages).includes('若本会话的工具列表里没有 memu_* 工具'))
-  assert.ok(textOf(firstOut.messages).includes('[mem-guide-pinned]'), 'the anchor must carry the real private id')
+  assert.match(textOf(firstOut.messages), /\[M1\]/)
+  assert.ok(displayedIds(sessionId, firstOut.messages).includes('mem-guide-pinned'), 'the anchor must identify the pinned memory')
   assert.equal(firstOut.messages.find((message) => message.source?.kind === 'user').id, first.user.id)
   assert.equal(firstOut.messages[firstOut.messages.length - 1], firstGuides[0])
 
@@ -211,7 +213,8 @@ test('a recreated session object with the same id re-delivers the guide and the 
   const revivedOut = await mounted.run(revived.payload, revived.decision)
   const revivedGuides = guideMessages(revivedOut.messages)
   assert.equal(revivedGuides.length, 1, '新会话对象必须重新拿到规则')
-  assert.ok(textOf(revivedOut.messages).includes('[mem-guide-incarnation]'), '锚点也重新投放')
+  assert.ok(displayedIds(sessionId, revivedOut.messages).includes('mem-guide-incarnation'), '锚点也重新投放')
+  assert.match(textOf(revivedOut.messages), /\[M2\]/, 'a recreated session must not recycle its previous M1')
   const stamped = state.getSessionBinding(sessionId)
   assert.equal(stamped.sessionStamp, 'created:1700000100000')
   assert.equal(stamped.guideRulesKey, guideKey(revivedGuides[0]))
@@ -318,7 +321,7 @@ test('switching the memory domain re-delivers the guide and the domain-scoped on
   assert.equal(guides.length, 1)
   assert.match(String(guides[0].content[0].text), /关于记忆（角色扮演）/)
   assert.notEqual(guideKey(guides[0]), oldKey)
-  assert.ok(textOf(out.messages).includes('[mem-domain-switch]'), '锚点随切域重投')
+  assert.ok(displayedIds(sessionId, out.messages).includes('mem-domain-switch'), '锚点随切域重投')
   const after = state.getSessionBinding(sessionId)
   assert.equal(after.injectedDomain, 'rp')
   assert.deepEqual(after.anniversariesShown, {})

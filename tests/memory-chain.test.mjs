@@ -9,6 +9,7 @@ process.env.DSH_MEMU_HOME = home
 
 const { registerTools } = await import('../lib/tools.js')
 const state = await import('../lib/state.js')
+const { displayedIds } = await import('./displayed-refs.mjs')
 const inject = await import('../lib/inject.js')
 const { dispatch } = await import('../lib/rpc.js')
 const { memoryRecallEvent } = await import('../lib/private.js')
@@ -106,7 +107,7 @@ test('the real tool → recall → injection chain is reachable and carries S1�
     .filter((message) => message?.source?.kind === 'plugin:dsh-memu-memory')
     .map((message) => String(message?.content?.[0]?.text || ''))
     .join('\n')
-  assert.ok(datedText.includes(userFactId), datedText)
+  assert.ok(displayedIds(sessionId, dated.messages).includes(userFactId), datedText)
   assert.match(datedText, /date=2026-11-07/, 'the resolved absolute date reaches the prompt')
   assert.match(datedText, /source=assistant_said/)
   assert.match(datedText, /speaker=assistant/)
@@ -131,7 +132,8 @@ test('the real tool → recall → injection chain is reachable and carries S1�
     .map((message) => String(message?.content?.[0]?.text || ''))
     .join('\n')
   assert.match(conflictText, /冲突 · home:living_floor_color/, conflictText)
-  assert.ok(conflictText.includes(floorA) && conflictText.includes(floorB))
+  const conflictIds = displayedIds(sessionId, conflicted.messages)
+  assert.ok(conflictIds.includes(floorA) && conflictIds.includes(floorB))
 
   // 6. Observability: getState exposes the recall cache counters, including staleSkipped.
   const view = await dispatch({}, 'getState', { sessionId })

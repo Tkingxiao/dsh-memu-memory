@@ -10,9 +10,11 @@ process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
 
 const state = await import('../lib/state.js')
+const { displayedIds } = await import('./displayed-refs.mjs')
 const memory = await import('../lib/memory.js')
 const inject = await import('../lib/inject.js')
 const { estTokens } = await import('../lib/budget.js')
+const { memoryRef } = await import('../lib/paths.js')
 const handlers = new Map()
 inject.registerInjection({ on: (name, handler) => { handlers.set(name, handler); return () => {} }, logger: { warn() {} } })
 async function admit(sessionId, out) {
@@ -87,6 +89,25 @@ test('a promise due yesterday is raised without waiting three days', () => {
   assert.match(first.text, /date=2026-11-01/, 'the overdue line says how late it is')
   assert.deepEqual(first.recurringIds, ['mem-promise'], 'this came from the dated leg, not the 3-day rule')
   assert.equal(first.dayKey, '2026-11-02')
+})
+
+test('a Fish-shown first open loop makes room for the next independent reminder', () => {
+  const { sessionId, binding } = newSession('loop-fish-handoff-fallback')
+  const now = local(2026, 11, 2)
+  state.setSessionBinding(sessionId, { memoryContext: { channelId: 'owner:desk', characterId: 'fish-owner' } })
+  const shown = putEntry(binding.libraryId, 'mem-a-shown', {
+    openLoop: true, updatedAt: local(2026, 10, 1).toISOString(),
+    content: 'The silver astrolabe was beside the north window.',
+    context: { channelId: 'owner:desk' }, integrationOrigin: { eventId: 'ev_shown' },
+  })
+  putEntry(binding.libraryId, 'mem-b-next', {
+    openLoop: true, updatedAt: local(2026, 10, 1).toISOString(),
+    content: 'The blue notebook is still on the hall table.', context: { channelId: 'owner:desk' },
+  })
+  assert.deepEqual(nudge(sessionId, now).ids, ['mem-a-shown'])
+  const result = nudge(sessionId, now, { shownRefs: [memoryRef({ scope: 'private', libraryId: binding.libraryId, id: 'mem-a-shown', entry: shown })] })
+  assert.deepEqual(result.ids, ['mem-b-next'])
+  assert.doesNotMatch(result.text, /mem-a-shown|silver astrolabe/)
 })
 
 test('it repeats on its interval: once a day, then only after openLoopRemindDays', () => {
@@ -353,7 +374,7 @@ test('a budget-dropped anniversary does not silence the nudge (injectForStep)', 
     const text = pluginText(out)
     assert.equal(text.includes('<memory-due>'), false, 'the anniversary block was dropped by the budget')
     assert.match(text, /\[open loop\]/, 'the nudge still gets its turn')
-    assert.ok(text.includes('mem-said'))
+    assert.ok(displayedIds(sessionId, text).includes('mem-said'))
     assert.equal(state.getSessionBinding(sessionId).openLoopRemindedAt?.['mem-said'], undefined,
       'the regular leg does not write the recurring clock')
     await admit(sessionId, out)
@@ -401,7 +422,7 @@ test('injectForStep records the overdue reminder only after the block is really 
     .map((message) => (message.content || []).map((part) => part.text || '').join('\n'))
     .join('\n\n')
   assert.match(text, /\[open loop\]/)
-  assert.ok(text.includes('mem-recurring'))
+  assert.ok(displayedIds(sessionId, text).includes('mem-recurring'))
   assert.equal(state.wasOpenLoopRemindedToday(sessionId, 'mem-recurring', new Date()), false, 'a proposal does not consume the reminder clock')
   await admit(sessionId, out)
   assert.equal(state.wasOpenLoopRemindedToday(sessionId, 'mem-recurring', new Date()), true,

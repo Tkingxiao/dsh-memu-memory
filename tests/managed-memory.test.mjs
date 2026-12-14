@@ -138,9 +138,8 @@ test.after(() => {
 test('fresh defaults disable all vector routes while retaining local as the selected source', () => {
   assert.equal(state.DEFAULT_SETTINGS.memoryBackend, 'agent')
   assert.equal(state.DEFAULT_SETTINGS.vectorSource, 'local')
-  // 召回默认值为 5/5（原来是 3/2）。
-  assert.equal(state.DEFAULT_SETTINGS.privateTopK, 5)
-  assert.equal(state.DEFAULT_SETTINGS.globalTopK, 5)
+  assert.equal(state.DEFAULT_SETTINGS.privateTopK, 3)
+  assert.equal(state.DEFAULT_SETTINGS.globalTopK, 2)
   assert.equal(state.effectiveVectorRoute(state.DEFAULT_SETTINGS), 'lexical')
   assert.equal(state.vectorBackendEnabled(state.DEFAULT_SETTINGS), false)
 })

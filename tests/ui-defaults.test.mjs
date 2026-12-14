@@ -43,13 +43,15 @@ test('every client-side settings fallback equals its DEFAULT_SETTINGS value', ()
 test('the audited numeric fields are covered by that gate', () => {
   const fallbacks = clientFallbacks()
   for (const [key, expected] of [
-    ['privateTopK', 5],
-    ['globalTopK', 5],
+    ['privateTopK', 3],
+    ['globalTopK', 2],
     ['mustRememberCap', 12],
-    ['dedupeTurns', 16],
+    ['dedupeTurns', 32],
+    ['turnTokens', 300],
+    ['relevanceThreshold', 0.65],
     ['globalEveryNTurns', 6],
     ['randomCueChance', 0.02],
-    ['sleepAfterIdleMinutes', 2],
+    ['sleepAfterIdleMinutes', 45],
   ]) {
     assert.equal(fallbacks.get(key), expected, 'settings.' + key + ' fallback')
     assert.equal(state.DEFAULT_SETTINGS[key], expected, 'DEFAULT_SETTINGS.' + key)

@@ -221,7 +221,7 @@ test('title guidance ships in every consolidation page; tool workflow lives in t
   assert.match(curator, /"title":"\.\.\."/)
 
   const { buildWorkerBrief } = await import('../lib/consolidation-worker.js')
-  const brief = buildWorkerBrief({ snapshot: { fromSeq: 1, throughSeq: 2, eventCount: 2, hash: 'prompt-test' }, probe: null, contract: '' })
+  const brief = buildWorkerBrief({ snapshot: { fromSeq: 1, throughSeq: 2, eventCount: 2, hash: 'prompt-test' }, probe: { tools: ['memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'] }, contract: '' })
   for (const rule of [/memu_private_remember/, /memu_private_update/, /memu_private_remember_batch/, /总数仍不超过 8 条/]) {
     assert.match(brief, rule, 'the local worker brief owns the tool workflow')
   }

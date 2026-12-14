@@ -66,6 +66,24 @@ test('deleting a session binding keeps the library', () => {
   assert.ok(state.getLibrary(binding.libraryId))
 })
 
+test('loading legacy integration evidence removes persisted transient Fish projections', () => {
+  const file = path.join(home, 'state.json')
+  state.flushState()
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+  raw.sessions['legacy-fish-projection'] = { integrationEvidence: {
+    'native-message': { fingerprint: 'fixture', context: { channelId: 'owner:desk', projection: {
+      projectionVersion: 1, sections: [{ text: 'synthetic private Fish identity' }], context: [],
+    } } },
+  } }
+  fs.writeFileSync(file, JSON.stringify(raw, null, 2))
+  const loaded = state.loadState()
+  assert.deepEqual(loaded.sessions['legacy-fish-projection'].integrationEvidence['native-message'].context, { channelId: 'owner:desk' })
+  state.flushState()
+  const saved = fs.readFileSync(file, 'utf8')
+  assert.ok(!saved.includes('synthetic private Fish identity'))
+  assert.ok(!saved.includes('projectionVersion'))
+})
+
 test('channel messages use General despite a cwd; RP hints and explicit domains still win', () => {
   const cwd = path.join(home, 'channel-workspace')
   const source = { kind: 'user', form: 'message', channel: 'qq', chatId: 123, isGroup: false }
