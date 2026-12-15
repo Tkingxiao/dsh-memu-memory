@@ -28,6 +28,13 @@ test('evidence only counts what a person actually typed, plus deduped work', () 
   assert.ok(evidence.assistantChars > 0)
 })
 
+test('successful results with identical preambles but distinct conclusions count independently', () => {
+  const common = 'same long tool report header '.repeat(12)
+  const a = toolResult(common + 'A')
+  const b = toolResult(common + 'B')
+  assert.equal(collectEvidence([a, b, a]).toolUnits, 2)
+})
+
 test('each score part is capped so tool spam cannot reach the threshold alone', () => {
   const manyTools = { humanTurns: 0, humanChars: 0, assistantChars: 0, toolChars: 200_000, toolUnits: 500 }
   const scored = scoreEvidence(manyTools)

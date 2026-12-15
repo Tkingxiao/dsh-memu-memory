@@ -334,7 +334,11 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **症状**：节点图里两个人名指同一个人；或者合并后担心「链接改了、记忆是不是丢了」。
 
-**落点**：候选来自 `suggestEntityMerges`（纯读，同 `kind` + 包含/编辑距离，上限20）。未裁决项自动复用对应会话的模型和整理执行器处理；有证据才合并/排除，不确定才 `hold`。人工操作仍须两次点击确认。合并改的是**指向**：来源实体的名字进别名（cap30，超出在回执里明说）、私有索引链接改指主节点、关系快照按端点对重键（冲突保留主节点侧）。**记忆正文与条数不变**，`docs/memory-semantics.md` §8.14 是口径；回执数字来自返回值。
+**落点**：候选来自 `suggestEntityMerges`（纯读，同 `kind` + 包含/编辑距离，上限20）。未裁决项使用后台整理的模型、思考强度与执行器，沿用对应会话可见范围；有证据才合并/排除，不确定才 `hold`。人工操作仍须两次点击确认。合并改的是**指向**：来源实体的名字进别名（cap30，超出在回执里明说）、私有索引链接改指主节点、关系快照按端点对重键（冲突保留主节点侧）。**记忆正文与条数不变**，`docs/memory-semantics.md` §8.14 是口径；回执数字来自返回值。
+
+**整理提示额外工具。** `tools.restrict()` 裁剪继承工具，子会话自己注册的工具仍可能出现在模型请求里。`CONSOLIDATION_GUARDED_TOOLS` 会列出这些名称，表示 `tools.guard()` 已按当前任务禁止执行额外工具，整理继续。若要减少工具说明的 token，检查向子会话注册这些工具的预设或插件。没有可用的执行拦截时，`worker-tools-unfiltered` 会在派发前暂停并列出工具名。修复后可手动重试。旧版因此产生的暂停在升级后会重新检查。
+
+**整理已检查但没有新增。** 无库变更时首选 `no_value`，也接受 200 字以内、以明确无新增结论结束的简短检查结果，如「已完成检查，本窗没有值得记录的新内容」。续聊、问题、引用示例或没有落库证据的写入声明不推进游标。
 
 **实体自动裁决失败，将退避重试。** `entity-review-tools-missing` 表示子会话缺少候选或裁决工具，插件会在模型派发前中止。仅提供 `get(name, agent)` 的注册表也会逐个探测。`entity-review-not-settled` 表示仍有候选未能核验已保存的裁决。模型口头表示已处理、改名或候选不再可见都不能证明已完成。暂停的候选仍可在记忆页人工处理，暂停本身不会生成 `hold`，也不影响普通整理的检查点。
 
@@ -662,7 +666,13 @@ section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **�
 
 **根因（2026-11-14 复现实测）**：跑批脚本的 `seed-session.mjs` **直接重写** `session.v4.jsonl.zstd` 追加历史（不走网关 RPC）。宿主的 `observeSession`/`readSession` 都是 live-preferred：会话一旦是活对象，两者都读活视图、不再看持久日志，外部改写完全不可见。把种子会话钉成活对象的是 inherit 模式的 `inheritedAgentOptions` resume 回退；`host`/`custom` 模式本不需要父 route，旧代码却照样探测。于是追加 372 轮后活视图仍冻结在 6 事件 → 每窗恒等 → already-consolidated 洪水 → 游标不推进。**连带**：turn-log 录制器只收 `session/event`，直接改文件同样看不到。跑批侧 `consolidateAll` 又把 already-consolidated 当完成，不校验 `throughSeq`，把可检测故障变成静默腰斩。
 
-**守卫**：`captureSessionSnapshot` 在活视图落后于持久日志时，用 `sessionPersistence` + 宿主公开导出的 `readColdSessionLog` 冷读，取更长的一份（source `persisted-ahead`；60 秒 TTL 缓存，正常活会话不受影响）。`consolidationModelMode` 为 `host`/`custom` 时不探测父会话 route，避免无意义 resume。跑批的 `consolidateAll` 对 skipped 结果校验 `through >= targetSeq`，连续 3 次落后判定 `stale` 并终止本轮。
+`captureSessionSnapshot` 用 `sessionPersistence` 和宿主公开导出的 `readColdSessionLog` 核对外部追加。出现漏读或进度异常时按以下顺序检查。
+
+1. 请求 id、活视图和冷日志的 `header.id` 必须一致。优先使用 `assertSessionHeadersCompatible`，宿主只提供冷读时再逐项核对创建时间、工作目录、父会话、种子标记和委派深度。冲突或缺少 id 时保留活视图，拒绝的结果不进入缓存。
+2. 每个存储实例只缓存最近 64 个已验明身份且持久日志未领先的探测结果。以 `sessionPersistence.identity` 区分实例，缺失时回退到服务对象。同一存储、会话头和活视图末序号不变时，外部追加最多要等 60 秒才会被下次探测看见。该窗口只影响冷读，与空闲整理的分钟级冷却无关。
+3. `persistedEventCount` 指明实际存储的事件数。冷读和 `prepared` 租约都可能带有临时补齐的 `tool/result` 或 `turn/end`。去掉补齐尾部后只取已闭合回合，核对 `snapshot.throughSeq`。外部追加确实领先时，`observeSession` 和 `readSession` 两条入口均标记 `persisted-ahead`。回归见 `tests/consolidation-snapshot.test.mjs`。
+
+`consolidationModelMode` 为 `host`/`custom` 时不探测父会话 route，避免无意义 resume。跑批的 `consolidateAll` 对 skipped 结果校验 `through >= targetSeq`，连续 3 次落后判定 `stale` 并终止本轮。
 
 ### 3.30 同一条用户消息每轮注入两次（第二次召回 0 条）
 

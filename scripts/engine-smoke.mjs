@@ -11,6 +11,7 @@ import { promisify } from 'node:util'
 const rootFlag = process.argv.indexOf('--home')
 const home = rootFlag >= 0 ? path.resolve(process.argv[rootFlag + 1]) : fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-engine-smoke-'))
 fs.mkdirSync(home, { recursive: true })
+process.env.DSH_MEMU_MEMORY_HOME = home
 process.env.DSH_MEMU_HOME = home
 process.env.MEMU_CONFIG = path.join(home, 'config.env')
 process.env.MEMU_HOME = path.join(home, 'memu')
@@ -64,6 +65,7 @@ try {
   console.error(error)
   process.exitCode = 1
 } finally {
+  await memu.closeMemuResident()
   server?.close()
   state.flushState()
 }

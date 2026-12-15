@@ -8,7 +8,7 @@
 //            api      远程向量（memoryBackend=api + vectorSource=api）
 //   trigger  manual   设置页「整理这次对话」→ RPC generatePrivate → 种子 fork
 //            tool     模型自主调用 memu_private_remember
-//            idle     空闲整理 sweep（sleepAfterIdleMinutes，默认 3 分钟）
+//            idle     空闲整理 sweep（按默认空闲时长验证到点前后）
 //
 // 每个格子断言同一组事实：写入落在父库索引 → 语义查询召回到它 → 注入文本带上同一 id；
 // 词法查询也必须命中（融合不吞掉词法腿）；受管路由必须在租约里 commit。
@@ -108,6 +108,7 @@ const cycle = await import('../lib/cycle.js')
 const tools = await import('../lib/tools.js')
 const vp = await import('../lib/vector-profile.js')
 const { dispatch } = await import('../lib/rpc.js')
+const { displayedIds } = await import('../tests/displayed-refs.mjs')
 const { startEmbeddingWorker } = await import('../lib/local-embedding-worker.js')
 
 // ------------------------------------------------------------ 确定性“语义”编码器
@@ -306,18 +307,28 @@ function makeHost({ sessionId, cwd, onFork }) {
             : undefined,
           create: async (spec) => {
             const childSession = { id: spec.sessionId, header: { id: spec.sessionId, cwd, agentPreset: 'coding' } }
+            const emit = async (type, seq, data) => {
+              for (const handler of [...handlers]) await handler(childSession, { type, seq, data })
+            }
             created.push({ id: spec.sessionId, meta: spec.meta, seed: spec.seed })
             return {
               agent: {
                 session: childSession,
                 followup(message) {
                   pending = (async () => {
-                    try { await onFork({ childId: spec.sessionId, message }) }
-                    finally {
-                      for (const handler of [...handlers]) {
-                        handler(childSession, { type: 'turn/end', seq: 999, data: { turn: 1, reason: { kind: 'completed' } } })
-                      }
-                    }
+                    const job = state.getSessionBinding(spec.sessionId)
+                    const callId = `write-${spec.sessionId}`
+                    const name = 'memu_private_remember'
+                    const args = { content: MEMORY_TEXT, title: MEMORY_TITLE }
+                    await emit('tool/call', 996, { turn: 1, step: 1, name, callId, arguments: JSON.stringify(args) })
+                    const text = String(await onFork({ childId: spec.sessionId, args }))
+                    const id = /已写入私有记忆：(mem-\S+)/.exec(text)?.[1]
+                    assert.ok(id, 'worker write failed: ' + text)
+                    await emit('tool/result', 997, { turn: 1, step: 1, message: { source: { kind: 'tool', callId }, isError: false, content: [{ type: 'text', text }] } })
+                    const receipt = { version: 1, jobId: job.jobId, snapshotHash: job.snapshotHash, status: 'completed', outcome: 'created',
+                      checkedRange: { fromSeq: job.snapshotFromSeq, throughSeq: job.snapshotThroughSeq }, createdIds: [id], updatedIds: [], heldIds: [], reasonCode: null, retryable: false }
+                    await emit('assistant/message', 998, { turn: 1, step: 2, message: { content: [{ type: 'text', text: '```memu-consolidation-receipt\n' + JSON.stringify(receipt) + '\n```' }] } })
+                    await emit('turn/end', 999, { turn: 1, reason: { kind: 'completed' } })
                   })()
                 },
                 whenIdle: () => pending,
@@ -367,38 +378,33 @@ async function runCell({ backend, trigger }) {
   }
   const exec = execFor(sessionId, cwd)
   let forked = 0
+  const host = makeHost({ sessionId, cwd, onFork: ({ childId, args }) => {
+    forked += 1
+    return writeViaTool(childId, cwd, args)
+  } })
 
   if (trigger === 'manual') {
-    const host = makeHost({
-      sessionId, cwd,
-      onFork: async ({ childId }) => {
-        forked += 1
-        await writeViaTool(childId, cwd, { content: MEMORY_TEXT, title: MEMORY_TITLE })
-      },
-    })
     const outcome = await dispatch(host.ctx, 'generatePrivate', { sessionId })
     assert.equal(outcome.ok, true, 'manual consolidation refused: ' + JSON.stringify(outcome))
+    assert.equal(outcome.settled, true)
     assert.equal(forked, 1, 'the manual trigger must fork exactly once')
   } else if (trigger === 'tool') {
     await writeViaTool(sessionId, cwd, { content: MEMORY_TEXT, title: MEMORY_TITLE })
   } else {
-    state.updateSettings({ sleepConsolidation: true, sleepAfterIdleMinutes: 3 })
+    state.updateSettings({ sleepConsolidation: true })
     markOtherSessionsGone(sessionId)
     const now = Date.now()
-    state.setSessionBinding(sessionId, { lastTurnAt: new Date(now - 2 * 60_000).toISOString() })
-    const host = makeHost({
-      sessionId, cwd,
-      onFork: async ({ childId }) => {
-        forked += 1
-        await writeViaTool(childId, cwd, { content: MEMORY_TEXT, title: MEMORY_TITLE })
-      },
-    })
+    const idleMs = state.getSettings().sleepAfterIdleMinutes * 60_000
+    state.setSessionBinding(sessionId, { lastTurnAt: new Date(now - idleMs + 60_000).toISOString() })
     const early = await cycle.runSleepPass(host.ctx, { now })
-    assert.equal(early.ran, 0, 'below the 3-minute idle threshold nothing may run')
-    state.setSessionBinding(sessionId, { lastTurnAt: new Date(now - 4 * 60_000).toISOString() })
-    const due = await cycle.runSleepPass(host.ctx, { now })
+    assert.equal(early.ran, 0, 'below the idle threshold nothing may run')
+    assert.equal(forked, 0)
+    const due = await cycle.runSleepPass(host.ctx, { now: now + 60_000 })
     assert.equal(due.ran, 1, 'above the threshold the sweep must consolidate, got ' + JSON.stringify(due))
     assert.equal(forked, 1, 'the idle trigger must fork exactly once')
+    assert.equal(state.getSessionBinding(sessionId).lastSleepSeq, TRANSCRIPT.at(-1).seq)
+    await cycle.runSleepPass(host.ctx, { now: now + 2 * 60_000 })
+    assert.equal(forked, 1, 'a settled window cannot be replayed by the next sweep')
   }
 
   // 1. 写入落在索引里
@@ -433,7 +439,7 @@ async function runCell({ backend, trigger }) {
     assert.deepEqual(injected.ids, [], 'the lexical backend must not inject a semantic-only hit')
   } else {
     assert.ok((injected.ids || []).includes(writtenId), 'injection dropped ' + writtenId + '; errors=' + JSON.stringify(injected.errors))
-    assert.ok(injected.text.includes(writtenId), 'the injected text does not name ' + writtenId)
+    assert.ok(displayedIds(sessionId, injected.text).includes(writtenId), 'the injected text does not name ' + writtenId)
   }
 
   // 5. 写入路径必须过引擎边界；受管本地必须在租约里 commit

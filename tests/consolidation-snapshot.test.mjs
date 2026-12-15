@@ -148,7 +148,7 @@ test('the snapshot hash is stable for the same range and changes with content', 
 
 // ---- captureSessionSnapshot：只用公开 API，缺能力就明确失败 ----
 
-function leaseHost({ events, source = 'live', cursor = null, dispose = null, onObserve = null }) {
+function leaseHost({ events, source = 'live', cursor = null, dispose = null, onObserve = null, persistedEventCount }) {
   const rec = { disposed: 0, projectionMode: null, readSessionCalls: 0 }
   return {
     rec,
@@ -163,6 +163,7 @@ function leaseHost({ events, source = 'live', cursor = null, dispose = null, onO
             source,
             header: { cwd: 'D:/proj', agentPreset: 'standard' },
             inheritedEventCount: 0,
+            persistedEventCount,
             events,
             cursor: cursor === null ? (events.at(-1)?.seq ?? -1) : cursor,
             retain: () => ({ [Symbol.dispose]: () => {} }),
@@ -286,6 +287,22 @@ test('a prepared lease is a balanced log, so it does not need a closed turn', as
   assert.equal(captured.snapshot.throughSeq, 1)
 })
 
+test('a prepared lease excludes synthetic closers and releases the lease even on an invalid count', async () => {
+  const complete = turn(1, 1)
+  const events = closeTurn(complete, 2, 6)
+  events.at(-1).data.reason.kind = 'interrupted'
+  const prepared = leaseHost({ source: 'prepared', events, persistedEventCount: events.length - 1 })
+  const captured = await captureSessionSnapshot(prepared, 'prepared-tail')
+  assert.deepEqual(captured.events, complete)
+  assert.equal(captured.snapshot.cursor, 9)
+  assert.equal(captured.snapshot.throughSeq, 5)
+  assert.equal(prepared.rec.disposed, 1)
+
+  const invalid = leaseHost({ source: 'prepared', events, persistedEventCount: events.length + 1 })
+  assert.equal((await captureSessionSnapshot(invalid, 'prepared-invalid')).reasonCode, 'observe-failed')
+  assert.equal(invalid.rec.disposed, 1)
+})
+
 test('a live lease with an open turn is deferred instead of consolidated', async () => {
   const ctx = leaseHost({ events: [{ seq: 0, type: 'turn/start', data: { turn: 1 } }] })
   const captured = await captureSessionSnapshot(ctx, 'sess-open')
@@ -324,8 +341,9 @@ test('a failing observeSession is a retryable failure with the host message', as
 
 // ---- 外部追加恢复：活视图落后于持久日志时改读冷日志（bench S1 冻结） ----
 
-function coldAheadHost({ sessionId, liveEvents, coldEvents, coldHeader = null, liveHeader = null }) {
+function coldAheadHost({ sessionId, liveEvents, coldEvents, coldHeader = null, liveHeader = null, persistedEventCount }) {
   const rec = { coldReads: 0, disposed: 0 }
+  const persistence = { identity: Symbol('sessionPersistence'), open: async () => ({}) }
   const ctx = {
     rec,
     on: () => () => {},
@@ -342,7 +360,8 @@ function coldAheadHost({ sessionId, liveEvents, coldEvents, coldHeader = null, l
           }),
         }
       }
-      if (name === 'sessionPersistence') return { open: async () => ({}) }
+      // Cordis wraps one storage service in a fresh proxy on every lookup.
+      if (name === 'sessionPersistence') return new Proxy(persistence, {})
       return undefined
     },
   }
@@ -352,6 +371,7 @@ function coldAheadHost({ sessionId, liveEvents, coldEvents, coldHeader = null, l
       return {
         header: coldHeader || { id: sessionId, cwd: 'D:/proj', createdAt: 1 },
         inheritedEventCount: 0,
+        persistedEventCount,
         events: coldEvents,
       }
     },
@@ -377,16 +397,23 @@ test('a live observation behind the persisted log is replaced by the cold log', 
   assert.equal(rec.disposed, 1, 'the original live lease is still released')
 })
 
-test('a live observation that is already the newest keeps the live cut', async () => {
-  const liveEvents = [...turn(1, 1), ...closeTurn([], 2, 6)]
+test('one storage identity shares a 60 second probe across fresh proxies', async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const liveEvents = turn(1, 1)
+  const coldEvents = [...liveEvents]
   const { ctx, rec, loadColdLogModule } = coldAheadHost({
-    sessionId: 'sess-live-wins', liveEvents, coldEvents: liveEvents,
+    sessionId: 'sess-live-wins', liveEvents, coldEvents,
   })
-  const captured = await captureSessionSnapshot(ctx, 'sess-live-wins', { loadColdLogModule })
-  assert.equal(captured.ok, true)
-  assert.equal(captured.snapshot.source, 'lease-live')
-  assert.equal(captured.snapshot.throughSeq, 10)
-  assert.equal(rec.coldReads, 1, 'one probe is enough; the TTL cache skips the next few seconds')
+  const capture = () => captureSessionSnapshot(ctx, 'sess-live-wins', { loadColdLogModule })
+  assert.equal((await capture()).snapshot.source, 'lease-live')
+  coldEvents.push(...closeTurn([], 2, 6))
+  now += 59_999
+  assert.equal((await capture()).snapshot.throughSeq, 5)
+  assert.equal(rec.coldReads, 1)
+  now += 1
+  assert.equal((await capture()).snapshot.throughSeq, 10)
+  assert.equal(rec.coldReads, 2)
 })
 
 test('a cold log with a conflicting header never replaces the live cut', async () => {
@@ -400,6 +427,119 @@ test('a cold log with a conflicting header never replaces the live cut', async (
   assert.equal(captured.ok, true)
   assert.equal(captured.snapshot.source, 'lease-live')
   assert.equal(captured.snapshot.throughSeq, 5)
+})
+
+test('a reader without a validator still checks immutable session identity', async () => {
+  const sessionId = 'partial-host'
+  const liveHeader = { id: sessionId, cwd: 'A', createdAt: 1 }
+  const liveEvents = turn(1, 1)
+  const events = closeTurn(liveEvents, 2, 6)
+  const probe = (patch) => reconcilePersistedAhead({
+    sessionId, liveHeader, liveEvents, persistence: { open: async () => ({}) },
+    loadModule: async () => ({ readColdSessionLog: async () => ({ header: { ...liveHeader, ...patch }, events }) }),
+  })
+  for (const patch of [
+    { id: undefined }, { id: 'other' }, { cwd: 'B' }, { createdAt: 2 },
+    { parentSession: 'parent' }, { isSeeded: true }, { delegationDepth: 1 },
+  ]) assert.equal(await probe(patch), null, Object.keys(patch)[0])
+  assert.deepEqual((await probe({ delegationDepth: 0 })).events, events, 'omitted depth means zero')
+})
+
+test('matching live and cold headers must also identify the requested session', async () => {
+  const liveEvents = turn(1, 1)
+  for (const id of [undefined, 'different-session']) {
+    const header = { id, cwd: 'A', createdAt: 1 }
+    const { ctx, loadColdLogModule } = coldAheadHost({
+      sessionId: 'requested', liveEvents, coldEvents: closeTurn(liveEvents, 2, 6), liveHeader: header, coldHeader: header,
+    })
+    const captured = await captureSessionSnapshot(ctx, 'requested', { loadColdLogModule })
+    assert.equal(captured.snapshot.source, 'lease-live')
+    assert.deepEqual(captured.events, liveEvents)
+  }
+})
+
+test('a rejected log does not hide the corrected append when the live view catches up', async () => {
+  const sessionId = 'corrected'
+  const liveEvents = turn(1, 1)
+  const coldEvents = closeTurn(liveEvents, 2, 6)
+  const coldHeader = { id: sessionId, cwd: 'wrong', createdAt: 1 }
+  const { ctx, rec, loadColdLogModule } = coldAheadHost({ sessionId, liveEvents, coldEvents, coldHeader })
+  const capture = () => captureSessionSnapshot(ctx, sessionId, { loadColdLogModule })
+  assert.equal((await capture()).snapshot.source, 'lease-live')
+  liveEvents.push(...closeTurn([], 2, 6))
+  coldHeader.cwd = 'D:/proj'
+  coldEvents.push(...closeTurn([], 3, 11))
+  assert.deepEqual((await capture()).events, coldEvents)
+  assert.equal(rec.coldReads, 2)
+})
+
+test('independent storage services do not share a probe for the same session id', async () => {
+  const liveEvents = turn(1, 1)
+  const events = closeTurn(liveEvents, 2, 6)
+  for (const withIdentity of [true, false]) {
+    const sessionId = 'same-id-' + withIdentity
+    const liveHeader = { id: sessionId, createdAt: 1, cwd: 'A' }
+    const backend = () => ({ open: async () => ({}), identity: withIdentity ? Symbol('sessionPersistence') : undefined })
+    const probe = (persistence, cold) => reconcilePersistedAhead({
+      sessionId, liveHeader, liveEvents, persistence,
+      loadModule: async () => ({ readColdSessionLog: async () => ({ header: liveHeader, events: cold }) }),
+    })
+    const first = backend()
+    assert.equal(await probe(first, liveEvents), null)
+    assert.equal(await probe(first, events), null, 'same store still has its negative probe')
+    assert.deepEqual((await probe(backend(), events)).events, events)
+  }
+})
+
+test('a changed live header or cursor invalidates the probe, and malformed counts never suppress a retry', async () => {
+  const sessionId = 'header-replaced'
+  const liveHeader = { id: sessionId, createdAt: 1, cwd: 'A' }
+  const liveEvents = turn(1, 1)
+  const persistence = { open: async () => ({}) }
+  const probe = (events, persistedEventCount) => reconcilePersistedAhead({
+    sessionId, liveHeader, liveEvents, persistence,
+    loadModule: async () => ({ readColdSessionLog: async () => ({ header: { ...liveHeader }, events, persistedEventCount }) }),
+  })
+  const next = closeTurn(liveEvents, 2, 6)
+  assert.equal(await probe(liveEvents), null)
+  liveHeader.createdAt = 2
+  assert.deepEqual((await probe(next)).events, next)
+  assert.equal(await probe(liveEvents), null)
+  liveEvents.push(...next.slice(liveEvents.length))
+  const newest = closeTurn(next, 3, 11)
+  assert.equal(await probe(newest, -1), null)
+  assert.deepEqual((await probe(newest)).events, newest)
+})
+
+test('in-memory interrupted-turn closers cannot advance a live observation', async () => {
+  const sessionId = 'synthetic-only'
+  const liveEvents = [{ seq: 0, type: 'turn/start', data: { turn: 1 } }]
+  const coldEvents = [...liveEvents, { seq: 1, type: 'turn/end', data: { turn: 1, reason: { kind: 'interrupted' } } }]
+  const { ctx, loadColdLogModule } = coldAheadHost({ sessionId, liveEvents, coldEvents, persistedEventCount: 1 })
+  const captured = await captureSessionSnapshot(ctx, sessionId, { loadColdLogModule })
+  assert.equal(captured.code, 'deferred')
+  assert.equal(captured.reasonCode, 'no-closed-turn')
+})
+
+test('both query paths recover the new persisted turn and exclude the synthetically closed tail', async () => {
+  const liveEvents = turn(1, 1)
+  const complete = closeTurn(liveEvents, 2, 6)
+  const coldEvents = closeTurn(complete, 3, 11)
+  coldEvents.at(-1).data.reason.kind = 'interrupted'
+  for (const api of ['observeSession', 'readSession']) {
+    const sessionId = 'cold-tail-' + api
+    const header = { id: sessionId, createdAt: 1, cwd: 'D:/proj' }
+    const { ctx, loadColdLogModule } = coldAheadHost({
+      sessionId, liveEvents, coldEvents, persistedEventCount: coldEvents.length - 1,
+    })
+    const readOnly = { readSession: async () => ({ session: header, events: liveEvents }) }
+    const host = api === 'observeSession' ? ctx : { get: name => name === 'sessionQuery' ? readOnly : ctx.get(name) }
+    const captured = await captureSessionSnapshot(host, sessionId, { loadColdLogModule })
+    assert.equal(captured.snapshot.source, 'persisted-ahead', api)
+    assert.deepEqual(captured.events, complete, api)
+    assert.equal(captured.snapshot.throughSeq, 10)
+    assert.equal(captured.snapshot.hash, snapshotHash(complete, 0, 10))
+  }
 })
 
 test('reconcilePersistedAhead degrades silently without persistence or the cold-read module', async () => {

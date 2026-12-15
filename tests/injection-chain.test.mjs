@@ -425,6 +425,31 @@ test('a long tool-only step gets one mid-turn hint card, gated by step distance'
   assert.ok(!early.messages.some(m => String(m?.content?.[0]?.text || '').includes('回合中途补充')), 'step 2 cannot clear the four-step gap')
 })
 
+test('mid-turn evidence ignores polling, failed results and old tool work already used for a hint', async () => {
+  const previous = state.getSettings()
+  const cwd = path.join(home, 'mid-turn-poll')
+  state.ensureSession('mid-turn-poll', { cwd, agentPreset: 'coding' })
+  const agent = { session: { header: { id: 'mid-turn-poll', cwd, agentPreset: 'coding', origin: 'user' } } }
+  const check = async (step, texts, isError = false) => {
+    const messages = texts.map((text, i) => ({ id: `poll-${step}-${i}`, role: 'tool', source: { kind: 'tool' },
+      isError, content: [{ type: 'text', text }] }))
+    const out = await inject.injectForStep({ agent, decision: { kind: 'enter', messages }, turn: 11, step, signal: { aborted: false } })
+    return out.messages.some(m => String(m?.content?.[0]?.text || '').includes('回合中途补充'))
+  }
+  const keys = ['midTurnMinSteps','midTurnMinUnits','midTurnMinChars','midTurnCooldownMs']
+  try {
+    state.updateSettings({ midTurnMinSteps: 4, midTurnMinUnits: 3, midTurnMinChars: 6000, midTurnCooldownMs: 0 })
+    for (const step of [2, 3, 4, 5]) assert.equal(await check(step, ['waiting']), false, 'replayed tool output')
+    assert.equal(await check(6, ['denied', 'timeout'], true), false)
+    assert.equal(await check(7, ['ready', 'written']), true, 'three distinct results across steps')
+    assert.equal(await check(11, ['ready', 'written', 'waiting']), false, 'no new work')
+    assert.equal(await check(12, ['validating']), false, 'one new result')
+    assert.equal(await check(13, ['validated', 'committed']), true)
+  } finally {
+    state.updateSettings(Object.fromEntries(keys.map(key => [key, previous[key]])))
+  }
+})
+
 test('runtime-context text does not count as mid-turn evidence beside a tool result', async () => {
   const previous = state.getSettings()
   state.updateSettings({ midTurnMinSteps: 4, midTurnMinUnits: 3, midTurnMinChars: 1500 })

@@ -145,19 +145,22 @@ try {
     await page.getByRole('switch', { name: '动态布局', exact: true }).click()
     await railButton(page, '图谱设置').click()
     await page.waitForTimeout(60)
-    const fitted = await telemetry(page)
     // 放大后要用视口内、离边缘有距离的节点，否则点击会落在空白处不触发 focus。
     const clickable = (await snapshot(page)).filter(n =>
       n.x > 60 && n.x < initial.width - 60 && n.y > 60 && n.y < initial.height - 60)
-    const selected = clickable[0] || fitted.arcs[0]
+    assert.ok(clickable.length, 'there must be an in-view node to select')
+    const selected = clickable[0]
     const currentBox = await canvas.boundingBox()
     const beforeClick = requests.length
     await page.mouse.click(currentBox.x + selected.x, currentBox.y + selected.y)
-    await page.waitForTimeout(120)
-    assert.equal(requests.length, beforeClick + 1, 'a real click must focus exactly once')
+    // Graph Studio selects loaded nodes locally. Only cluster expansion needs a new query.
+    await page.waitForFunction(id => document.querySelector('.dshm-gs-inspector .dshm-gs-kv dd')?.textContent === id, selected.id)
+    assert.equal(requests.length, beforeClick, 'selecting a loaded node must not refetch the graph')
     await page.mouse.move(currentBox.x - 5, currentBox.y - 5)
-    await canvas.press('Escape'); await page.waitForTimeout(100)
-    assert.equal(requests.at(-1).focusId, null)
+    await canvas.press('Escape')
+    await page.locator('.dshm-gs-inspector .dshm-gs-stats').waitFor({ state: 'attached' })
+    assert.equal(await page.locator('.dshm-gs-inspector .dshm-gs-kv dd').count(), 0)
+    assert.equal(requests.length, beforeClick, 'clearing a selection must not refetch the graph')
 
     // 右键 = 锁定 / 解除；左键只做显示与拖动，不产生固定点。
     // 放大后部分节点在视口外，右键必须点视口内的节点才命中。
@@ -171,7 +174,8 @@ try {
     await page.waitForTimeout(80)
     assert.equal(await pinnedCount(page), 0, 'right click again must unpin')
 
-    // 拖一簇穿过另一簇：只有被拖的连通簇会动，其他簇一像素都不动且不重合。
+    // Drag through a neighbour. The elastic solver may wake nearby obstacles to
+    // resolve collisions, but it must not shift the rest of the graph.
     const crossBefore = await snapshot(page)
     assert.equal(crossBefore.length, 200)
     const center = { x: initial.width / 2, y: initial.height / 2 }
@@ -195,8 +199,12 @@ try {
       return !before || distance(item, before) > .5
     })
     assert.ok(moved.length > 0, 'the dragged node must move')
-    assert.ok(crossBefore.length - moved.length >= crossBefore.length - 30,
-      `clusters outside the dragged one must stay frozen (${moved.length} moved)`)
+    const physics = await canvas.evaluate(element => element.__dshmGraphView.diagnostics().localPhysics)
+    assert.equal(physics.topologyNodes, 25, 'the drag must use exactly the selected component for springs')
+    // The pointer owns the root, so it is not counted as a moved spring or obstacle.
+    assert.ok(moved.length <= 1 + physics.movedNodes && moved.length < crossBefore.length / 2,
+      `only the dragged component and local collisions may move: ${moved.length} vs ${JSON.stringify(physics)}`)
+    assert.equal(physics.hardOverlaps, 0, 'the local solver must resolve overlapping circles')
     const movingIds = new Set(moved.map(item => item.id))
     let min = Infinity
     for (const item of moved) for (const other of crossAfter) {
@@ -232,13 +240,15 @@ try {
   assert.deepEqual((await telemetry(page)).arcs, settled, 'a heartbeat/re-render must not restart or jump the settled layout')
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
   const canvas = page.locator('canvas.dshm-graph-canvas'), box = await canvas.boundingBox()
-  const selected = settled.at(-1)
+  // The moving layer only redraws touched nodes. Track the dragged id across
+  // layers instead of assuming that arc calls keep the settled paint order.
+  const selected = (await snapshot(page)).at(-1)
   await page.mouse.move(box.x + selected.x, box.y + selected.y)
   await page.mouse.down()
   await page.mouse.move(box.x + selected.x + 40, box.y + selected.y - 20, { steps: 10 })
   await page.waitForTimeout(100)
-  const pinned = (await telemetry(page)).arcs[settled.length - 1]
-  assert.ok(Math.abs(pinned.x - selected.x - 40) < 1 && Math.abs(pinned.y - selected.y + 20) < 1,
+  const pinned = (await snapshot(page)).find(node => node.id === selected.id)
+  assert.ok(pinned && Math.abs(pinned.x - selected.x - 40) < 1 && Math.abs(pinned.y - selected.y + 20) < 1,
     'live physics must not displace the node under the pointer')
   await page.mouse.up()
   await page.waitForTimeout(420)

@@ -398,3 +398,47 @@ test('identity-free negative receipts cannot authorize success or contradict the
   const partial = receipt.decideCompletion({ text: '已写入，关联工具不可用。', beforeIds: new Set(), index: { entries: { saved: {} } }, autoReceipt })
   assert.deepEqual(partial.createdIds, ['saved'])
 })
+
+test('a parent-chat prefix is not an explicit no-value decision', () => {
+  const autoReceipt = { jobId: 'job-no-value', snapshotHash: 'b'.repeat(64), checkedRange: { fromSeq: 0, throughSeq: 2 } }
+  const decide = text => receipt.decideCompletion({ text, autoReceipt, beforeIds: new Set(), index: { entries: {} } })
+  for (const text of ['没有需要你担心的事，我们来看下一步。', 'Nothing to worry about.', 'no_value_found_in_database', '没有新增任务，可以继续聊天。',
+    '已写入，剩下的无新增。', '已保存，无新增。', '新增了两条，无新增。', '并非无新增。', '例如：无新增。', '你说的“没有新增”。',
+    '是否没有新增？', '如果核对完本段事件，没有新增。', '继续聊吧，无新增。', '本窗，'.repeat(70) + '无新增。']) {
+    assert.equal(decide(text).advance, false, text)
+  }
+  for (const text of ['no_value', 'No value.', '这窗没有值得新增的内容。', '没有需要记录的记忆。', 'Nothing worth remembering.',
+    '已完成检查，本窗没有值得记录的新内容。', '本窗口都是日常寒暄，无新增记忆。', '核对完本段事件，没有新增。']) {
+    assert.equal(decide(text).advance, true, text)
+  }
+})
+
+test('an explicit tools-unavailable response cannot settle as skipped, and variants pause retries', async () => {
+  const id = 'contradictory-receipt'
+  state.ensureSession(id, { cwd: path.join(home, id) })
+  const ctx = host({ workerText: child => fence({
+    jobId: child.jobId, snapshotHash: child.snapshotHash, status: 'skipped', outcome: 'no_value',
+    reasonCode: 'tools-unavailable', checkedRange: { fromSeq: 0, throughSeq: 2 },
+  }) })
+  const result = await requestPrivateConsolidation(ctx, id, { force: true })
+  assert.equal(result.settled, false)
+  assert.equal(result.toolsPaused, true)
+  assert.equal(ledger.sessionState(id).checked, null)
+  assert.equal(state.getSessionBinding(id).lastSleepSeq, undefined)
+  for (const reasonCode of ['TOOLS_UNAVAILABLE', 'tool-unavailable', 'tools unavailable']) {
+    const failure = receipt.decideCompletion({ text: fence({ status: 'failed', reasonCode }) })
+    assert.equal(failure.reasonCode, 'tools-unavailable')
+    assert.equal(failure.retryable, false)
+  }
+})
+
+test('receipt ranges require integers and memory IDs must be own entries of the index', () => {
+  const checkedRange = { fromSeq: 0, throughSeq: 2 }
+  for (const invalid of [null, false, '', []]) {
+    const parsed = receipt.parseReceipt(fence({ status: 'completed', outcome: 'no_value', checkedRange: { ...checkedRange, fromSeq: invalid } }))
+    assert.equal(parsed.reasonCode, 'receipt-invalid')
+  }
+  const phantom = receipt.decideCompletion({ text: fence({ status: 'completed', outcome: 'created', createdIds: ['constructor'], checkedRange }),
+    beforeIds: new Set(), beforeEntries: {}, index: { entries: {} } })
+  assert.equal(phantom.reasonCode, 'receipt-unverified')
+})

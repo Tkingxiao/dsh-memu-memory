@@ -63,6 +63,7 @@ function host({ transcript = eventsFor('I completed the repair battery task this
         restricted = restrict === 'safe'
         return restricted ? () => {} : undefined
       } }
+      if (restrict === 'safe' && toolAttempt === 'own') tools.definitions = () => [{ name: 'extra_plugin' }]
       const childContext = lazyTools ? {
         get(name) { return name === 'tools' ? tools : null },
         get tools() { throw new Error('cannot get property "tools" without inject') },
@@ -305,6 +306,16 @@ for (const restriction of ['missing', 'throw', 'unproven']) test('unproved empty
   assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
 })
 
+test('read-only maintenance blocks before dispatch if a local tool survives the mask without a guard', async () => {
+  const binding = library(); put(binding)
+  const ctx = host({ toolAttempt: 'own' })
+  await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(ctx.seen.followups.length, 0)
+  assert.equal(ctx.seen.disposed.length, 1)
+  assert.equal(rows()[0].state, 'blocked')
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
+})
+
 test('tool attempts and failed turn/end cannot apply model results', async () => {
   for (const mode of [{ toolAttempt: true }, { reason: 'failed' }]) {
     const binding = library('bad-' + JSON.stringify(mode)); put(binding)
@@ -433,7 +444,8 @@ test('assistant-only completion is needs_confirmation, and explicit historical c
   const quoted = 'I completed the repair battery task this morning.'
   const ctx = host({ transcript: [
     { seq: 0, type: 'user/message', data: { source: { kind: 'user' }, context: { characterId: 'other-person' }, content: [{ type: 'text', text: quoted }] } },
-    { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: quoted }] } } },
+    { seq: 1, type: 'assistant/message', data: { message: { source: { kind: 'model' }, content: [{ type: 'text', text: quoted }] } } },
+    { seq: 2, type: 'assistant/message', data: { message: { source: { kind: 'plugin:unrelated' }, content: [{ type: 'text', text: quoted }] } } },
   ], answer: task => ({ results: [{ ...task.assigned[0], result: 'done', evidence: [{ sessionId: binding.sessionId, seq: 1, quote: quoted }] }] }) })
   const result = await runner.runMaintenancePass(ctx, { now: NOW })
   assert.equal(result.applied, 0)

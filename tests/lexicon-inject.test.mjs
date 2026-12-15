@@ -83,6 +83,27 @@ function setStrength(libraryId, term, strength) {
 
 // ---- 匹配流水线（§3.1） ----
 
+test('smart aliases respect Latin word boundaries, full-width text and mixed Chinese prose', () => {
+  const binding = setupSession('latin-boundaries', { terms: [
+    { term: '人工智能', aliases: ['AI'], meaning: '算法' },
+    { term: 'Tea Time', meaning: '喝茶' },
+  ] })
+  const run = text => inject.injectLexiconTurn({ binding, sessionId: binding.sessionId, userTexts: [text], tokenBudget: 500 })
+  assert.deepEqual(run('Please email the details again.').hits, [])
+  assert.deepEqual(run('今天要修改 AI23 和 preAI 的变量名。').hits, [])
+  assert.deepEqual(run('please email us about ＡＩ').selected.map(row => row.term), ['人工智能'])
+  assert.deepEqual(run('再说说AI的事情').selected.map(row => row.kindOfHit), ['exact-alias'])
+  assert.deepEqual(run('More tea time, please.').selected.map(row => row.term), ['Tea Time'])
+})
+
+test('smart dictionary does not join terms across adjacent messages or sentence boundaries', () => {
+  const binding = setupSession('breaks', { terms: [{ term: '星灯', meaning: '望远镜标记灯' }] })
+  const run = (...userTexts) => inject.injectLexiconTurn({ binding, sessionId: binding.sessionId, userTexts, tokenBudget: 500 })
+  assert.deepEqual(run('今晚去看星', '灯关了吗').hits, [])
+  assert.deepEqual(run('今晚去看星。灯关了吗').hits, [])
+  assert.deepEqual(run('看星星吧', '星灯还在吗').selected.map(row => row.term), ['星灯'])
+})
+
 test('exact layer: term containment and whole-message equality both hit as exact-term', () => {
   const binding = setupSession('exact', { terms: [{ term: '糖刀', kind: 'meme', meaning: '表面发糖、实际虐心' }] })
   const hits = lexicon.matchLexiconHits(binding.libraryId, '这段太糖刀了', binding.memoryContext)
@@ -355,6 +376,26 @@ test('injectForStep appends the anchor lexicon summary and the B-channel hit blo
   assert.ok(lexicon.lexiconOnCooldown(binding.sessionId, entryId))
 })
 
+test('a pending proposal reserves the smart slot for a second human message in the same turn', async () => {
+  const binding = setupSession('delayed-admission', { terms: [
+    { term: '星灯', meaning: '望远镜标记灯' }, { term: '月河', meaning: '星图地名' },
+  ] })
+  const agent = agentFor(binding)
+  const host = admissionHost(agent)
+  const send = (step, text) => inject.injectForStep({ agent, turn: 4, step, ctx: host.ctx,
+    decision: { kind: 'enter', messages: [userMessage(`delayed-${step}`, text)] } })
+  const first = await send(1, '星灯')
+  assert.match(pluginTexts(first).join('\n'), /<memory-lexicon>/)
+  const second = await send(2, '月河')
+  const proposals = new Set([...first.messages, ...second.messages]
+    .filter(m => m.content[0].text.includes('<memory-lexicon>')).map(m => m.id))
+  assert.equal(proposals.size, 1, 'no second lexicon proposal while the first is pending')
+  await host.admit(first)
+  const entry = Object.values(lexicon.loadLexicon(binding.libraryId).terms).find(row => row.term === '月河')
+  assert.equal(entry.hitCounts.injection, 0)
+  assert.equal(lexicon.lexiconOnCooldown(binding.sessionId, entry.termId), false)
+})
+
 test('the second turn inside the cooldown window injects no lexicon block but still counts candidates', async () => {
   const binding = setupSession('e2e-cooldown', { terms: [{ term: '冷却验证词', kind: 'term', meaning: '含义' }] })
   const agent = agentFor(binding)
@@ -380,6 +421,32 @@ test('the second turn inside the cooldown window injects no lexicon block but st
 })
 
 // ---- 端到端：inbound 批次路径（桥接 producer，无原生用户消息的回合） ----
+
+test('repeated footer suppression follows each inbound source and never treats replay as new evidence', async () => {
+  const binding = setupSession('bridge-footer', { terms: [{ term: '星灯', meaning: '望远镜标记灯' }] })
+  const agent = agentFor(binding)
+  const host = admissionHost(agent)
+  const footer = '星灯是自动生成的页尾信息。'.repeat(12)
+  const send = async (index, speakerId = 'alice', producer = 'client') => {
+    const batch = { type: inbound.INBOUND_TYPE, version: 1, producer, batchId: 'bridge-footer-' + index,
+      messages: [{ id: 'item-' + index, role: 'user', context: { speakerId },
+        content: [{ type: 'text', text: `消息 ${index}\n${footer}` }] }] }
+    const ingest = () => inbound.ingestInboundBatch({ sessionId: binding.sessionId, session: agent.session, ctx: host.ctx, batch })
+    assert.equal(ingest().accepted, 1)
+    assert.equal(ingest().accepted, 0)
+    const out = await inject.injectForStep({ agent, decision: { kind: 'enter', messages: [] }, turn: index, step: 1, ctx: host.ctx })
+    await host.admit(out)
+    return Object.values(lexicon.loadLexicon(binding.libraryId).terms)[0].hitCounts.candidate
+  }
+  assert.equal(await send(1), 1)
+  assert.equal(await send(2), 2)
+  assert.equal(await send(3), 2, 'identical long footer is no longer a candidate')
+  assert.equal(await send(4, 'bob'), 3, 'no cross-speaker suppression')
+  assert.equal(await send(5, 'alice', 'other'), 4, 'no cross-producer suppression')
+  const samples = state.getSessionBinding(binding.sessionId).querySamples
+  assert.equal(samples.length, 5)
+  assert.doesNotMatch(JSON.stringify(samples), /alice|bob|星灯|消息/)
+})
 
 test('the B channel also rides the real inbound batch path', async () => {
   const binding = setupSession('e2e-bridge', { terms: [{ term: '糖刀', kind: 'meme', meaning: '表面发糖、实际虐心' }] })

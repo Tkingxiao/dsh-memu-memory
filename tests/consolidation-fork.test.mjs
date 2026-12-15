@@ -18,7 +18,7 @@ const { snapshotHash } = await import('../lib/consolidation-snapshot.js')
 const forkModel = await import('../lib/fork-model.js')
 const { dataDir, setWarnSink } = await import('../lib/paths.js')
 const { retireWorker, restrictWorkerTools, ensureEntityReviewTools } = await import('../lib/worker-pool.js')
-const { CORE_WRITE_TOOLS, WORKER_TOOL_ALLOW } = await import('../lib/consolidation-worker.js')
+const { CORE_WRITE_TOOLS, WORKER_TOOL_ALLOW, CONSOLIDATION_TOOLS } = await import('../lib/consolidation-worker.js')
 const { requestPrivateConsolidation, isConsolidating, consolidationWaitBudget, CONSOLIDATION_WAIT_POLICY, CONSOLIDATION_WINDOW_EVENTS, isEffortRefused, markEffortRefused, effortRefusalOf, compactSeedEvents, selectConsolidationWindow, selectTailTurnWindow, mustCoverCandidates, mergeMustCover, candidateCovered, seedLimitsFor } = await import('../lib/private.js')
 // 这些用例验证“路由继承”，不是推理强度；默认 medium 由 config 测试单独覆盖。
 state.updateSettings({ consolidationReasoningEffort: 'inherit' })
@@ -334,9 +334,10 @@ for (const defect of ['missing', 'changed', 'incomplete', 'active-lease']) test(
   assert.deepEqual(ledger.sessionState(id), before)
 })
 
-for (const runner of ['fork', 'worker']) test(`${runner} entity review inherits its conversation model and verifies decisions without moving transcript state`, async () => {
-  state.updateSettings({ consolidationRunner: runner, consolidationModelMode: 'host', consolidationModel: 'maintenance/other', consolidationReasoningEffort: 'low' })
-  const id = 'entity-model-' + runner
+for (const runner of ['fork', 'worker']) for (const mode of ['inherit', 'host', 'custom']) test(`${runner} entity review uses ${mode} and verifies decisions without moving transcript state`, async () => {
+  state.updateSettings({ ...(mode === 'custom' ? CUSTOM : {}), consolidationRunner: runner, consolidationModelMode: mode,
+    consolidationModel: 'maintenance/other', consolidationReasoningEffort: mode === 'inherit' ? 'inherit' : 'low' })
+  const id = 'entity-model-' + runner + '-' + mode
   const binding = state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
   const source = graph.createEntity({ libraryId: binding.libraryId, name: 'Harbor Lin' })
   const target = graph.createEntity({ libraryId: binding.libraryId, name: 'Harbor Lin Mian' })
@@ -348,7 +349,7 @@ for (const runner of ['fork', 'worker']) test(`${runner} entity review inherits 
   const before = ledger.sessionState(id)
   let decide = false
   const route = { provider: 'parent-provider-' + runner, model: 'parent-model', reasoningEffort: 'high', maxTokens: 4096 }
-  const ctx = host({ live: true, requestConfig: route, turnReason: spec => {
+  const ctx = host({ live: true, requestConfig: route, llm: mode === 'custom' ? servingLlm() : null, turnReason: spec => {
     if (decide) graph.holdEntityMergeReview({ libraryId: binding.libraryId, ...pairs[0],
       exec: { agent: { session: { header: { id: spec.sessionId } } } }, reason: 'The visible evidence does not establish identity.', confidence: .6 })
     return { kind: 'completed' }
@@ -368,14 +369,31 @@ for (const runner of ['fork', 'worker']) test(`${runner} entity review inherits 
     assert.deepEqual(ledger.sessionState(id).operations, before.operations)
     assert.equal(ctx.rec.liveFollowups.length, 0)
     assert.ok(ctx.rec.created.length >= 1)
-    assert.deepEqual(ctx.rec.created[0].agentOptions, route)
+    const expected = mode === 'inherit' ? route : mode === 'host' ? { provider: 'maintenance', model: 'other', reasoningEffort: 'low' }
+      : { provider: 'dsh-memu-custom', model: 'gateway-model', reasoningEffort: 'low' }
+    assert.deepEqual(ctx.rec.created[0].agentOptions, expected)
     assert.match(JSON.stringify(ctx.rec.forkFollowups), /实体候选自动裁决/)
     assert.equal(graph.suggestEntityMerges({ libraryId: binding.libraryId, reviewState: 'model' }).items.length, 0)
   } finally {
     const worker = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
     if (worker) await retireWorker(ctx, worker, 'test-cleanup', { handoff: false })
+    forkModel.disposeConsolidationRoute()
+    restoreSettings()
     state.updateSettings({ consolidationRunner: 'fork', consolidationModelMode: 'inherit', consolidationModel: '', consolidationReasoningEffort: 'inherit' })
   }
+})
+
+test('entity sweep matches the configured route without waking an unrelated parent', async () => {
+  const { sweepToolPause, consolidationRoute } = await import('../lib/consolidation-guard.js')
+  let reads = 0
+  const ctx = { get() { reads++; return null } }
+  const settings = { consolidationModelMode: 'host', consolidationModel: 'maintenance/other', consolidationRunner: 'worker' }
+  const { key } = consolidationRoute(settings, null, true)
+  const binding = { libraryId: 'one', entityToolPause: { libraryId: 'one', key, until: 100 } }
+  assert.equal(sweepToolPause(ctx, binding, settings, 10, true), true)
+  assert.equal(sweepToolPause(ctx, binding, { ...settings, ...CUSTOM }, 10, true), false)
+  assert.equal(sweepToolPause(ctx, binding, settings, 10, false), false)
+  assert.equal(reads, 0)
 })
 
 test('an asynchronously rejected primary followup is caught and never credited as dispatch', async () => {
@@ -496,7 +514,7 @@ for (const restriction of ['succeeds', 'missing', 'throws twice']) {
     assert.equal(ctx.rec.liveFollowups.length, 0, 'the parent never receives the task')
     assert.equal(ctx.rec.disposed.length, 1, 'the scratch fork is still disposed')
     const expectedAllows = restriction === 'missing' ? []
-      : restriction === 'throws twice' ? [WORKER_TOOL_ALLOW, CORE_WRITE_TOOLS] : [WORKER_TOOL_ALLOW]
+      : restriction === 'throws twice' ? [CONSOLIDATION_TOOLS, CORE_WRITE_TOOLS] : [CONSOLIDATION_TOOLS]
     assert.deepEqual(restrict.mock.calls.map((call) => call.arguments), expectedAllows.map((allow) => [{ allow }]),
       'restriction still tries the full allowlist and falls back to the write core on failure')
     assert.deepEqual(followupsAtRestriction, expectedAllows.map(() => 0), 'all restriction attempts precede dispatch')
@@ -1033,7 +1051,7 @@ test('an explicit live output limit supersedes a cached header budget only on th
 // PTC executor 明确 "only run_code is directly callable"，其余工具走 run_code 程序里的
 // SDK 绑定（tools.schemas(agent, toolSet) 枚举可见面）—— header 名单在 PTC 会话里
 // 不承载"能不能写记忆"。修复后：PTC 不构成否证 + fork 时把 worker 的读写面
-// （WORKER_WRITE_TOOLS + WORKER_READ_TOOLS）挂进 worker 自己的
+// （CONSOLIDATION_TOOLS）挂进 worker 自己的
 // scope（注册表按 scope 链取可见面，不扩散到其它会话）。
 
 test('a PTC session (run_code only header) is consolidated and the worker gets write tools on its own scope', async () => {
@@ -1062,14 +1080,14 @@ test('a PTC session (run_code only header) is consolidated and the worker gets w
   assert.equal(ctx.rec.created.length, 1, 'the fork is created for the PTC conversation')
   // 只挂 worker 真正用到的写面（remember/batch/update + link/link_suggest 裁决两件）；
   // lexicon、archive/delete/unpin 这些用不到或破坏性的工具不进 worker 面。
-  assert.deepEqual([...registered].sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
+  assert.deepEqual([...registered].sort(), ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
   // 整理结束（finally）必须卸载挂载，不能给这条一次性 worker 留常驻注册。
-  assert.deepEqual([...disposals].sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
+  assert.deepEqual([...disposals].sort(), ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
   // 全量挂载的活动元数据：attached=实际子集（此处=完整 wanted）、requested=完整 wanted、
   // partial=false。三件一起钉住"成功路径不再含糊"。
   const started = startedEntryFor(ctx, 'fork-ptc')
-  assert.deepEqual([...started.detail.workerToolsAttached].sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
-  assert.deepEqual([...started.detail.workerToolsRequested].sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
+  assert.deepEqual([...started.detail.workerToolsAttached].sort(), ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
+  assert.deepEqual([...started.detail.workerToolsRequested].sort(), ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
   assert.equal(started.detail.workerToolsPartial, false, 'a full mount is not partial')
   const followup = ctx.rec.forkFollowups[0]?.message
   const brief = Array.isArray(followup?.content)
@@ -1111,14 +1129,14 @@ test('a host registry refusing one write tool leaves a structured partial mount 
   const result = await requestPrivateConsolidation(ctx, 'fork-ptc-partial')
   assert.equal(result.ok, true, String(result.error || ''))
   assert.equal(result.settled, true)
-  assert.deepEqual([...registered].sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_remember_batch', 'memu_private_update'],
+  assert.deepEqual([...registered].sort(), ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember_batch', 'memu_private_update'],
     'exactly the tools that actually registered are mounted')
-  assert.deepEqual([...disposals].sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_remember_batch', 'memu_private_update'],
+  assert.deepEqual([...disposals].sort(), ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember_batch', 'memu_private_update'],
     'dispose unmounts exactly what was mounted')
   const started = startedEntryFor(ctx, 'fork-ptc-partial')
-  assert.deepEqual([...started.detail.workerToolsAttached].sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_remember_batch', 'memu_private_update'],
+  assert.deepEqual([...started.detail.workerToolsAttached].sort(), ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember_batch', 'memu_private_update'],
     'the log records the actual subset, not the full wanted list')
-  assert.deepEqual([...started.detail.workerToolsRequested].sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
+  assert.deepEqual([...started.detail.workerToolsRequested].sort(), ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
   assert.equal(started.detail.workerToolsPartial, true)
   // 挂载为部分子集时任务书仍带 PTC 调用形态：worker 知道写记忆走 run_code 的 SDK 绑定。
   const followup = ctx.rec.forkFollowups[0]?.message
@@ -1139,7 +1157,7 @@ test('a fork context without a tools service records a null mount, the request a
   assert.equal(result.ok, true, String(result.error || ''))
   const started = startedEntryFor(ctx, 'fork-ptc-notools')
   assert.equal(started.detail.workerToolsAttached, null, 'no mount completed, so the log must not claim one')
-  assert.deepEqual([...started.detail.workerToolsRequested].sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest', 'memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
+  assert.deepEqual([...started.detail.workerToolsRequested].sort(), ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update'])
   assert.equal(started.detail.workerToolsPartial, true)
 })
 
@@ -1892,4 +1910,48 @@ test('child-local write tools survive the inherited mask and agent-team schemas 
   const brief = JSON.stringify(ctx.rec.forkFollowups[0].message)
   assert.doesNotMatch(brief, /memu_private_remember_batch|memu_private_link|spawn_teammate|team_task_/)
   assert.deepEqual(inherited, extra)
+})
+
+for (const force of [true, false]) test(`own-scope tools are visible but cannot run during ${force ? 'manual' : 'automatic'} consolidation`, async () => {
+  const id = 'guard-local-' + force
+  const binding = state.ensureSession(id, { cwd: path.join(home, id) })
+  const { listDiagnostics } = await import('../lib/diagnostics.js')
+  const { consolidationRoute, sweepToolPause } = await import('../lib/consolidation-guard.js')
+  const route = consolidationRoute(state.getSettings(), { provider: 'test-provider', model: 'test-model' })
+  const old = { ...route, turn: binding.lastTurnAt, libraryId: binding.libraryId, reasonCode: 'worker-tools-unfiltered', until: Date.now() + 60000 }
+  state.setSessionBinding(id, { consolidationToolPause: old })
+  assert.equal(sweepToolPause({}, state.getSessionBinding(id), state.getSettings(), Date.now()), false)
+  let guard, called = false
+  const tools = {
+    definitions: () => [...CORE_WRITE_TOOLS, 'team_task_list', 'other_plugin'].map(name => ({ name })),
+    restrict: () => () => {},
+    guard(handler) { guard = handler; return () => { guard = null } },
+  }
+  const ctx = host({ live: true, headerTools: CORE_WRITE_TOOLS, childCtxFactory: () => ({ tools }), turnReason() {
+    called = true
+    assert.equal(guard({ name: CORE_WRITE_TOOLS[0] }), undefined)
+    for (const name of ['other_plugin', 'late_tool', 'team_task_list', 'memu_private_entity_merge_decide']) assert.ok(guard({ name }))
+    return { kind: 'completed' }
+  } })
+  const result = await requestPrivateConsolidation(ctx, id, { force })
+  assert.equal(result.settled, true, JSON.stringify(result))
+  assert.ok(called)
+  assert.equal(guard, null)
+  assert.equal(state.getSessionBinding(id).consolidationToolPause, undefined)
+  assert.deepEqual(startedEntryFor(ctx, id).detail.workerToolsGuarded, ['team_task_list', 'other_plugin'])
+  assert.ok(listDiagnostics({ q: 'other_plugin' }).items.some(row => row.code === 'CONSOLIDATION_GUARDED_TOOLS' && !row.alert))
+})
+
+for (const mode of ['missing', 'throws', 'invalid']) test(`extra tools are named and never dispatched when guard is ${mode}`, async () => {
+  const id = 'guard-denied-' + mode
+  state.ensureSession(id, { cwd: path.join(home, id) })
+  const tools = { definitions: () => [...CORE_WRITE_TOOLS, 'spawn_teammate', 'third_party', 'bad tool text'].map(name => ({ name })),
+    restrict: () => () => {}, guard: mode === 'missing' ? undefined : () => { if (mode === 'throws') throw new Error('refused') } }
+  const ctx = host({ live: true, headerTools: CORE_WRITE_TOOLS, childCtxFactory: () => ({ tools }) })
+  const result = await requestPrivateConsolidation(ctx, id, { force: true })
+  assert.equal(result.reasonCode, 'worker-tools-unfiltered')
+  assert.match(result.error, /spawn_teammate.*third_party/)
+  assert.doesNotMatch(result.error, /bad tool text/)
+  assert.equal(ctx.rec.forkFollowups.length, 0)
+  assert.equal((await requestPrivateConsolidation(ctx, id)).skipped, 'tools-paused')
 })

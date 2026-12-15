@@ -47,6 +47,7 @@ for (const [bookIndex, book] of books.entries()) {
   const pending = graph.createEntity({ libraryId: book.id, name: 'Review Traveler', kind: 'person' })
   actionEntities.push({ source, target, pending })
   state.updatePrivateIndex(book.id, index => {
+    index.entries[id(0)].links.push({ to: source.id, kind: 'person', source: 'manual' })
     index.entries[id(0)].links.push({ to: target.id, kind: 'person', source: 'auto', confidence: .91,
       note: 'Synthetic person mention evidence', evidence: { rule: 'entity-mention', surface: 'Harbor Alice', field: 'content' } })
   })
@@ -470,6 +471,26 @@ try {
       const fallback = page.locator('[data-report-fallback] textarea')
       await fallback.waitFor()
       assert.equal(await fallback.inputValue(), source)
+      const countReports = () => calls.filter(row => row.method === 'getDiagnosticReport').length
+      assert.equal(countReports(), 1, 'the page generates the initial report once')
+      await write('getDiagnosticReport', () => page.getByRole('button', { name: '重新检查', exact: true }).first().click())
+      assert.equal(countReports(), 2, 'one manual recheck generates one new report')
+      await page.getByPlaceholder('搜索 code / message').fill('RPC_BROWSER_FIXTURE')
+      await page.getByRole('button', { name: '重新检查', exact: true }).last().click()
+      await sleep(400)
+      assert.equal(countReports(), 2, 'filtering the event list does not regenerate the report')
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('denied') } } })
+        document.execCommand = () => { throw new Error('denied') }
+      })
+      await page.getByRole('button', { name: '复制全部', exact: true }).click()
+      await fallback.waitFor()
+      assert.equal(await page.locator('body > textarea').count(), 0)
+      await page.goto(base + '#/settings/help')
+      await page.getByRole('button', { name: '复制诊断信息', exact: true }).click()
+      await fallback.waitFor()
+      assert.equal(JSON.parse(await fallback.inputValue()).redacted, true)
+      assert.equal(await page.locator('body > textarea').count(), 0)
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
       await fallback.scrollIntoViewIfNeeded()
       await shot(page, `export-${viewport.width}`)
@@ -612,7 +633,38 @@ try {
       report.scenarios.push({ name: 'wall-bounded-restart', automaticRestarts: 2, stopped: true, explicitRetry: true })
     }
     frozenBeat = null
+    const wall = page.locator('.dshm-wall')
+    const wallButton = name => wall.getByRole('button', { name, exact: true })
+    const fixtureBook = books[0].id
+    const wallEntry = n => state.loadPrivateIndex(fixtureBook).entries[id(n)]
+    const wallCard = n => wall.locator('.dshm-wall-item').filter({ hasText: wallEntry(n).title })
+    const bulkStatus = async (n, label, status) => {
+      await wallCard(n).click()
+      await write('updateMemory', () => wallButton(label + ' (1)').click(),
+        args => args.libraryId === fixtureBook && args.id === id(n) && args.patch.status === status)
+      assert.equal(wallEntry(n).status, status)
+    }
+    await wallButton('多选').click()
+    await bulkStatus(8, '归档', 'archived')
+    await wall.getByRole('tab', { name: /^已归档/ }).click()
+    await bulkStatus(8, '恢复', 'active')
+    const archived = viewport.width === 1440 ? 19 : 59
+    await wallCard(archived).click()
+    const deletes = () => calls.filter(call => call.method === 'deleteMemory').length
+    const priorDeletes = deletes()
+    await wallButton('删除 (1)').click()
+    await wallButton('确认删除 (1)').waitFor()
+    await wallCard(archived + 20).click()
+    await wallCard(archived).click()
+    await wallButton('删除 (1)').click()
+    assert.equal(deletes(), priorDeletes, 'switching targets cancels the previous confirmation')
+    await write('deleteMemory', () => wallButton('确认删除 (1)').click(),
+      args => args.id === id(archived + 20) && args.libraryId === fixtureBook && args.confirmed)
+    assert.equal(wallEntry(archived).status, 'archived')
+    assert.equal(wallEntry(archived + 20), undefined)
+    report.scenarios.push({ name: 'wall-bulk', viewport, archived: true, restored: true, switchedTargetReconfirmed: true })
     if (wallOnly) {
+      await page.unrouteAll({ behavior: 'wait' })
       await context.close()
       continue
     }
@@ -645,312 +697,47 @@ try {
     await sleep(600)
     assert.ok(graphCalls().slice(initialGraphCalls).every(call => !call.args.bbox),
       'initial update/fit must not schedule a bbox fetch: ' + JSON.stringify(graphCalls()))
-    let initial = await scene()
-    const expandable = new Set(replies.filter(reply => reply.method === 'getGraph' && reply.ok).at(-1).value.nodes.filter(node => node.count > 1).map(node => node.id))
-    const cluster = initial.nodes.find(node => expandable.has(node.id) && node.x > 20 && node.x < initial.box.width - 20 && node.y > 20 && node.y < initial.box.height - 20)
-    assert.ok(cluster)
-    const expanded = page.waitForResponse(response => response.url().endsWith('/getGraph') && Boolean(response.request().postDataJSON().payload.clusterId))
-    await page.mouse.click(initial.box.x + cluster.x, initial.box.y + cluster.y)
-    await expanded
-    await sleep(400)
-    assert.ok(graphCalls().at(-1).args.clusterId)
-    const expandedCount = (await graphSnapshot(page)).length
-    assert.ok(expandedCount > 1 && expandedCount <= 3000, 'expand must show a real connected component: ' + expandedCount)
-    await shot(page, `graph-${viewport.width}-expanded`)
-    const overview = page.waitForResponse(response => response.url().endsWith('/getGraph') && !response.request().postDataJSON().payload.clusterId && !response.request().postDataJSON().payload.bbox)
-    await page.locator('.dshm-gs-status').getByRole('button', { name: '总览', exact: true }).click()
-    await overview
-    await sleep(400)
-    await shot(page, `graph-${viewport.width}-overview`)
-    initial = await scene()
+    // The current canvas loads classic pages once. Zoom, pan and selection
+    // are local. The dedicated graph and review suites exercise the two views.
+    const initial = await scene()
+    const firstGraph = replies.findLast(row => row.method === 'getGraph' && row.ok)
+    assert.equal(firstGraph.value.mode, 'classic')
+    assert.equal(initial.nodes.length, firstGraph.value.nodes.length)
     const center = initial.nodes.find(node => node.x > 25 && node.x < initial.box.width - 25 && node.y > 25 && node.y < initial.box.height - 25)
     assert.ok(center)
     await page.mouse.move(initial.box.x + center.x, initial.box.y + center.y)
-    const near = page.waitForResponse(response => response.url().endsWith('/getGraph') && response.request().postDataJSON().payload.zoom >= 1)
-    for (let i = 0; i < 12 && (await graphViewport(page)).zoom < 1; i++) await page.mouse.wheel(0, -500)
-    await near
+    await page.mouse.wheel(0, -500)
+    await page.waitForFunction(z => document.querySelector('canvas.dshm-graph-canvas').__dshmGraphView.viewport().zoom > z, initial.viewport.zoom)
+    await page.mouse.move(initial.box.x + 8, initial.box.y + 8)
+    await page.mouse.down()
+    await page.mouse.move(initial.box.x + 80, initial.box.y + 55, { steps: 10 })
+    await page.mouse.up()
     await sleep(400)
-    assert.ok(graphCalls().at(-1).args.limit <= 3000)
-    assert.ok((await graphSnapshot(page)).length <= 3000)
-    const nearCalls = graphCalls().length
-    await sleep(500)
-    assert.equal(graphCalls().length, nearCalls, 'viewport results cannot cause a camera request loop')
-    const box = await canvas.boundingBox()
-    const panned = page.waitForResponse(response => response.url().endsWith('/getGraph') && Boolean(response.request().postDataJSON().payload.bbox))
-    await page.mouse.move(box.x + 8, box.y + 8); await page.mouse.down()
-    await page.mouse.move(box.x + 80, box.y + 55, { steps: 10 }); await page.mouse.up()
-    await panned
-    await sleep(350)
-    assert.equal(graphCalls().length, nearCalls + 1, 'a pan burst makes one trailing request')
-    await shot(page, `graph-${viewport.width}-viewport`)
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-    const far = page.waitForResponse(response => response.url().endsWith('/getGraph') && response.request().postDataJSON().payload.zoom < 1)
-    await page.mouse.wheel(0, 2400)
-    await far
-    await sleep(350)
-    assert.equal(graphCalls().at(-1).args.limit, 200)
-    const lastReply = replies.filter(reply => reply.method === 'getGraph' && reply.ok).at(-1)
-    assert.equal(lastReply.value.mode, 'clusters')
-    const paintedPixels = await canvas.evaluate(element => {
-      const data = element.getContext('2d').getImageData(0, 0, element.width, element.height).data
-      let painted = 0
-      for (let i = 3; i < data.length; i += 4) if (data[i]) painted++
-      return painted
-    })
-    assert.ok(paintedPixels > 100)
+    assert.equal(graphCalls().length, initialGraphCalls, 'the classic canvas never re-reads on pan or zoom')
+    assert.equal((await graphSnapshot(page)).length, initial.nodes.length)
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
-    report.scenarios.push({ name: 'graph', viewport, expandedCount, realWheel: true, realPan: true, trailingPanRequests: 1,
-      returnsToClusters: true, requestLoop: false, paintedPixels })
-
+    await shot(page, `graph-${viewport.width}-viewport`)
     const librarySelect = page.locator('.dshm-gs-topbar select[aria-label="当前记忆库"]')
     await librarySelect.selectOption('__global__')
     await page.waitForFunction(() => {
       const nodes = document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView?.snapshot() || []
       return new Set(nodes.map(node => { try { return JSON.parse(node.id)[0] } catch { return '' } })).size === 2
     })
-    let merged = await scene()
-    const localB = replies.filter(reply => reply.method === 'getGraph' && reply.ok && reply.args.libraryId === books[1].id && !reply.args.bbox).at(-1).value.nodes
-    const localMap = new Map(localB.map(node => [node.id, node]))
-    const worldB = merged.nodes.find(node => { try { return JSON.parse(node.id)[0] === books[1].id && localMap.has(JSON.parse(node.id)[1]) } catch { return false } })
-    assert.ok(worldB)
-    const shiftB = worldB.worldX - localMap.get(JSON.parse(worldB.id)[1]).x
-    assert.ok(shiftB > 0, 'the second library needs a distinct merged world origin')
-    await page.mouse.move(merged.box.x + worldB.x, merged.box.y + worldB.y)
-    const mergedNear = page.waitForResponse(response => response.url().endsWith('/getGraph') && response.request().postDataJSON().payload.libraryId === books[1].id && response.request().postDataJSON().payload.zoom >= 1)
-    for (let i = 0; i < 14 && (await graphViewport(page)).zoom < 1; i++) await page.mouse.wheel(0, -500)
-    await mergedNear; await sleep(400)
-    const bRead = graphCalls().filter(call => call.args.bbox && call.args.libraryId === books[1].id).at(-1).args
-    const worldCamera = await graphViewport(page)
-    assert.ok(Math.abs(bRead.bbox.minX - (worldCamera.bbox.minX - shiftB)) < .01, 'merged bbox is converted into library-local coordinates')
-    assert.equal(bRead.sessionId, undefined)
-    assert.ok((await graphSnapshot(page)).length <= 3000)
+    const combined = await graphSnapshot(page)
+    assert.equal(new Set(combined.map(row => row.id)).size, combined.length, 'equal raw IDs are distinct across libraries')
+    assert.ok(graphCalls().slice(initialGraphCalls).every(call => !call.args.sessionId && !call.args.bbox))
     await shot(page, `graph-${viewport.width}-merged`)
-    report.scenarios.push({ name: 'merged-viewport', viewport, shiftB, localBbox: bRead.bbox, aggregateCredentials: true, bounded: true })
-
+    report.scenarios.push({ name: 'classic-graph', viewport, localPanZoom: true, combinedNodes: combined.length })
     const bookIndex = viewport.width === 1440 ? 0 : 1, book = books[bookIndex], fixture = actionEntities[bookIndex]
     await librarySelect.selectOption(book.id)
-    await sleep(500)
-    let pinScene = await scene()
-    const stableClusters = new Set(replies.filter(reply => reply.method === 'getGraph' && reply.ok && reply.args.libraryId === book.id).at(-1).value.nodes
-      .filter(node => node.kind === 'cluster' && node.count === 64).map(node => node.id))
-    const pinCluster = pinScene.nodes.find(node => stableClusters.has(node.id) && node.x > 30 && node.x < pinScene.box.width - 30 && node.y > 30 && node.y < pinScene.box.height - 30)
-    assert.ok(pinCluster)
-    await page.mouse.click(pinScene.box.x + pinCluster.x, pinScene.box.y + pinCluster.y, { button: 'right' })
-    assert.equal((await graphSnapshot(page)).find(node => node.id === pinCluster.id)?.pinned, true)
-    const pinDetail = await write('getGraph', () => page.mouse.click(pinScene.box.x + pinCluster.x, pinScene.box.y + pinCluster.y), args => args.clusterId === pinCluster.id)
-    await page.waitForFunction(ids => document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView?.snapshot().some(node => ids.includes(node.id)), pinDetail.nodes.map(node => node.id))
-    pinScene = await scene()
-    const pinNode = pinScene.nodes.find(node => node.id.startsWith('mem-ui-') && Number(node.id.slice(7)) >= 64
-      && node.x > 30 && node.x < pinScene.box.width - 30 && node.y > 30 && node.y < pinScene.box.height - 30)
-    assert.ok(pinNode)
-    await page.mouse.click(pinScene.box.x + pinNode.x, pinScene.box.y + pinNode.y, { button: 'right' })
-    assert.equal((await graphSnapshot(page)).find(node => node.id === pinNode.id)?.pinned, true)
-    const pinScope = await canvas.evaluate(element => element.__dshmGraphView.diagnostics().localPhysics.positionScope)
-    const cameraBeforeWrite = await graphViewport(page)
-    const actionPanel = page.locator('.dshm-gs-actions')
-    const entry = page.locator('.dshm-gs-topbar').getByRole('button', { name: '图谱处理', exact: true })
-    assert.match(await entry.innerText(), /待检查/, 'the graph entry does not invent a count before an explicit candidate read')
-    assert.equal(calls.filter(call => ['getAnchorCandidates', 'suggestEntityMerges'].includes(call.method)).length, 0, 'a collapsed graph entry cannot start full-body ngram work or a candidate scan')
-    await entry.click()
-    await actionPanel.waitFor()
-    const pendingCard = actionPanel.locator('.dshm-gs-action-row').filter({ hasText: 'Review Traveler' }).first()
-    await pendingCard.waitFor()
-    const confirmationsBefore = calls.filter(call => call.method === 'confirmEntities').length
-    await pendingCard.getByRole('button', { name: '确认', exact: true }).click()
-    assert.equal(calls.filter(call => call.method === 'confirmEntities').length, confirmationsBefore)
-    await write('confirmEntities', () => pendingCard.getByRole('button', { name: '确认执行？', exact: true }).click())
-    assert.equal(graph.listEntities({ libraryId: book.id }).items.find(entity => entity.id === fixture.pending.id)?.status, 'confirmed')
-    const mergeCard = actionPanel.locator('.dshm-gs-sec').filter({ hasText: 'Harbor Alic' }).first()
-    await mergeCard.getByRole('button', { name: '合并', exact: true }).first().hover()
-    const nameBox = await mergeCard.locator('.dshm-gs-merge-pair > span').first().boundingBox()
-    const actionBox = await mergeCard.getByRole('button', { name: '合并', exact: true }).first().boundingBox()
-    const pairBox = await mergeCard.locator('.dshm-gs-merge-pair').boundingBox()
-    assert.ok(nameBox.width >= pairBox.width - 2, 'candidate names and direction occupy their own readable row')
-    assert.ok(actionBox.y >= nameBox.y + nameBox.height - 1, 'candidate actions wrap below the names')
-    await shot(page, `graph-${viewport.width}-candidates`)
-    const rename = async name => {
-      const response = await page.request.post(base.replace(/\/ui$/, '/renameEntity'), { data: {
-        type: 'client-request', rpcId: 'browser-rename-' + Date.now(), method: 'renameEntity', payload: { libraryId: book.id, entityId: fixture.target.id, name },
-      } })
-      assert.equal((await response.json()).result.ok, true)
-    }
-    for (const [method, label, suffix] of [['setEntityMergeRejection', '不是同一实体', 'candidate-changed'], ['mergeEntities', '合并', 'merge-changed']]) {
-      const oldPair = graph.suggestEntityMerges({ libraryId: book.id }).items[0]
-      let queued, releaseQueued
-      const queuedRequest = new Promise(resolve => { queued = resolve }), releaseDecision = new Promise(resolve => { releaseQueued = resolve })
-      await page.route('**/dsh-memu-memory/' + method, async route => { queued(); await releaseDecision; await route.continue() }, { times: 1 })
-      await mergeCard.getByRole('button', { name: label, exact: true }).click()
-      const staleDecisionResponse = page.waitForResponse(response => response.url().endsWith('/' + method))
-      await mergeCard.getByRole('button', { name: '确认执行？', exact: true }).click()
-      await queuedRequest
-      await rename('Harbor Alicia')
-      releaseQueued()
-      const staleDecision = (await (await staleDecisionResponse).json()).result
-      assert.equal(staleDecision.ok, false)
-      assert.equal(staleDecision.error.code, 'ENTITY_MERGE_CANDIDATE_CHANGED')
-      const oldRequest = calls.filter(call => call.method === method).at(-1)
-      assert.equal(oldRequest.args.reviewToken, oldPair.reviewToken)
-      await page.waitForFunction(() => document.querySelector('.dshm-gs-action-result')?.textContent.includes('ENTITY_MERGE_CANDIDATE_CHANGED'))
-      assert.equal(graph.suggestEntityMerges({ libraryId: book.id }).rejectedTotal, 0)
-      assert.ok(graph.listEntities({ libraryId: book.id }).items.some(entity => entity.id === fixture.source.id))
-      await actionPanel.locator('.dshm-gs-action-result').scrollIntoViewIfNeeded()
-      await shot(page, `graph-${viewport.width}-${suffix}`)
-      await rename('Harbor Alice')
-      await write('suggestEntityMerges', () => actionPanel.getByRole('button', { name: '从头检查', exact: true }).click())
-      await sleep(200)
-    }
-    const pendingBeforeReject = graph.suggestEntityMerges({ libraryId: book.id }).total
-    const rejectionsBefore = calls.filter(call => call.method === 'setEntityMergeRejection').length
-    await mergeCard.getByRole('button', { name: '不是同一实体', exact: true }).click()
-    assert.equal(calls.filter(call => call.method === 'setEntityMergeRejection').length, rejectionsBefore)
-    await write('setEntityMergeRejection', () => mergeCard.getByRole('button', { name: '确认执行？', exact: true }).click(), args => args.rejected === true && args.confirmed === true && args.libraryId === book.id)
-    const excluded = actionPanel.locator('details').filter({ has: page.locator('summary', { hasText: /^已排除的相似候选/ }) })
-    await page.waitForFunction(() => document.querySelector('.dshm-gs-topbar button[aria-label="图谱处理"] .dshm-gs-count')?.textContent === '0')
-    assert.equal(graph.suggestEntityMerges({ libraryId: book.id }).total, pendingBeforeReject - 1)
-    assert.equal(graph.suggestEntityMerges({ libraryId: book.id }).rejectedTotal, 1)
-    await excluded.locator('summary').click()
-    await excluded.getByRole('button', { name: '恢复候选', exact: true }).waitFor()
-    await shot(page, `graph-${viewport.width}-excluded`)
-    const proofPage = await context.newPage()
-    proofPage.on('pageerror', error => report.pageErrors.push(String(error)))
-    await proofPage.goto(base + '#/settings/graph')
-    await proofPage.locator('#boot').waitFor({ state: 'hidden' })
-    await proofPage.locator('.dshm-gs-topbar select[aria-label="当前记忆库"]').selectOption(book.id)
-    await proofPage.locator('.dshm-gs-topbar').getByRole('button', { name: '图谱处理', exact: true }).click()
-    await proofPage.locator('.dshm-gs-actions details').filter({ has: proofPage.locator('summary', { hasText: /^已排除的相似候选 1$/ }) }).waitFor()
-    await proofPage.close()
-    await excluded.getByRole('button', { name: '恢复候选', exact: true }).click()
-    assert.equal(calls.filter(call => call.method === 'setEntityMergeRejection').length, rejectionsBefore + 1)
-    await write('setEntityMergeRejection', () => excluded.getByRole('button', { name: '确认执行？', exact: true }).click(), args => args.rejected === false && args.confirmed === true && args.libraryId === book.id)
-    await mergeCard.getByRole('button', { name: '不是同一实体', exact: true }).waitFor()
-    assert.equal(graph.suggestEntityMerges({ libraryId: book.id }).total, pendingBeforeReject)
-    assert.equal(graph.suggestEntityMerges({ libraryId: book.id }).rejectedTotal, 0)
-    assert.ok(graph.listEntities({ libraryId: book.id }).items.some(entity => entity.id === fixture.source.id))
-    await shot(page, `graph-${viewport.width}-candidate-restored`)
-    report.scenarios.push({ name: 'graph-candidate-exclusion', viewport, twoClicks: true, persistedAcrossPageLoad: true,
-      staleIdentityRejected: true, staleMergeIdentityRejected: true, restored: true, totalReloaded: true, entitiesRetained: true, sourceLibrary: book.id })
-    const mergeButton = mergeCard.getByRole('button', { name: '合并', exact: true }).first()
-    const beforeMerges = calls.filter(call => call.method === 'mergeEntities').length
-    await mergeButton.click(); await sleep(80)
-    assert.equal(calls.filter(call => call.method === 'mergeEntities').length, beforeMerges)
-    const mergedWrite = page.waitForResponse(response => response.url().endsWith('/mergeEntities'))
-    await mergeCard.getByRole('button', { name: '确认执行？', exact: true }).click()
-    await mergedWrite
-    await page.waitForFunction(() => document.querySelector('.dshm-gs-action-result')?.textContent.includes('Harbor'))
-    assert.ok(!graph.listEntities({ libraryId: book.id }).items.some(entity => entity.id === fixture.source.id))
-    assert.ok(state.loadPrivateIndex(book.id).entries[id(0)].content.includes('Synthetic browser verification memory.'))
-    await shot(page, `graph-${viewport.width}-merge-receipt`)
-
-    const linkDetails = actionPanel.locator('details').filter({ has: page.locator('summary', { hasText: /^建立关联$/ }) })
-    await linkDetails.locator('summary').first().click()
-    await actionPanel.getByLabel('来源记忆 ID', { exact: true }).fill(id(1))
-    await actionPanel.getByLabel('目标记忆或实体 ID', { exact: true }).fill(id(2))
-    await actionPanel.getByLabel('关系类型', { exact: true }).selectOption('event')
-    await actionPanel.getByLabel('关联置信度', { exact: true }).fill('0.85')
-    await actionPanel.getByLabel('关系依据（至少 8 字）', { exact: true }).fill('Browser verified relationship evidence')
-    const beforeLinks = calls.filter(call => call.method === 'linkEntries').length
-    await linkDetails.getByRole('button', { name: '建立关联', exact: true }).click()
-    assert.equal(calls.filter(call => call.method === 'linkEntries').length, beforeLinks)
-    let writeResponse = page.waitForResponse(response => response.url().endsWith('/linkEntries'))
-    await linkDetails.getByRole('button', { name: '确认执行？', exact: true }).click()
-    await writeResponse; await sleep(250)
-    assert.ok(state.loadPrivateIndex(book.id).entries[id(1)].links.some(edge => edge.to === id(2) && edge.kind === 'event' && edge.confidence === .85))
-    await shot(page, `graph-${viewport.width}-linked`)
-    await actionPanel.getByLabel('来源记忆 ID', { exact: true }).fill(id(0))
-    await actionPanel.getByLabel('目标记忆或实体 ID', { exact: true }).fill(fixture.target.id)
-    await actionPanel.getByLabel('关系类型', { exact: true }).selectOption('person')
-    await linkDetails.getByRole('button', { name: '移除关联', exact: true }).click()
-    writeResponse = page.waitForResponse(response => response.url().endsWith('/unlinkEntry'))
-    await linkDetails.getByRole('button', { name: '确认执行？', exact: true }).click()
-    await writeResponse; await sleep(250)
-    assert.ok(!state.loadPrivateIndex(book.id).entries[id(0)].links.some(edge => edge.to === fixture.target.id))
-    await shot(page, `graph-${viewport.width}-unlinked`)
-    const pinAfter = (await graphSnapshot(page)).find(node => node.id === pinNode.id)
-    assert.equal(pinAfter?.pinned, true, 'writes retain an existing user pin')
-    assert.equal(pinAfter.worldX, pinNode.worldX)
-    assert.equal(pinAfter.worldY, pinNode.worldY)
-    const cameraAfterWrite = await graphViewport(page)
-    assert.deepEqual(cameraAfterWrite, cameraBeforeWrite, 'writes must not fit or move the camera')
-    assert.equal(await canvas.evaluate(element => element.__dshmGraphView.diagnostics().localPhysics.positionScope), pinScope)
-    assert.equal((await graphSnapshot(page)).some(node => node.id === pinCluster.id), false,
-      'a cluster pin is absent from the detail snapshot, rather than reported as unpinned')
-    await write('getGraph', () => page.locator('.dshm-gs-status').getByRole('button', { name: '总览', exact: true }).click(), args => !args.clusterId && !args.bbox)
-    await page.waitForFunction(target => !document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView?.snapshot().some(node => node.id === target), pinNode.id)
-    await page.waitForFunction(target => document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView?.snapshot().some(node => node.id === target), pinCluster.id)
-    const clusterReturned = (await graphSnapshot(page)).find(node => node.id === pinCluster.id)
-    assert.equal(clusterReturned.pinned, true, 'returning to overview restores the original cluster pin')
-    assert.equal(clusterReturned.worldX, pinCluster.worldX)
-    assert.equal(clusterReturned.worldY, pinCluster.worldY)
-    if (!(await page.locator('.dshm-gs').getAttribute('class')).includes('is-collapsed')) await page.locator('.dshm-gs-topbar .dshm-gs-icon').click()
-    const returnScene = await scene(), returnCluster = returnScene.nodes.find(node => node.id === pinCluster.id)
-    assert.ok(returnCluster, 'the unchanged memory component remains reachable after management writes')
-    await write('getGraph', () => page.mouse.click(returnScene.box.x + returnCluster.x, returnScene.box.y + returnCluster.y), args => args.clusterId === pinCluster.id)
-    await page.waitForFunction(target => document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView?.snapshot().some(node => node.id === target), pinNode.id)
-    const pinReturned = (await graphSnapshot(page)).find(node => node.id === pinNode.id)
-    assert.equal(pinReturned.pinned, true, 'returning to the actual node viewport restores the user pin')
-    assert.equal(pinReturned.worldX, pinNode.worldX, 'returning restores the exact pinned world X')
-    assert.equal(pinReturned.worldY, pinNode.worldY, 'returning restores the exact pinned world Y')
-    assert.equal(await canvas.evaluate(element => element.__dshmGraphView.diagnostics().localPhysics.positionScope), pinScope)
-    console.log('pin-roundtrip', JSON.stringify({ width: viewport.width, id: pinNode.id, positionScope: pinScope,
-      before: pinNode, afterWrites: pinAfter, returned: pinReturned, cameraBeforeWrite, cameraAfterWrite,
-      clusterBefore: pinCluster, clusterReturned }))
-    await shot(page, `graph-${viewport.width}-pin-restored`)
-    await write('getGraph', () => page.locator('.dshm-gs-status').getByRole('button', { name: '总览', exact: true }).click(), args => !args.clusterId && !args.bbox)
-    await page.waitForFunction(target => !document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView?.snapshot().some(node => node.id === target), pinNode.id)
-    report.scenarios.push({ name: 'graph-management', viewport, candidateEntry: true, mergeTwoClicks: true, memoryRetained: true,
-      confirmTwoClicks: true, linkPersisted: true, confidence: .85, autoEdgeRemoved: true, pinPreserved: true, cameraPreserved: true,
-      pinViewportRoundtrip: { id: pinNode.id, positionScope: pinScope, before: pinNode, afterWrites: pinAfter, returned: pinReturned,
-        clusterBefore: pinCluster, clusterReturned }, sourceLibrary: book.id })
-
-    const collapseInspector = page.locator('.dshm-gs-topbar .dshm-gs-icon')
-    if (!(await page.locator('.dshm-gs').getAttribute('class')).includes('is-collapsed')) await collapseInspector.click()
-    let suppressionScene = await scene()
-    const suppressionCluster = suppressionScene.nodes.find(node => node.x > 25 && node.x < suppressionScene.box.width - 25 && node.y > 25 && node.y < suppressionScene.box.height - 25)
-    assert.ok(suppressionCluster)
-    await write('getGraph', () => page.mouse.click(suppressionScene.box.x + suppressionCluster.x, suppressionScene.box.y + suppressionCluster.y), args => Boolean(args.clusterId))
-    await sleep(300)
-    suppressionScene = await scene()
-    const suppressedNode = suppressionScene.nodes.find(node => node.id.startsWith('mem-ui-') && node.x > 25 && node.x < suppressionScene.box.width - 25 && node.y > 25 && node.y < suppressionScene.box.height - 25)
-    assert.ok(suppressedNode)
-    await page.mouse.click(suppressionScene.box.x + suppressedNode.x, suppressionScene.box.y + suppressedNode.y)
-    await page.waitForFunction(expected => document.querySelector('.dshm-gs-inspector .dshm-gs-kv dd')?.textContent === expected, suppressedNode.id)
-    await collapseInspector.click()
-    const selectedId = page.locator('.dshm-gs-inspector .dshm-gs-kv dd').first()
-    assert.equal(await selectedId.innerText(), suppressedNode.id, 'the actual selected node must match the intended suppression target')
-    const suppressDetails = actionPanel.locator('details').filter({ has: page.locator('summary', { hasText: /排除自动召回/ }) })
-    await suppressDetails.locator('summary').first().click()
-    const suppressCalls = calls.filter(call => call.method === 'updateMemory').length
-    await suppressDetails.getByRole('button', { name: '排除自动召回', exact: true }).click()
-    assert.equal(calls.filter(call => call.method === 'updateMemory').length, suppressCalls)
-    assert.equal(await selectedId.innerText(), suppressedNode.id, 'arming suppression must not select a different node')
-    await write('updateMemory', () => suppressDetails.getByRole('button', { name: '确认执行？', exact: true }).click(),
-      args => args.libraryId === book.id && args.id === suppressedNode.id && args.patch.status === 'suppressed')
-    console.log('suppression-selection', JSON.stringify({ width: viewport.width, expectedId: suppressedNode.id,
-      actualIdBeforeConfirm: suppressedNode.id, payload: calls.filter(call => call.method === 'updateMemory').at(-1).args }))
-    assert.equal(state.loadPrivateIndex(book.id).entries[suppressedNode.id].status, 'suppressed')
-    await shot(page, `graph-${viewport.width}-suppressed`)
-    await page.goto(base + '#/settings/memories')
-    await page.locator('.dshm-wall select[aria-label="当前记忆库"]').selectOption(book.id)
-    await page.locator('.dshm-wall input[type="search"]').fill(suppressedNode.id)
-    await page.locator('.dshm-wall button').filter({ hasText: /^已失效/ }).first().click()
-    await page.locator('.dshm-wall-item').first().click()
-    const drawer = page.locator('.dshm-drawer')
-    await write('updateMemory', () => drawer.getByRole('button', { name: '恢复', exact: true }).click(), args => args.id === suppressedNode.id && args.patch.status === 'active')
-    assert.equal(state.loadPrivateIndex(book.id).entries[suppressedNode.id].status, 'active')
-    assert.ok(state.loadPrivateIndex(book.id).entries[suppressedNode.id].content.includes('Synthetic browser verification memory.'))
-    await shot(page, `wall-${viewport.width}-restored`)
-    report.scenarios.push({ name: 'graph-suppression', viewport, selectedIdVerifiedBeforeBothClicks: suppressedNode.id,
-      exactWriteIdMatched: true, twoClicks: true, restoredFromWall: true, memoryRetained: true })
-
-    await page.goto(base + '#/settings/graph')
-    await page.locator('#boot').waitFor({ state: 'hidden' })
-    await page.locator('.dshm-gs-topbar select[aria-label="当前记忆库"]').selectOption(book.id)
+    await page.waitForFunction(() => document.querySelector('canvas.dshm-graph-canvas')?.__dshmGraphView?.snapshot().some(n => n.id.startsWith('mem-ui-')))
     await sleep(400)
     const searchInput = page.locator('.dshm-gs-search input'), graphSearchCalls = () => calls.filter(call => call.method === 'getGraph' && call.args.query)
     assert.equal(await searchInput.isVisible(), true, 'graph search remains available at desktop and 390px widths')
     const cameraBeforeSearch = await graphViewport(page)
     const hiddenId = id(bookIndex ? 340 : 900), hiddenTitle = state.loadPrivateIndex(book.id).entries[hiddenId].title
-    assert.ok(!(await graphSnapshot(page)).some(node => node.id === hiddenId), 'the target starts inside an unexpanded cluster')
+    const beforeSearchCount = (await graphSnapshot(page)).length
+    assert.ok(beforeSearchCount > 2)
     const searchRead = await write('getGraph', () => searchInput.fill(hiddenTitle), args => args.query === hiddenTitle)
     assert.ok(searchRead.nodes.some(node => node.id === hiddenId))
     for (const key of ['bbox', 'zoom', 'clusterId']) assert.equal(graphSearchCalls().at(-1).args[key], undefined)
@@ -978,56 +765,82 @@ try {
     await write('getGraph', () => searchInput.fill('needle-new'), args => args.query === 'needle-new')
     await page.waitForFunction(() => document.querySelector('canvas.dshm-graph-canvas').__dshmGraphView.snapshot().length === 0)
     await write('getGraph', () => searchInput.fill(''), args => !args.query)
-    await page.waitForFunction(() => document.querySelector('.dshm-gs-status')?.textContent.includes('簇'))
+    await page.waitForFunction(count => document.querySelector('canvas.dshm-graph-canvas').__dshmGraphView.snapshot().length === count, beforeSearchCount)
     await sleep(100)
     const cameraAfterSearch = await graphViewport(page)
     assert.ok(Math.abs(cameraAfterSearch.zoom - cameraBeforeSearch.zoom) < .000001)
     for (const key of ['minX', 'minY', 'maxX', 'maxY']) assert.ok(Math.abs(cameraAfterSearch.bbox[key] - cameraBeforeSearch.bbox[key]) < .001, 'clear restores ' + key)
     await shot(page, `graph-${viewport.width}-search-cleared`)
-    report.scenarios.push({ name: 'graph-server-search', viewport, hiddenTitle: true, rawId: true, edgeEvidenceEndpoints: true, bodyExcluded: true,
+    report.scenarios.push({ name: 'graph-server-search', viewport, titleSearch: true, rawId: true, edgeEvidenceEndpoints: true, bodyExcluded: true,
       staleDuringTrailingDropped: true, debounce: true, cameraRestored: true, unconstrainedByViewport: true })
 
-    for (let i = 0; i < 102; i++) graph.createEntity({ libraryId: book.id,
-      name: createHash('sha256').update('browser-cursor-' + viewport.width + '-' + i).digest('hex').slice(0, 28), kind: 'thing', status: 'confirmed' })
+    // The inspector no longer owns review controls. Exercise the current
+    // workspace and use the RPC directly for revisions and paged scans.
+    const graphRpc = async (method, args, failure = null) => {
+      const result = (await (await page.request.post(base.replace(/\/ui$/, '/' + method), { data: {
+        type: 'client-request', rpcId: 'browser-' + Date.now(), method, payload: { libraryId: book.id, ...args },
+      } })).json()).result
+      if (failure) assert.equal(result.error?.code, failure)
+      else assert.equal(result.ok, true, JSON.stringify(result.error))
+      return result.value
+    }
+    const originalPair = (await graphRpc('suggestEntityMerges', {})).items[0]
+    assert.ok(originalPair?.reviewToken)
+    const { sourceId, targetId, reviewToken } = originalPair
+    await graphRpc('renameEntity', { entityId: fixture.target.id, name: 'Harbor Alicia' })
+    for (const method of ['setEntityMergeRejection', 'mergeEntities']) {
+      await graphRpc(method, { targetId, reviewToken, confirmed: true, ...(method === 'setEntityMergeRejection' ? { sourceId, rejected: true } : { sourceIds: [sourceId] }) }, 'ENTITY_MERGE_CANDIDATE_CHANGED')
+    }
+    assert.equal(graph.suggestEntityMerges({ libraryId: book.id }).rejectedTotal, 0)
+    assert.ok(graph.listEntities({ libraryId: book.id }).items.some(entity => entity.id === sourceId))
+    await graphRpc('renameEntity', { entityId: fixture.target.id, name: 'Harbor Alice' })
+    const entry = page.locator('.dshm-gs-topbar').getByRole('button', { name: '待审管理', exact: true })
+    await entry.click()
+    const review = page.locator('.dshm-review-workspace')
+    await review.getByLabel('处理记忆库', { exact: true }).selectOption(book.id)
+    await review.getByRole('tab', { name: /合并核对/ }).click()
+    await review.locator('.dshm-review-row input[type=checkbox]').first().check()
+    const beforeMerge = calls.filter(row => row.method === 'mergeEntities').length
+    await review.getByRole('button', { name: '合并选中', exact: true }).click()
+    assert.equal(calls.filter(row => row.method === 'mergeEntities').length, beforeMerge)
+    await write('mergeEntities', () => review.getByRole('button', { name: '确认执行？', exact: true }).click(), args => args.libraryId === book.id && !!args.reviewToken)
+    assert.equal(graph.suggestEntityMerges({ libraryId: book.id }).items.length, 0)
+    await graphRpc('linkEntries', { fromId: id(1), toId: id(2), kind: 'event', confidence: .85, note: 'Browser verified relationship evidence', confirmed: true })
+    assert.ok(state.loadPrivateIndex(book.id).entries[id(1)].links.some(edge => edge.to === id(2) && edge.kind === 'event' && edge.confidence === .85))
+    await graphRpc('unlinkEntry', { fromId: id(1), toId: id(2), kind: 'event', confirmed: true })
+    assert.ok(!state.loadPrivateIndex(book.id).entries[id(1)].links.some(edge => edge.to === id(2) && edge.kind === 'event'))
+    await graphRpc('updateMemory', { id: id(3), patch: { status: 'suppressed' } })
+    assert.equal(state.loadPrivateIndex(book.id).entries[id(3)].status, 'suppressed')
+    await page.goto(base + '#/settings/memories')
+    await page.locator('.dshm-wall select[aria-label="当前记忆库"]').selectOption(book.id)
+    await page.locator('.dshm-wall input[type="search"]').fill(id(3))
+    await page.locator('.dshm-wall button').filter({ hasText: /^已失效/ }).first().click()
+    await page.locator('.dshm-wall-item').first().click()
+    await write('updateMemory', () => page.locator('.dshm-drawer').getByRole('button', { name: '恢复', exact: true }).click(), args => args.id === id(3) && args.patch.status === 'active')
+    assert.equal(state.loadPrivateIndex(book.id).entries[id(3)].status, 'active')
+    report.scenarios.push({ name: 'graph-management', viewport, staleCandidateRejected: true, mergeTwoClicks: true, linkRpc: true, restoredFromWall: true })
+    const scanEntities = Array.from({ length: 102 }, (_, i) => graph.createEntity({ libraryId: book.id,
+      name: createHash('sha256').update('browser-cursor-' + viewport.width + '-' + i).digest('hex').slice(0, 28), kind: 'thing', status: 'confirmed' }))
     const scanSource = graph.createEntity({ libraryId: book.id, name: 'Cursor Harbor Traveler', kind: 'org', status: 'confirmed' })
-    graph.createEntity({ libraryId: book.id, name: 'Cursor Harbor Travelers', kind: 'org', status: 'confirmed' })
-    assert.equal(graph.suggestEntityMerges({ libraryId: book.id }).items.length, 0, 'the synthetic first batch is a real zero-hit partial scan')
-    await page.reload(); await page.locator('#boot').waitFor({ state: 'hidden' })
-    await page.locator('.dshm-gs-topbar select[aria-label="当前记忆库"]').selectOption(book.id)
-    await sleep(250)
-    const scansBefore = calls.filter(call => call.method === 'suggestEntityMerges').length
-    assert.match(await entry.innerText(), /待检查/)
-    const firstScan = await write('suggestEntityMerges', () => entry.click())
-    assert.equal(firstScan.total, null); assert.equal(firstScan.totalExact, false); assert.equal(firstScan.scanComplete, false)
-    assert.equal(firstScan.items.length, 0); assert.ok(firstScan.batchComparisons <= 4096)
-    await actionPanel.getByText('尚未检查完，可继续扫描下一批候选', { exact: true }).waitFor()
-    assert.match(await entry.innerText(), /≥0/)
-    await sleep(150)
-    assert.equal(calls.filter(call => call.method === 'suggestEntityMerges').length, scansBefore + 1)
-    await shot(page, `graph-${viewport.width}-scan-partial`)
-    const anchorsBeforeNext = calls.filter(call => call.method === 'getAnchorCandidates').length
-    const nextScan = await write('suggestEntityMerges', () => actionPanel.getByRole('button', { name: '继续扫描', exact: true }).click())
-    assert.equal(calls.filter(call => call.method === 'suggestEntityMerges').at(-1).args.cursor, firstScan.nextCursor)
-    assert.equal(nextScan.scanStart, firstScan.scannedPairs)
+    const scanTarget = graph.createEntity({ libraryId: book.id, name: 'Cursor Harbor Travelers', kind: 'org', status: 'confirmed' })
+    state.updatePrivateIndex(book.id, index => {
+      for (const node of [...scanEntities, scanSource, scanTarget]) index.entries[id(4)].links.push({ to: node.id, kind: 'relation' })
+    })
+    const firstScan = await graphRpc('suggestEntityMerges', {})
+    assert.equal(firstScan.total, null)
+    assert.equal(firstScan.scanComplete, false)
+    assert.equal(firstScan.items.length, 0)
+    assert.ok(firstScan.batchComparisons <= 4096 && firstScan.nextCursor)
+    const nextScan = await graphRpc('suggestEntityMerges', { cursor: firstScan.nextCursor })
     assert.ok(nextScan.items.some(pair => pair.sourceId === scanSource.id || pair.targetId === scanSource.id))
-    assert.equal(calls.filter(call => call.method === 'getAnchorCandidates').length, anchorsBeforeNext)
-    const scanPair = actionPanel.locator('.dshm-gs-sec').filter({ hasText: 'Cursor Harbor Traveler' }).first()
-    await scanPair.getByRole('button', { name: '不是同一实体', exact: true }).waitFor()
-    await shot(page, `graph-${viewport.width}-scan-next`)
-    await scanPair.getByRole('button', { name: '不是同一实体', exact: true }).click()
-    await write('setEntityMergeRejection', () => scanPair.getByRole('button', { name: '确认执行？', exact: true }).click())
-    await actionPanel.getByText('尚未检查完，可继续扫描下一批候选', { exact: true }).waitFor()
-    assert.equal(calls.filter(call => call.method === 'suggestEntityMerges').at(-1).args.cursor, undefined)
-    report.scenarios.push({ name: 'graph-bounded-scan', viewport, collapsedDefers: true, partialZeroUnknown: true,
-      explicitContinuation: true, firstComparisons: firstScan.batchComparisons, secondScanStart: nextScan.scanStart,
-      anchorReused: true, writeRestarts: true })
+    report.scenarios.push({ name: 'graph-bounded-scan-rpc', viewport, partialZeroUnknown: true, explicitContinuation: true })
 
     await checkEngineSettings({ page, base, viewport, write })
     await page.goto(base + '#/settings/settings')
     await page.locator('#boot').waitFor({ state: 'hidden' })
     const budget = page.getByLabel('中途召回 token 上限', { exact: true })
     const savedBudget = viewport.width === 1440 ? 420 : 440
-    writeResponse = page.waitForResponse(response => response.url().endsWith('/setSettings') && response.request().postDataJSON().payload.patch.midTurnTokens === savedBudget)
+    const writeResponse = page.waitForResponse(response => response.url().endsWith('/setSettings') && response.request().postDataJSON().payload.patch.midTurnTokens === savedBudget)
     await budget.fill(String(savedBudget))
     await writeResponse
     const turnLogMode = viewport.width === 1440 ? 'off' : 'on'
@@ -1059,10 +872,12 @@ try {
     }
     assert.equal(await page.getByLabel('回合日志工具明细', { exact: true }).inputValue(), toolLogMode)
     assert.equal(await page.getByLabel('不再询问时的新会话默认范围', { exact: true }).inputValue(), sessionDefault)
-    assert.equal(await page.locator('output').count(), 6)
+    assert.equal(await page.locator('output').count(), 2)
+    const frequency = page.locator('section.dshm-card').filter({ has: page.getByRole('heading', { name: '自动整理频率', exact: true }) })
+    assert.equal(await frequency.getByRole('spinbutton').count(), 4)
     await budget.scrollIntoViewIfNeeded(); await shot(page, `settings-${viewport.width}-saved`)
     report.scenarios.push({ name: 'settings-parity', viewport, savedRPC: true, reloadReadback: true,
-      keys: ['midTurnTokens', ...Object.keys(numericSettings), 'midTurnRecall', 'consolidationTurnLog', 'consolidationTurnLogTools', 'newSessionDefault'], readOnlyPolicies: 6 })
+      keys: ['midTurnTokens', ...Object.keys(numericSettings), 'midTurnRecall', 'consolidationTurnLog', 'consolidationTurnLogTools', 'newSessionDefault'], readOnlyPolicies: 2, editableTimings: 4 })
     await write('setSettings', () => page.getByLabel('检索相关度下限（相对最高分，0=不限）', { exact: true }).fill('0.42'), args => args.patch.relevanceThreshold === .42)
     await page.getByRole('button', { name: '恢复默认', exact: true }).click()
     await write('resetSettings', () => page.getByRole('button', { name: '确认恢复默认？', exact: true }).click())
@@ -1180,6 +995,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
     report.scenarios.push({ name: 'diagnostics', viewport, titleCorrect: true, layers: 7, unknownHostVersion: true, copiedRedacted: true, downloadedRedacted: true, download: downloaded })
     await checkOrphanManagement({ page, base, viewport, calls, write })
+    await page.unrouteAll({ behavior: 'wait' })
     await context.close()
   }
   assert.deepEqual(report.pageErrors, [])

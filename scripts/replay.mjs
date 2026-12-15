@@ -70,9 +70,10 @@ const vm = await import(new URL('lib/vector-migration.js', REPO_URL))
 const vp = await import(new URL('lib/vector-profile.js', REPO_URL))
 const { resetActivityLogCache, listEvents } = activity
 const { dispatch } = rpcMod
-const { WORKER_TOOL_ALLOW } = await import(new URL('lib/consolidation-worker.js', REPO_URL))
+const { displayedIds } = await import(new URL('tests/displayed-refs.mjs', REPO_URL))
+const forkTools = ['memu_private_remember', 'memu_private_remember_batch', 'memu_private_update', 'memu_private_link', 'memu_private_link_suggest']
 const injection = await import(new URL('lib/inject.js', REPO_URL))
-const sameTools = (names) => JSON.stringify([...(names || [])].sort()) === JSON.stringify([...WORKER_TOOL_ALLOW].sort())
+const sameTools = (names) => JSON.stringify([...(names || [])].sort()) === JSON.stringify([...forkTools].sort())
 
 // Every scenario owns a real folder and an explicitly selected library; defaults may opt out.
 function fixtureSession(sessionId, preset = 'standard') {
@@ -227,7 +228,7 @@ await phase('回放 2 · PTC 整理成功链路：probe → fork → 挂载 → 
   const ctx = ptcHost(fixture)
   const result = await privateMod.requestPrivateConsolidation(ctx, fixture.sessionId, { force: true })
   check('run_code-only header 不再被拒（旧版报 worker-tools-ptc-only）', ctx.rec.created.length === 1, result.error || '')
-  check('worker 面严格匹配当前五件 allowlist', WORKER_TOOL_ALLOW.length === 5 && sameTools(ctx.rec.registered), JSON.stringify(ctx.rec.registered))
+  check('普通 PTC 整理只挂载写入与关联工具', sameTools(ctx.rec.registered), JSON.stringify(ctx.rec.registered))
   check('worker 权限限制仅允许当前 allowlist', ctx.rec.restrictions.length === 1 && sameTools(ctx.rec.restrictions[0]) && !ctx.rec.restrictions[0].includes('memu_private_archive'))
   check('worker 真的通过挂载的工具写入了', ctx.rec.toolCalls.length === 1 && /已写入/.test(ctx.rec.toolCalls[0].text), JSON.stringify(ctx.rec.toolCalls))
   check('worker 写入父库且未串入去重库', ctx.rec.childLibraryId === fixture.libraryId && fixture.libraryId !== state.getSessionBinding('dup-session').libraryId && Object.keys(state.loadPrivateIndex(fixture.libraryId).entries).length === 1)
@@ -557,7 +558,7 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
   for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 0))
   check('全局批量归档显式 scope=global、不携私有 libraryId', rpcOps.some(op => op.op === 'archiveMemory' && op.id === 'gmem-x' && op.scope === 'global' && op.libraryId === undefined))
   view = inspect(await paintPage(9))
-  view.byText('已归档 (1)')?.props?.onClick?.()
+  view.byText(`${localeDict.browseArchivedTab} (${localeDict.memoryLoaded} 1)`)?.props?.onClick?.()
   view = inspect(await paintPage(9))
   view.byText('全局X')?.props?.onClick?.()
   view = inspect(await paintPage(9))
@@ -565,7 +566,7 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
   for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 0))
   check('全局批量恢复仍走 global 管理面', rpcOps.some(op => op.op === 'updateMemory' && op.id === 'gmem-x' && op.scope === 'global' && op.patch?.status === 'active' && op.libraryId === undefined))
   view = inspect(await paintPage(9))
-  view.byText(localeDict.browseActiveTab + ' (1)')?.props?.onClick?.()
+  view.byText(`${localeDict.browseActiveTab} (${localeDict.memoryLoaded} 1)`)?.props?.onClick?.()
   view = inspect(await paintPage(9))
 
   // —— 回到私有块，多选 → 批量归档 ——
@@ -583,7 +584,7 @@ await phase('回放 7 · MemU 记忆页：私有/全局分组 → 多选批量 �
 
   // —— 已归档池：多选恢复 + 两段式删除 ——
   view = inspect(await paintPage(9))
-  view.byText('已归档 (2)')?.props?.onClick?.()
+  view.byText(`${localeDict.browseArchivedTab} (${localeDict.memoryLoaded} 2)`)?.props?.onClick?.()
   view = inspect(await paintPage(9))
   view.byText('私有A')?.props?.onClick?.()
   view = inspect(await paintPage(9))
@@ -662,7 +663,7 @@ await phase('回放 8 · 注入提案 → 宿主真实 admission → turn/end �
     const human = { id: 'replay-human-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '部署脚本位置在哪里，需要什么 token？' }] }
     const out = await handlers.get('agent/pre-step')({ agent: { session }, turn: 1, step: 1, signal: { aborted: false } }, async () => ({ kind: 'enter', messages: [human] }))
     const offered = out.messages.filter(message => message.source?.kind === 'plugin:dsh-memu-memory')
-    check('召回提案带真实记忆 id', offered.some(message => JSON.stringify(message.content).includes(written.id)), JSON.stringify(out.messages))
+    check('召回提案中的会话编号指向真实记忆 id', displayedIds(fixture.sessionId, offered).includes(written.id), JSON.stringify(out.messages))
     check('未 admission 时不记为已注入', !state.getSessionBinding(fixture.sessionId).injectedIds.includes(written.id))
     for (const message of out.messages) {
       session.messages.push(message)

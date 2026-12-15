@@ -1277,6 +1277,48 @@ test('resume with an immutable dead cwd retires and creates with the fallback', 
   assert.equal(fs.existsSync(cwd), false)
 })
 
+test('a PTC worker replaces scope-local tools when switching tasks and removes them on retirement', async () => {
+  state.updateSettings({ consolidationRunner: 'worker', consolidationReasoningEffort: 'inherit' })
+  const local = new Map()
+  const seen = []
+  const guards = new Set()
+  const ctx = host({ headerTools: ['run_code'], childCtxFactory: () => ({ tools: {
+    register(tool) { local.set(tool.name, tool); return () => local.delete(tool.name) },
+    getAll: () => [...local.values(), { name: 'own_scope_extra' }],
+    guard(handler) { guards.add(handler); return () => guards.delete(handler) },
+    restrict({ allow }) {
+      if (allow?.length) throw new Error('none of these tools is inherited')
+      return () => {}
+    },
+  } }), childEvents: () => {
+    assert.equal(guards.size, 1)
+    const [guard] = guards
+    assert.ok(guard({ name: 'own_scope_extra' }))
+    assert.equal(guard({ name: 'run_code' }), undefined)
+    seen.push([...normal, ...review].filter(name => guard({ name }) === undefined))
+    assert.deepEqual(seen.at(-1), [...local.keys()].sort())
+    return []
+  } })
+  const id = ctx.bindSession('wl-local-tools')
+  const normal = ['memu_private_link', 'memu_private_link_suggest', 'memu_private_remember', 'memu_private_remember_batch', 'memu_private_update']
+  const review = ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest']
+  try {
+    const one = await runWorkerWindow(ctx, id, { force: true })
+    assert.equal(one.ok, true, one.error)
+    await runWorkerWindow(ctx, id, { entityReviewOnly: true, entityReviewPairs: [] })
+    ctx.pushTurn(wrappedTurn(10))
+    const two = await runWorkerWindow(ctx, id, { force: true })
+    assert.equal(two.ok, true, two.error)
+    assert.deepEqual(seen, [normal, review, normal])
+    assert.equal(ctx.rec.created.length, 1)
+  } finally {
+    const forkId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
+    if (forkId) await workerPool.retireWorker(ctx, forkId, 'test-cleanup', { handoff: false })
+  }
+  assert.equal(local.size, 0)
+  assert.equal(guards.size, 0)
+})
+
 test('resume restores the PTC mount and restriction before dispatch', async () => {
   state.updateSettings({ consolidationRunner: 'worker' })
   const registered = []
@@ -1452,6 +1494,20 @@ test('an idle persistent worker is recreated when the requested output budget ch
   assert.ok(ctx.rec.disposed.includes(first.forkId))
   assert.equal(ctx.rec.created.at(-1).agentOptions.maxTokens, 32768)
   await workerPool.retireWorker(ctx, second.forkId, 'test-cleanup', { handoff: false })
+})
+
+test('native calls and their results count as one tool action each for worker loop limits', async () => {
+  state.updateSettings({ consolidationRunner: 'worker' })
+  const childEvents = Array.from({ length: 8 }, (_, i) => [
+    { type: 'tool/call', data: { callId: 'call-' + i, name: 'memu_private_update', arguments: '{}' } },
+    { type: 'tool/result', data: { message: { source: { callId: 'call-' + i }, content: [] } } },
+  ]).flat()
+  const ctx = host({ childEvents })
+  const id = ctx.bindSession('wl-native-pairs')
+  const result = await runWorkerWindow(ctx, id, { force: true })
+  assert.equal(result.measurement.logicalToolCalls, 8)
+  assert.equal(result.measurement.toolEvents, 16)
+  assert.equal(ctx.rec.forkFollowups.length, 1, 'eight native operations must not enqueue a wrapup')
 })
 
 test('wrapup followups are included in actual input and retained epoch totals', async () => {
