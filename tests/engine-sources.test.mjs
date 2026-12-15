@@ -16,10 +16,12 @@ test('platform resolution covers windows, macOS and both linux libcs', () => {
   const mac = resolveRuntimePlatform({ platform: 'darwin', arch: 'arm64', libc: 'gnu' })
   assert.equal(mac.asset, 'uv-aarch64-apple-darwin.tar.gz')
   assert.equal(mac.archiveKind, 'tar.gz')
+  assert.equal(resolveRuntimePlatform({ platform: 'darwin', arch: 'x64' }).asset, 'uv-x86_64-apple-darwin.tar.gz')
 
   const glibc = resolveRuntimePlatform({ platform: 'linux', arch: 'x64', libc: 'gnu' })
   assert.equal(glibc.key, 'linux-x64')
   assert.equal(glibc.asset, 'uv-x86_64-unknown-linux-gnu.tar.gz')
+  assert.equal(resolveRuntimePlatform({ platform: 'linux', arch: 'arm64', libc: 'gnu' }).asset, 'uv-aarch64-unknown-linux-gnu.tar.gz')
 
   // musl ships a different binary; the gnuc one would not even start on Alpine.
   const musl = resolveRuntimePlatform({ platform: 'linux', arch: 'arm64', libc: 'musl' })
@@ -31,6 +33,9 @@ test('platform resolution covers windows, macOS and both linux libcs', () => {
   const unsupported = resolveRuntimePlatform({ platform: 'linux', arch: 'riscv64', libc: 'gnu' })
   assert.equal(unsupported.supported, false)
   assert.equal(unsupported.asset, null)
+  const ios = resolveRuntimePlatform({ platform: 'ios', arch: 'arm64' })
+  assert.equal(ios.supported, false, 'iOS has no managed runtime asset and must use an explicit external Python')
+  assert.equal(ios.pythonTriple, null)
 })
 
 test('libc detection prefers an explicit override and falls back to Alpine markers', () => {

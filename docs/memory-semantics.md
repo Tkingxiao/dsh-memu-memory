@@ -341,7 +341,7 @@ open_loop不派生commitment，事件日期不回填due；更新commitment采用
 
 媒体byte pool按sha去重，消息occurrence按来源身份幂等，展示按同sha同描述合并。这三者不可互相替代。「人类消息」只由一个判定给出（`isHumanMessageEvent`）：宿主原生 `source.kind === 'user'`，或频道/inbound 桥显式声明的 `producer === 'host.user'`——插件自己新建的通知两者都没有，不会被当成人类输入。图片的引用窗口是「本批消息 + 上一条人类消息」（`selectMediaOccurrences` 的 `previousMessageIds`）：RP 对话里图常在一回合里只被聊天回应，旧口径会让 sha256 当场作废（实测 78 个 occurrence 只有 2 个到过模型），现在多留一条消息的窗口；带逐条 `context` 覆盖的条目不参与放宽，因为拿不到上一条消息的逐条 context。两注入入口共用完整行打包器，只消费host admission真正表示的occurrence IDs；跨进程最小凭据必须带media effect。失败/预算省略/并发新到不误消费，已接纳receipt可作为同scope附件写入授权。旧无来源pending不自动认领，原用户图片不改写。
 
-整理链路**直读像素**：纯图片用户消息同时计入价值判定、主动检查真人回合数与 worker 回合日志；不再依赖独立识图 API。固定快照前先按八张图片的上限缩小事件窗口，不能切开单条消息；后续消息仍待下一窗。按图片预算拆开回合时，worker 只用本窗事件现场压缩，避免完整回合缓存越过已投递范围。每张按独立字节份额压为最长边至多 1024px 的 JPEG，合计 ≤3MB，由宿主的 `attachments.admitPromptContent` 准入后随任务书发送，fork / worker 共用 dispatch。缺少凭据、原图不可读、单条消息超限、附件服务不可用、拒收或不完整准入均记可观测错误并保留范围，不能以纯文本完成结算冒充读图。像素只用于理解，引用凭据仍只有 sha256：当前会话/库/context/incarnation 的 pending 或未撤回接纳凭据，与本窗真实用户消息的来源 id / attachment id 交叉核对，生成有界 `memory-media` 引用表，送入 fork 种子及 worker 初生/续窗包。不扫描整个附件池，不因存在图片就逐图建条；相关事实通过 `attachments:[{sha256}]` 显式关联，更新也受同一接收授权约束。
+整理链路**直读像素**：纯图片用户消息同时计入价值判定、主动检查真人回合数与 worker 回合日志；不再依赖独立识图 API。固定快照前先按八张图片的上限缩小事件窗口，不能切开单条消息；后续消息仍待下一窗。按图片预算拆开回合时，worker 只用本窗事件现场压缩，避免完整回合缓存越过已投递范围。每张按独立字节份额压为最长边至多 1024px 的 JPEG，合计 ≤3MB，由宿主的 `attachments.admitPromptContent` 准入后随任务书发送，fork / worker 共用 dispatch。历史消息缺少本会话接收回执时不永久阻塞：整理包写入显式“图片接收回执缺失”占位并记录 warning，跳过像素且不生成附件引用，原消息文本仍可正常整理；已有回执但原图不可读、单条消息超限、附件服务不可用、拒收或不完整准入仍记可观测错误并保留范围，不能以纯文本完成结算冒充读图。像素只用于理解，引用凭据仍只有 sha256：当前会话/库/context/incarnation 的 pending 或未撤回接纳凭据，与本窗真实用户消息的来源 id / attachment id 交叉核对，生成有界 `memory-media` 引用表，送入 fork 种子及 worker 初生/续窗包。不扫描整个附件池，不因存在图片就逐图建条；相关事实通过 `attachments:[{sha256}]` 显式关联，更新也受同一接收授权约束。
 
 显式取图走 `memu_private_recall action=attachment query=<memory-id>`：复用精确读取的作用域/生命周期准入，仅解析此条附件，校验库内真实路径、大小和 SHA256，返回 `filePath` 供发送工具使用；不遍历宿主目录、不返回 base64、不把路径当作看过像素。secret / never_say 不开放原图，缺件返回 missing 且不带路径。
 
@@ -368,3 +368,13 @@ open_loop不派生commitment，事件日期不回填due；更新commitment采用
 纯读链路显式使用共享冻结视图，公开结果只复制返回部分；写入仍取可变快照并保留锁内逐条乐观并发校验。旧 visibility 规范化只改视图，单纯读取不落盘。`DSH_MEMU_INDEX_COW=0` 可回退；完整调用审计、容量/TTL、诊断与规模日志见 `docs/scale-performance.md`。
 
 词法正文修订在冷载/成功写入计算，热读不全量 hash；BM25 只接收已通过资格过滤的条目，缓存区分 binding/context/sceneTime/来源与资格参数。衰减分数按条目修订与小时桶缓存，无事实改写；expiresAt 毫秒资格与 valid_from/valid_to 日历资格仍独立即时执行。有界缓存估算字节不等于 RSS；单项超预算不缓存，随后可能反复冷载。全量 JSON 同步持久化仍为 O(N)，不承诺常数写入延迟。
+
+### 8.22 兄弟插件的上下文折叠协同
+
+正式接口、调用顺序与旧版本降级边界见 `docs/compaction-coordination.md`。
+
+同一进程中的旁路压缩插件通过 Cordis 服务 `memuCoordination` 协同，不需要调用 `registerConsumer` 或声明会话所有权。`getSessionSyncState(sessionId)` 只读返回绑定库、内部整理绑定标记 `internal`、已核验游标 `checkedThroughSeq`、待整理边界 `pendingThroughSeq`、`checkedAt`、整理状态 `consolidating` 和外部折叠状态 `externalFold`。未绑定会话仍返回 `bound: false`，且不会创建 binding 或库；查询不会回收过期租约。已核验账本优先于兼容字段 `lastSleepSeq`，后者只用于没有账本检查结果的旧会话。`consolidating.active` 同时包含进程内已占用、但尚未写出账本租约的任务，以及账本中尚未过期的任务租约，`kind` 区分 `consolidate` 与 `entity-review`。
+
+局部折叠使用 `beginExternalCompaction` / `renewExternalCompaction` / `commitExternalCompaction` / `abortExternalCompaction` 持有短期账本许可。许可存在时新整理被拒绝，已开始的整理存在时许可申请被拒绝；进程内查询覆盖整理任务取得持久租约前的窗口，账本许可覆盖同一数据目录下的并发进程。每次许可同时推进持久版本号，整理快照在捕获前后核对版本，因此不会在另一进程折叠结束后提交折叠前取得的旧快照。许可只保护一次替换到提交之间的窗口，调用方应在宿主成功提交 `surfaceOp: replace` 后提交通知；折叠失败或不再继续时显式取消，进程崩溃后的许可按到期时间失效。
+
+`notifyExternalCompaction` 或提交动作按实际移除的 `foldedMessageIds` 撤销接纳记录，只释放没有其他保留消息承载的记忆引用，不递增 `injectionEpoch`，因此仍留在上下文里的召回、规则与锚点继续使用原去重窗口。`preservedGuide` 和 `preservedAnchor` 必须按替换后的真实上下文显式传入；只有明确为 `false` 才置 `guideLost` 或要求重投锚点。重复通知幂等，未知或旧作用域的 ID 不产生改动。

@@ -190,6 +190,20 @@ test('captureSessionSnapshot uses the public lease, pins the cut and disposes th
   assert.equal(ctx.rec.readSessionCalls, 0, 'a lease read must not fall back to a full log read')
 })
 
+test('unknown snapshot cursor metadata remains null instead of becoming zero', async () => {
+  const events = turn(1, 1)
+  const ctx = { get: name => name === 'sessionQuery' ? {
+    observeSession: async () => ({
+      source: 'live', header: { cwd: 'D:/proj' }, inheritedEventCount: null, events, cursor: null,
+      [Symbol.dispose]: () => {},
+    }),
+  } : undefined }
+  const captured = await captureSessionSnapshot(ctx, 'sess-unknown-cursor')
+  assert.equal(captured.ok, true)
+  assert.equal(captured.snapshot.cursor, null)
+  assert.equal(captured.snapshot.inheritedEventCount, null)
+})
+
 test('capture and curator reads use SessionData at the retained cursor before releasing the lease', async () => {
   const { readSessionSnapshot } = await import('../lib/curator.js')
   for (const reader of ['capture', 'curator']) {

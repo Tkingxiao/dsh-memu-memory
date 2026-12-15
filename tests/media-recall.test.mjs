@@ -72,13 +72,19 @@ test('a verified image survives consolidation context, batch writing, exact read
 
 test('consolidation references are limited to their source event, context and non-revoked receipt', async () => {
   const f = await fixture()
-  assert.equal(media.consolidationMediaContext(f.binding, [{ ...f.event, data: { ...f.event.data, id: 'other-message' } }]), '')
-  assert.equal(media.consolidationMediaContext({ ...f.binding, memoryContext: { characterId: 'another-role' } }, [f.event]), '')
+  const otherMessage = media.consolidationMediaContext(f.binding, [{ ...f.event, data: { ...f.event.data, id: 'other-message' } }])
+  assert.match(otherMessage, /图片接收回执缺失/)
+  assert.ok(!otherMessage.includes(sha))
+  const otherRole = media.consolidationMediaContext({ ...f.binding, memoryContext: { characterId: 'another-role' } }, [f.event])
+  assert.match(otherRole, /图片接收回执缺失/)
+  assert.ok(!otherRole.includes(sha))
   const pending = f.binding.pendingMedia
   const receipt = { messageId: 'media-admission', media: { scope: pending[0].mediaScope, occurrences: pending } }
   const admitted = { ...f.binding, pendingMedia: [], acceptedMemoryMessages: [receipt] }
   assert.ok(media.consolidationMediaContext(admitted, [f.event]).includes(sha))
-  assert.equal(media.consolidationMediaContext({ ...admitted, revokedInjectionMessages: ['media-admission'] }, [f.event]), '')
+  const revoked = media.consolidationMediaContext({ ...admitted, revokedInjectionMessages: ['media-admission'] }, [f.event])
+  assert.match(revoked, /图片接收回执缺失/)
+  assert.ok(!revoked.includes(sha))
 })
 
 test('attachment updates use received references and direct reads enforce lifecycle, role and disclosure', async () => {

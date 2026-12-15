@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { c as tarCreate } from 'tar'
-import { USTC_UV_BASE, USTC_PYTHON_BASE, PYTHON_OFFICIAL_BASE } from '../lib/engine-sources.js'
+import { USTC_UV_BASE, USTC_PYTHON_BASE, PYTHON_OFFICIAL_BASE, resolveRuntimePlatform } from '../lib/engine-sources.js'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-runtime-'))
 process.env.DSH_MEMU_HOME = home
 const { ensureManagedPython, verifyRuntimeArchive, UV_VERSION, MANAGED_PYTHON } = await import('../lib/managed-runtime.js')
@@ -15,21 +15,17 @@ test('runtime downloads cannot execute unless their pinned SHA256 matches', () =
   assert.throws(() => verifyRuntimeArchive(data, '0'.repeat(64)), /checksum mismatch/)
   assert.doesNotThrow(() => verifyRuntimeArchive(data, crypto.createHash('sha256').update(data).digest('hex')))
 })
-test('managed Python discovery is pinned and all write directories stay inside engine', async () => {
-  const binary = path.join(home, 'engine', 'runtime', `uv-${UV_VERSION}`, process.platform === 'win32' ? 'uv.exe' : 'uv')
+test('managed Python discovery is pinned and all write directories stay inside engine', async t => {
+  const runtime = resolveRuntimePlatform({ platform: process.platform, arch: process.arch })
+  if (!runtime.supported) return t.skip(`no managed runtime asset for ${runtime.key}`)
+  const binary = path.join(home, 'engine', 'runtime', `uv-${UV_VERSION}`, runtime.archiveKind === 'zip' ? 'uv.exe' : 'uv')
   fs.mkdirSync(path.dirname(binary), { recursive: true })
   fs.writeFileSync(binary, 'fixture; never executed')
-  const assets = {
-    'win32-x64': ['uv-x86_64-pc-windows-msvc.zip', 'a2a8820d5eea32f08ef467ef3b7f66883a9b076d5737a2fc2fbb5f458d1bb50f'],
-    'win32-arm64': ['uv-aarch64-pc-windows-msvc.zip', 'c2426c0c8e28b53d8c440e47a18d96ad4db51e159866c0e81435b196d7f0081c'],
-    'linux-x64': ['uv-x86_64-unknown-linux-gnu.tar.gz', 'f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645'],
-    'linux-arm64': ['uv-aarch64-unknown-linux-gnu.tar.gz', '229e194255c7958d86d56e8790d969a6f74736592133f0dfd0076f754c642c1d'],
-    'darwin-x64': ['uv-x86_64-apple-darwin.tar.gz', '63ba17fdda55ad1a230d4b37fc6017ffa10c23688c83818bd3bfdf914c652a02'],
-    'darwin-arm64': ['uv-aarch64-apple-darwin.tar.gz', '60fbd5c8a1ed681845eea28d9d622fcde03c51e91a43465b64a1e17db1ed3472'],
-  }
-  const asset = assets[process.platform + '-' + process.arch]
   const fingerprint = crypto.createHash('sha256').update(fs.readFileSync(binary)).digest('hex')
-  fs.writeFileSync(path.join(path.dirname(binary), 'verified.json'), JSON.stringify({ version: UV_VERSION, archive: asset[0], archiveSha256: asset[1], executableBytes: fs.statSync(binary).size, executableSha256: fingerprint }))
+  fs.writeFileSync(path.join(path.dirname(binary), 'verified.json'), JSON.stringify({
+    version: UV_VERSION, archive: runtime.asset, archiveSha256: runtime.sha256 || 'a'.repeat(64),
+    executableBytes: fs.statSync(binary).size, executableSha256: fingerprint,
+  }))
   const python = path.join(home, 'engine', 'runtime', 'python', 'python.exe')
   fs.mkdirSync(path.dirname(python), { recursive: true })
   fs.writeFileSync(python, 'fixture')
@@ -125,21 +121,26 @@ test('a dead network names every source and keeps the transport cause', async ()
 // The Linux/macOS branch extracts a tar.gz; the Windows branch unzips a zip. On a
 // Windows host the former was never exercised, so this test switches the platform
 // to linux and serves a constructed tarball from a fake rolling mirror.
-test('linux gnu tarballs install through rolling mirrors by default without reaching GitHub', async () => {
+test(`linux gnu ${process.arch} tarballs install through rolling mirrors by default without reaching GitHub`, async t => {
   const previousHome = process.env.DSH_MEMU_HOME
   const previousPlatform = process.platform
   const isolated = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-runtime-linux-'))
   const tarWork = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-runtime-tar-'))
   process.env.DSH_MEMU_HOME = isolated
   try {
-    fs.mkdirSync(path.join(tarWork, 'uv-x86_64-unknown-linux-gnu'), { recursive: true })
-    fs.writeFileSync(path.join(tarWork, 'uv-x86_64-unknown-linux-gnu', 'uv'), '#!/bin/sh\necho uv\n', { mode: 0o755 })
+    const runtime = resolveRuntimePlatform({ platform: 'linux', arch: process.arch, libc: 'gnu' })
+    if (!runtime.supported) return t.skip(`no Linux glibc managed runtime asset for ${runtime.key}`)
+    const uvDir = String(runtime.asset).replace(/\.tar\.gz$/, '')
+    const pythonTriple = runtime.pythonTriple
+    assert.match(pythonTriple, /-unknown-linux-gnu$/)
+    fs.mkdirSync(path.join(tarWork, uvDir), { recursive: true })
+    fs.writeFileSync(path.join(tarWork, uvDir, 'uv'), '#!/bin/sh\necho uv\n', { mode: 0o755 })
     const archivePath = path.join(tarWork, 'uv.tar.gz')
-    await tarCreate({ gzip: true, file: archivePath, cwd: tarWork }, ['uv-x86_64-unknown-linux-gnu'])
+    await tarCreate({ gzip: true, file: archivePath, cwd: tarWork }, [uvDir])
     const bytes = fs.readFileSync(archivePath)
     const digest = crypto.createHash('sha256').update(bytes).digest('hex')
 
-    const pythonPath = path.join(isolated, 'engine', 'runtime', 'python', 'cpython-3.12.16-x86_64-unknown-linux-gnu', 'bin', 'python3')
+    const pythonPath = path.join(isolated, 'engine', 'runtime', 'python', `cpython-3.12.16-${pythonTriple}`, 'bin', 'python3')
     fs.mkdirSync(path.dirname(pythonPath), { recursive: true })
     fs.writeFileSync(pythonPath, '')
 
@@ -154,15 +155,15 @@ test('linux gnu tarballs install through rolling mirrors by default without reac
     const fetcher = async (url) => {
       requested.push(url)
       if (url === `${USTC_UV_BASE}/`) return textResponse('<a href="/github-release/astral-sh/uv/0.13.10/">0.13.10</a>')
-      if (url === `${USTC_UV_BASE}/0.13.10/sha256.sum`) return textResponse(`${digest} *uv-x86_64-unknown-linux-gnu.tar.gz`)
-      if (url === `${USTC_UV_BASE}/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz`) return bytesResponse(bytes)
+      if (url === `${USTC_UV_BASE}/0.13.10/sha256.sum`) return textResponse(`${digest} *${uvDir}.tar.gz`)
+      if (url === `${USTC_UV_BASE}/0.13.10/${uvDir}.tar.gz`) return bytesResponse(bytes)
       if (url === `${USTC_PYTHON_BASE}/LatestRelease/`) {
-        return textResponse('/x/20261124/cpython-3.12.16%2B20261124-x86_64-unknown-linux-gnu-install_only.tar.gz')
+        return textResponse(`/x/20261124/cpython-3.12.16%2B20261124-${pythonTriple}-install_only.tar.gz`)
       }
       throw new Error(`unexpected URL: ${url}`)
     }
     const run = async (_cmd, args) => {
-      if (args[0] === '--version') return { code: 0, stdout: 'uv 0.13.10 (e3e7c1eac 2026-11-24 x86_64-unknown-linux-gnu)\n' }
+      if (args[0] === '--version') return { code: 0, stdout: `uv 0.13.10 (e3e7c1eac 2026-11-24 ${pythonTriple})\n` }
       if (args[0] === 'python' && args[1] === 'install') return { code: 0, stdout: '' }
       if (args[0] === 'python' && args[1] === 'find') return { code: 0, stdout: `${pythonPath}\n` }
       return { code: 0, stdout: '' }

@@ -120,7 +120,7 @@ async function imageFixture(runner, scenario, count = 5) {
     ...images.map(({ ref }, n) => ({ seq: n + 1, type: 'user/message', data: { id: `${id}-human-${n}`, source: { kind: 'user' },
       content: [{ type: 'image', attachment: ref }] } })),
     { seq: count + 1, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }]
-  const handlers = new Set(), children = new Map(), sent = [], written = []
+  const handlers = new Set(), children = new Map(), sent = [], written = [], specs = []
   const parent = { options: { provider: 'fixture', model: 'multimodal' }, session: { requestHeader: () => ({ tools: [{ name: 'memu_private_remember' }, { name: 'memu_private_update' }] }) } }
   const attachments = {
     readImage: async ref => ({ data: images.find(image => image.ref.attachmentId === ref.attachmentId).bytes }),
@@ -135,6 +135,7 @@ async function imageFixture(runner, scenario, count = 5) {
   const agents = {
     get: key => key === id ? parent : children.get(key)?.agent,
     create: async spec => {
+      specs.push(spec)
       const childSession = { id: spec.sessionId, header: { id: spec.sessionId, cwd }, append() {} }
       const childEvents = []
       const handle = { events: childEvents, agent: { session: childSession, options: spec.agentOptions, ctx: {},
@@ -165,7 +166,7 @@ async function imageFixture(runner, scenario, count = 5) {
     sessionQuery: { readSession: async key => ({ events: children.get(key)?.events || transcript, session: { cwd } }) } })[key],
   on: (_name, fn) => { handlers.add(fn); return () => handlers.delete(fn) } }
   for (const event of transcript) if (event.type === 'user/message') await media.captureMediaEvent(ctx, session, event)
-  return { id, ctx, sent, written, images, transcript, binding: () => ({ ...state.getSessionBinding(id), sessionId: id }),
+  return { id, ctx, sent, written, specs, images, transcript, binding: () => ({ ...state.getSessionBinding(id), sessionId: id }),
     cleanup: async () => {
       const workerId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
       if (workerId) await retireWorker(ctx, workerId, 'test-cleanup', { handoff: false })
@@ -230,11 +231,28 @@ test('one oversized image message is never split or silently marked checked', ()
     { code: 'consolidation-image-limit' })
 })
 
-test('unowned or unreadable images do not advance the real consolidation cursor', async () => {
+for (const runner of ['fork', 'worker']) {
+  test(`${runner}: missing historical image receipts degrade to explicit placeholders instead of blocking forever`, async () => {
+    const f = await imageFixture(runner, `missing-receipt-${runner}`)
+    try {
+      state.setSessionBinding(f.id, { pendingMedia: [], acceptedMemoryMessages: [] })
+      assert.deepEqual(await media.consolidationImageParts(f.binding(), f.transcript), [])
+      assert.match(media.consolidationMediaContext(f.binding(), f.transcript), /图片接收回执缺失/)
+      const result = await requestHistoricalConsolidation(f.ctx, f.id, { force: true, maxWaitMs: 5000 })
+      assert.equal(result.ok, true, JSON.stringify(result))
+      assert.equal(result.settled, true)
+      assert.equal(f.sent.length, 1)
+      assert.equal(f.sent[0].content.filter(part => part.type === 'image').length, 0)
+      if (runner === 'fork') assert.match(JSON.stringify(f.specs[0].seed), /图片接收回执缺失/)
+      else assert.match(JSON.stringify(f.sent[0].content), /图片接收回执缺失/)
+      assert.equal(f.binding().lastSleepSeq, 6)
+    } finally { await f.cleanup() }
+  })
+}
+
+test('a received image whose stored file disappeared still keeps the range pending', async () => {
   const f = await imageFixture('fork', 'missing-file')
   try {
-    await assert.rejects(media.consolidationImageParts({ ...f.binding(), pendingMedia: [], acceptedMemoryMessages: [] }, f.transcript),
-      { code: 'consolidation-image-unavailable' })
     const item = f.binding().pendingMedia[0]
     fs.unlinkSync(path.join(dataDir(), 'attachments', f.binding().libraryId, `${item.sha256}.${item.ext}`))
     const result = await requestHistoricalConsolidation(f.ctx, f.id, { force: true, maxWaitMs: 5000 })

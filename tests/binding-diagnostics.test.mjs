@@ -573,6 +573,7 @@ test('persistent, runtime-listener and temporary-map counts never mix', () => {
       inboundSessions: 5,
       mediaCaptures: 6,
       privateInFlight: 7,
+      externalFolds: 9,
       curatorJobs: 8,
     },
   })
@@ -580,12 +581,12 @@ test('persistent, runtime-listener and temporary-map counts never mix', () => {
   assert.deepEqual(withRuntime.bindings, persistent.bindings)
   assert.deepEqual(withRuntime.candidates, persistent.candidates)
   assert.equal(persistent.summary.runtime, null)
-  assert.deepEqual(withRuntime.summary.runtime, { runtimeListeners: 2, temporaryMaps: 33 })
+  assert.deepEqual(withRuntime.summary.runtime, { runtimeListeners: 2, temporaryMaps: 42 })
   assert.equal(withRuntime.summary.bindings, 1)
   assert.equal(withRuntime.summary.candidates.total, 0)
   assert.equal('runtime' in withRuntime.bindings[0], false)
   assert.equal(RUNTIME_STATE.filter(item => item.layer === 'runtime-listener').length, 1)
-  assert.equal(RUNTIME_STATE.filter(item => item.layer === 'temporary-map').length, 6)
+  assert.equal(RUNTIME_STATE.filter(item => item.layer === 'temporary-map').length, 7)
   assert.equal(RUNTIME_STATE.filter(item => item.layer === 'cache').length, 2)
 
   // The declared file:line positions are part of the diagnostic contract. If a source
@@ -667,7 +668,7 @@ test('the CLI returns 0/1/2/3 and never creates a directory or writes state', ()
     assert.equal(clean.status, 0, clean.stderr)
     assert.match(clean.stdout, /bindings: 1/)
     assert.match(clean.stdout, /read-only proof: bytes and mtime identical/)
-    assert.match(clean.stdout, /runtime layers not readable from this process: 9 declared \(unknown\)/)
+    assert.match(clean.stdout, /runtime layers not readable from this process: 10 declared \(unknown\)/)
 
     const candidateFile = path.join(dir, 'candidate.json')
     const candidateState = stateWith({
