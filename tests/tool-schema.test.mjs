@@ -110,8 +110,16 @@ test('recall schemas retain required query, supported enums and integer paging; 
       const tool = tools.find((item) => item.name === name)
       const p = tool.parameters
       assert.equal(p.query.type, 'string')
-      assert.equal(p.query.required, true)
-      assert.equal(p.view.type, 'string')
+      // query is optional in the schema because action="timeline" needs no query;
+      // the search path still rejects a missing query at runtime.
+      assert.equal(p.query.required, undefined)
+      assert.match(p.query.description, /Required unless action is timeline/)
+      assert.equal(p.from.type, 'string')
+      assert.equal(p.to.type, 'string')
+      assert.equal(p.topic.type, 'string')
+      assert.equal(p.limit.type, 'integer')
+      assert.equal(p.cursor.type, 'string')
+      assert.equal(p.includeEvidence.type, 'boolean')
       assert.deepEqual(p.view.enum, ['auto', 'snippet', 'full'])
       assert.equal(p.view.default, 'auto')
       assert.equal(p.offset.type, 'integer')

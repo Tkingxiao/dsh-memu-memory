@@ -1,5 +1,51 @@
 # 更新日志 / Changelog
 
+## [1.6.0] - 2026-12-18
+
+### 整理器：只带父人格的 fork 预设与自动回退
+
+- 修复整理 `fork` 继承父预设工具行的根因：`tools.restrict()` 只能裁剪继承工具（子作用域自己的注册与 inclusion 一律保留），`tools.guard()` 只在执行层拒绝、改不了模型请求里的工具表，模型按父转录的示例调用 `ops_*` / `cua_run_code` 就会得到 `fork turn ended blocked`。现在 fork 只从父预设里抽 `@deepseek-ai/dsh-persona` 行，临时注册 `memu-fork-*` 预设并在子 Agent 创建返回后立即注销，父预设的 bash / 文件 / 搜索 / jobs 等工具行因此不进子组合，记忆工具由插件挂进子作用域。
+- 派生读取宿主运行时私有表 `agentPresets.definitions` 并全部特性探测：拿不到定义表、父预设没有人格行、注册失败、拿不到注销函数都只退回原「挂父预设的 fork」这条兜底路径；人格行的 `complete` 固定为 `false`，避免把整段 system prompt 压成一句人格。
+- 派发前验收派生 fork 的工具面：仍有非记忆工具时不派发、清理子 Agent 后自动改走隔离 worker 并记住回退（`derived-fork-extra-tools`）；无法枚举工具面时同样不派发，但只回退一次、不把会话永久钉在 worker（`derived-fork-unverified`）。宿主按 agent 作用域挂的程序入口（`cua_run_code` 等）不受预设与 restrict 影响，保留并只记 informational 诊断（`CONSOLIDATION_DERIVED_FORK_HOST_ENTRY`）。
+- 新增 `lib/fork-preset.js` 与对应单元、集成回归。
+- 修复 `fork` 整理子会话继承父会话的 `ops_*` / `cua_run_code` 等额外工具时，虽然 `tools.guard` 阻止了实际执行，但模型仍会按继承上下文尝试调用，最终以 `fork turn ended blocked` 结束并让窗口整理失败的问题。
+- `requestPrivateConsolidation` 现在会在检测到带守卫的额外工具导致 `fork-turn-failed`（含旧版本已经进入 `snapshot-failed` 冻结的快照）时，自动把同一窗口改用隔离的 `worker` 重试；成功后为该会话记住 `consolidationRunnerAuto: worker`，后续窗口直接走隔离执行路径，不再重复撞坏 fork。
+- 自动回退不修改用户的 `consolidationRunner` 设置；用户显式切到 `worker` 时清除会话级自动标记，之后可重新验证 `fork`。回退会写一条 informational 活动记录并随结果返回 `runnerFallback`（来源、原因、额外工具名），便于诊断与界面解释。
+- 新增两条回归：正常 fork 被守卫工具阻断后自动 worker 成功并记住回退；升级前已因同类错误冻结为 `snapshot-failed-too-many` 的快照仍能自动恢复。
+
+### 长会话与反馈修复
+
+- 修复发送前守护把当前会话近 30 天同作用域普通对话证据一律当作受限秘密源、导致正常引用和转述被硬拦截的问题。`outboundGuardEvidence` 纳入默认配置且默认关闭；即使显式开启，也只把带受限/隐藏/保密标记的证据纳入检查，不再把普通 `user` / `assistant` 对话原文当秘密。
+- 修复证据层长会话读取只从最旧段升序翻页、超过 3,200 条后工作集与超过 2,000 条后的写入引用永远看不到新对话的问题。新增 `listRecentEvidence` 从最新段尾部倒序读取、取够即停，并加入按库、字节数与 sha256 校验的有界段解析缓存；活动段追加时同步更新缓存。工作集、`write-guard` 与整理引用核验全部改走尾部读取。
+- 修复 `memu_private_recall` 等只读记忆查询被 `turn-taint` 当成外部不可信工具、导致同回合写入 `user_said` 被静默降级的问题；已通过逐字引用核实全部来自用户原话的写入也不再被工具污点降级，外部工具结果仍照常降级。
+- 修复规则型主张校验把渠道/集成层配置的真实人类说话人（如 `qq:123456`、`alice`）误判为越权的问题：绑定的人类 `speakerId` 与已核实的用户原话现在被识别为用户本人，`character:*` / 助手 / 工具仍进入待复核。
+- 修复 `<memory-working>` 每轮强制复读当前窗口并顺带触发 `<memory-continuity>` 的问题：工作集只在压缩/重建设置 `reinjectPending` 时注入；连续性头只把锚点/召回/词典/媒体等已有内容当作依据，不再把工作集本身算作依据。
+- 修复 `outboundGuardSurface` 仅凭 Cordis 通用 `ctx.on` 误判宿主支持 `tools/pre-execute` 的问题：有 `ctx.tools.guard` 时以同步守卫为可靠主面并并行注册 `pre-execute` 供异步模型复核；二者同载按同一 execution 去重，只有 `pre-execute` 的旧宿主保持原路径。
+- 统一原生与入站路径的 `referBackEnabled` 严格开关口径；协同服务 `internal` 标记复用 `isInternalSessionBinding()`，覆盖丢失 `consolidationFork` 但保留 owner 链接或保留内部会话命名前缀的旧整理会话。
+- 本次 `1.6.0` 是一次小版本更新：把自 `1.5.4` 之后尚未发布的全部改动（记忆增强工作包、1.6.0 实测反馈修复、fork 只带父人格预设与自动回退）合并为同一次发布；继续保留 1.5.4 旧数据兼容基线。新增反馈回归测试覆盖普通证据外发、3,300 条尾部读取与多段缓存、最新引用核验、只读工具污点、渠道说话人规则、压缩工作集触发、双面守护降级去重与内部绑定识别。
+
+### DSH 0.3.0-rc.3 适配
+
+- 声明并核对 DSH `0.3.0-rc.3`（源码 tag `181d6850ad`，核对 checkout HEAD `d87fa15ef2`）：先重建源码 checkout 的 host/client `lib` 产物（排除旧 rc.2 预构建产物），再在隔离 home 验证装载与 dump-config、共享设置页 `MemU 记忆` 分区、独立 WebUI、认证 RPC、headless+mock 两轮（工具表、guide 一次、记忆 anchor、证据落盘）；增强探针 9/9、协作探针 5/5、seed 检查 PASS，rc.2 仍保持支持。
+- 修复右侧栏 guide 条目未提供图标的问题：注册已有内联 `GlyphStack` SVG，rc.3「更多」工具网格中不再显示空白占位；新增客户端回归断言。
+- 兼容说明：rc.3 相对 rc.2 的源码差异集中在 computer-use、审批/提问 UI、原生工具注册表可选白名单、`working-directory-context` 可选 `required` 与 vendored Cordis/Schemastery 版本更新；插件直接调用的工具/会话/RPC/slot 契约未变。
+
+### 记忆能力优化：工作集、会话语用、发送前守护、时间线与写入核验
+
+- 当前会话工作集：从已持久化证据层取最近对话，生成独立 `<memory-working>` 子块，计入总注入预算；隐私过滤、旧库缺省为空、失败 fail-open。
+- 在场/告知账本：按库保存严格作用域匹配的在场与告知记录，支持受众已知查询、滚动保留与损坏禁用。
+- 发送前披露守护：识别外发工具，对受限记忆/证据原文做归一化近逐字检查；受众已知放行（仅非公开渠道）；固定不含秘密的拒绝理由；优先使用宿主 `tools/pre-execute`，缺失回退 `tools.guard` 并降级诊断；可选公开渠道模型复核与缓存/超时/fail-closed。
+- 连续性呈现与指回：锚点前确定性连续性头（仅随已有内容插入）；可选的已注入条目指回（默认关闭、query 相关、披露/作用域过滤）。
+- 时间线：`memu_private_recall` / `memu_global_recall` 新增 `action:"timeline"` 骨架分页（升序、时间范围/相对日期、topic、游标 revision → `MEMORY_CHANGED`、可选证据骨架），以及 `action:"evidence"` 脱敏原话展开。
+- 写入核验：引用片段必须存在于原话证据（归一化比对）、说话人以证据为准、助手回声拒写、工具回合污点降级并支持用户确认豁免、越权规则进入待复核；更新路径同样适用。
+
+### 记忆能力优化：原话证据层
+
+- 新增按库分段的原话证据层：`evidence/<libraryId>/<YYYY-MM>.jsonl` 追加写 + `manifest.json` 哈希清单；同库文件锁串行、事件幂等、超限轮转不重写旧段、损坏段隔离、manifest 自动重建、按保留期整段清理。
+- 新增会话智能采集：只收录宿主已准入的原生 user / assistant 文本与工具结果文本；插件注入消息与合成上下文不入库；assistant 推理与工具入参不落证据。写入失败一律 fail-open 并留诊断，不阻断聊天。
+- 证据目录纳入现有备份与恢复白名单（`evidence/<lib>/...`），旧备份恢复不受影响。
+- 新增记忆能力优化配置键（证据、工作集、社交账本、发送前守护、软淡化、即时信号、连续性/指回），均可经 `setSettings` 写入、`resetSettings` 重置；旧库无需迁移。详见 [docs/memory-enhancements.md](docs/memory-enhancements.md)。
+
 ## [1.5.4] - 2026-12-16
 
 ### 外部压缩插件协同

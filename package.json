@@ -1,7 +1,7 @@
 {
   "name": "dsh-memu-memory",
   "icon": "./assets/icon.png",
-  "version": "1.5.4",
+  "version": "1.6.0",
   "description": "面向长篇 RP 与陪伴对话的 DeepSeek Harness 记忆插件：三层记忆、逐轮召回、来源标注、关系图、图片附件与独立 WebUI。",
   "keywords": [
     "deepseek-harness",
@@ -70,7 +70,7 @@
     "bench:scale": "node --import ./tests/loader-register.mjs scripts/scale-bench.mjs"
   },
   "engines": {
-    "node": ">=20.9.0",
+    "node": ">=22",
     "dsh": ">=0.2.2-0 || >=0.2.3-alpha.1 || >=0.3.0-alpha.1"
   },
   "dsh": {
@@ -88,7 +88,8 @@
         "0.2.3-alpha.4",
         "0.3.0-alpha.1",
         "0.3.0-rc.1",
-        "0.3.0-rc.2"
+        "0.3.0-rc.2",
+        "0.3.0-rc.3"
       ]
     },
     "bundle": {
@@ -150,8 +151,8 @@
     "fflate": "0.8.3",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "tar": "7.5.22",
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "tar": "8.0.5"
   },
   "license": "MIT",
   "devDependencies": {

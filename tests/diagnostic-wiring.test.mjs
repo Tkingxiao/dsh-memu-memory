@@ -57,6 +57,11 @@ test('RPC handler failures retain correlation and call sites without exporting t
   assert.match(entry.context.sessionId, /^ref:/)
   const report = collectDiagnosticReport()
   assert.equal(report.components.rpc.status, 'degraded')
+  const later = collectDiagnosticReport({ now: Date.now() + 25 * 3_600_000 })
+  assert.notEqual(later.components.rpc.status, 'degraded')
+  assert.equal(later.components.rpc.evidence.recentFailures, 0)
+  assert.equal(later.components.rpc.evidence.historicalFailures, 1)
+  assert.ok(later.diagnostics.items.some(row => row.code === 'RPC_HANDLER_FAILED'), 'old RPC failures stay visible in the diagnostic list')
   for (const value of [endpoint, rpcId, 'private-session', 'private-library', 'private-memory-body', 'private-provider-key']) {
     assert.ok(!report.text.includes(value), value)
   }

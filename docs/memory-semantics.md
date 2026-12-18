@@ -312,7 +312,15 @@ Fish memory provider 可通过公开处境对象提供只读 `projectionVersion:
 
 **作用**：决定私有记忆整理在后台以什么形态执行。入口是设置 → 记忆维护 →「整理执行器」（带红色「实验功能」标记），键为 `consolidationRunner`：`fork`（默认）或 `worker`。切换从下一窗生效，不需要重启；「恢复默认」回到 `fork`。两条路径写同一套账本与库，回滚不涉及数据迁移（turn-log 只是缓存，账本与库才是权威）。
 
+**自动冲突回退。** `fork` 子会话会继承父会话预设里 `tools.restrict()` 遮不住的本地/根层工具（如 `ops_*`、`cua_run_code`）。插件用 `tools.guard` 阻止它们实际执行；如果模型仍按继承上下文调用这些工具并导致该 fork 回合 `blocked`，统一入口 `requestPrivateConsolidation` 会自动把同一待整理窗口改用隔离的 `worker` 重试，并在该会话上记住 `consolidationRunnerAuto: worker`，后续窗口不再重复走坏 fork。该回退不改写用户的 `consolidationRunner` 设置；用户显式切到 `worker` 时清除自动标记，再切回 `fork` 会重新验证 fork 路径。旧版本已经因同类错误冻结为 `snapshot-failed-too-many` 的快照也会在下次调用时自动回退。
+
 **fork（默认）**：每个整理窗口新建一次后台整理会话，窗口结束即弃。上下文最干净、单窗开销稳定，是现有生产路径与回滚路径。
+
+- **只带父人格的组合**：`tools.restrict()` 只裁剪继承工具，作用域自身注册与 inclusion 一律保留；`tools.guard()` 只在执行层拒绝，改不了模型请求里的工具表。所以 fork 不再整份挂父预设，而是从父预设里只抽出 `@deepseek-ai/dsh-persona` 行，临时注册成 `memu-fork-<hash>-<序号>` 预设，创建返回后立刻注销（宿主在子 Agent 持有 binding 期间保留该 revision）。父预设的 bash / 文件 / 搜索 / jobs / cua 行因此根本不进子组合，记忆工具由插件挂进子作用域。
+  - 派生读取宿主运行时私有表 `agentPresets.definitions`（宿主不提供结构化 plugins 的公开读法），全部特性探测；拿不到定义表、父预设没有人格行、注册失败、拿不到注销函数都只退化回原「挂父预设的 fork」这条兜底路径。
+  - 人格行的 `complete` 在派生时固定为 `false`：保留 prefix/suffix 文本，不让它把整段 system prompt 压成一句话（宿主其它来源也声明 complete 段时，多段会让装配失败）。
+  - 派发前验收：子工具面必须可枚举且除记忆工具外没有别的 extras。仍有 extras 时不派发，清理子 Agent 后由入口层自动改走隔离 worker（`derived-fork-extra-tools`）；验不出工具面同样不派发，但只回退一次、不把会话永久钉在 worker（`derived-fork-unverified`）。
+  - 宿主自己按 agent 作用域挂的程序入口（`cua_run_code`，部分宿主还有 `run_code`）不是预设行，`restrict` 也裁不掉。它们保留在子工具面上，只记一条 informational 诊断；任务书里「只使用上面列出的工具」是实际约束。
 
 **worker（实验）**：跨窗复用同一个后台 worker 会话，空闲 90 分钟后换新。普通整理和实体复核使用各自的任务书，宿主支持时按窗口进一步限制工具。
 
@@ -323,7 +331,7 @@ Fish memory provider 可通过公开处境对象提供只读 `projectionVersion:
 - **计量**：schemaVersion/measurementVersion=2 记录真正派发与收尾包、助手正文、JSON 工具参数和工具结果，事件重放去重。估算 token 与实测 usage 分开；非缓存输入、缓存读写单列，推理不重复计入输出，任一请求缺值时汇总为 null。估算不改变既有字符/窗口/TTL 预算；旧计量 epoch 下次 acquire 保守换新，首包仍超限则 `packet-too-large` 保持 pending。
 - **代价**：worker 的会话内上下文会随窗口累积，token 总量取决于换新节奏与缓存；fork 没有这段累积。真实服务商成本节省尚未验证。
 
-**边界**：worker 仍运行在父预设的 system prompt 下（宿主没有公开 API 可替换），身份靠任务书缓解而不是消除；工具面为 remember / remember_batch / update / link / link_suggest；失败窗口保持 pending，按原有退避重试。种子前置仅属于 fork，worker 不依赖它；cwd 必须是目录，恢复的死 cwd 保守退役，不放宽宿主权限。
+**边界**：fork 挂的是派生人格预设，worker 仍运行在父预设的 system prompt 下（宿主没有公开 API 可替换），身份靠任务书缓解而不是消除；工具面为 remember / remember_batch / update / link / link_suggest；失败窗口保持 pending，按原有退避重试。种子前置仅属于 fork，worker 不依赖它；cwd 必须是目录，恢复的死 cwd 保守退役，不放宽宿主权限。
 
 守卫：`tests/worker-lifecycle.test.mjs`（分档、预算、退役、交接、工具面）、`tests/settings-coverage.test.mjs`（`consolidationRunner` 可设置且默认值合法）、`tests/ui-defaults.test.mjs`。
 
@@ -378,3 +386,16 @@ open_loop不派生commitment，事件日期不回填due；更新commitment采用
 局部折叠使用 `beginExternalCompaction` / `renewExternalCompaction` / `commitExternalCompaction` / `abortExternalCompaction` 持有短期账本许可。许可存在时新整理被拒绝，已开始的整理存在时许可申请被拒绝；进程内查询覆盖整理任务取得持久租约前的窗口，账本许可覆盖同一数据目录下的并发进程。每次许可同时推进持久版本号，整理快照在捕获前后核对版本，因此不会在另一进程折叠结束后提交折叠前取得的旧快照。许可只保护一次替换到提交之间的窗口，调用方应在宿主成功提交 `surfaceOp: replace` 后提交通知；折叠失败或不再继续时显式取消，进程崩溃后的许可按到期时间失效。
 
 `notifyExternalCompaction` 或提交动作按实际移除的 `foldedMessageIds` 撤销接纳记录，只释放没有其他保留消息承载的记忆引用，不递增 `injectionEpoch`，因此仍留在上下文里的召回、规则与锚点继续使用原去重窗口。`preservedGuide` 和 `preservedAnchor` 必须按替换后的真实上下文显式传入；只有明确为 `false` 才置 `guideLost` 或要求重投锚点。重复通知幂等，未知或旧作用域的 ID 不产生改动。
+
+### 8.23 记忆能力增强（1.6.0）
+
+这一节只写为什么与边界，配置键、状态与回滚见 `docs/memory-enhancements.md`。
+
+- **证据层是旁路，不是第二真相源**：`index/<libraryId>.json` 仍是唯一记忆真相源；`evidence/<libraryId>/` 只追加保存宿主已准入的原生 user/assistant 文本与工具结果文本。插件注入消息、合成上下文、助手推理与工具入参不入证据。证据读取仍先过 `contextVisible` 等既有边界；关闭 `evidenceEnabled` 只停止新增。
+- **当前工作集只在窗口重建时补眼前对话**：仅当压缩/重建使绑定进入 `reinjectPending` 时，从本会话已持久化证据尾部倒序取最近人类/助手文本，排除本步 decision 已出现的消息（避免重复紧邻用户消息）；普通回合不重复复读已有窗口。成对裁剪、隐私过滤先于预算；不新增独立插件消息，全部在现有首步插件消息里作为 `<memory-working>` 子块并计入 `injectionTotalTokens`；连续性头不把工作集本身当作已有记忆内容的依据。没有历史时为空，旧库/测试不受影响。
+- **会话语用是软判断**：在场/告知账本四边界严格相等，不跨作用域推断；`knownTo` 只作发送前放行的辅助，永不替代 `visibility`/`disclosure`/`context`/`knownBy` 硬边界。
+- **发送前守护只拦受限来源近逐字外发**：阶段 A 归一化后 n-gram 覆盖率阈值可调，命中时返回固定不含秘密的理由；非公开渠道中受众被账本证明已知则放行，公开渠道永不放行；软淡化但可显式读取的受限条目仍受保护。同作用域普通对话证据不是秘密源；`outboundGuardEvidence` 默认关，开启也只检查显式受限/隐藏/保密标记的证据。阶段 B 仅公开渠道可开，复核失败默认 fail-closed；非公开渠道始终 fail-open。`tools.guard` 是可靠同步主面，`pre-execute` 同载供异步复核并去重；都缺失才降级警告，不改宿主源码。
+- **注意力只乘入衰减 base，不改公式结构**：新条写入 `attentionWeight` 0.8–1.25，旧条缺省 1.0 完全兼容；软淡化默认关，开启后到期短期条目标 `faded`、正文保留、自动注入排除、后续清扫保持 `faded`（不再转 expired），显式高相关只在末尾出现并标「已淡化」。
+- **派生摘要失效不删除正文**：引用缺失/归档/隐藏/取代/过期/上下文或披露收紧时 stale，可回退最近有效旧版本，否则不注入；重算用 revision 栅栏。读取侧即时求值，不要求立即重写所有历史派生对象。
+- **写入核验对旧库中性**：引用存在性/说话人改判/助手回声只在证据层对该库/会话有记录时激活；回合污点按进程内回合过期，用户同/下一回合明确确认可豁免；越权规则进入 `pending_review`，待审不注入。
+- **即时信号只做旁路标注**：默认关闭，输出严格白名单且每条必须回放原话，预算/间隔/每日上限熔断；标注写侧车，不创建记忆、不进自动注入，模型失败无操作。

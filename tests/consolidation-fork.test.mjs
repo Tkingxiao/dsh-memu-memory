@@ -19,7 +19,7 @@ const forkModel = await import('../lib/fork-model.js')
 const { dataDir, setWarnSink } = await import('../lib/paths.js')
 const { retireWorker, restrictWorkerTools, ensureEntityReviewTools } = await import('../lib/worker-pool.js')
 const { CORE_WRITE_TOOLS, WORKER_TOOL_ALLOW, CONSOLIDATION_TOOLS } = await import('../lib/consolidation-worker.js')
-const { requestPrivateConsolidation, isConsolidating, consolidationWaitBudget, CONSOLIDATION_WAIT_POLICY, CONSOLIDATION_WINDOW_EVENTS, isEffortRefused, markEffortRefused, effortRefusalOf, compactSeedEvents, selectConsolidationWindow, selectTailTurnWindow, mustCoverCandidates, mergeMustCover, candidateCovered, seedLimitsFor } = await import('../lib/private.js')
+const { requestPrivateConsolidation, requestHistoricalConsolidation, isConsolidating, consolidationWaitBudget, CONSOLIDATION_WAIT_POLICY, CONSOLIDATION_WINDOW_EVENTS, isEffortRefused, markEffortRefused, effortRefusalOf, compactSeedEvents, selectConsolidationWindow, selectTailTurnWindow, mustCoverCandidates, mergeMustCover, candidateCovered, seedLimitsFor } = await import('../lib/private.js')
 // 这些用例验证“路由继承”，不是推理强度；默认 medium 由 config 测试单独覆盖。
 state.updateSettings({ consolidationReasoningEffort: 'inherit' })
 
@@ -1954,4 +1954,306 @@ for (const mode of ['missing', 'throws', 'invalid']) test(`extra tools are named
   assert.doesNotMatch(result.error, /bad tool text/)
   assert.equal(ctx.rec.forkFollowups.length, 0)
   assert.equal((await requestPrivateConsolidation(ctx, id)).skipped, 'tools-paused')
+})
+
+test('fork blocked by inherited guarded tools retries automatically on worker and remembers the fallback', async () => {
+  const previous = state.getSettings()
+  state.updateSettings({ consolidationRunner: 'fork', consolidationModelMode: 'inherit', consolidationReasoningEffort: 'inherit' })
+  const id = 'auto-worker-fallback'
+  state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
+  const extraEvents = []
+  let children = 0
+  let blocked = 0
+  let completed = 0
+  const tools = {
+    definitions: () => [...CORE_WRITE_TOOLS, 'ops_bash', 'cua_run_code'].map(name => ({ name })),
+    restrict: () => () => {},
+    guard: () => () => {},
+  }
+  const ctx = host({
+    live: true,
+    headerTools: CORE_WRITE_TOOLS,
+    extraEvents,
+    childCtxFactory: () => { children += 1; return { tools } },
+    turnReason: () => {
+      if (children === 1) { blocked += 1; return { kind: 'blocked' } }
+      completed += 1
+      return { kind: 'completed' }
+    },
+  })
+  try {
+    const first = await requestPrivateConsolidation(ctx, id, { force: true })
+    assert.equal(first.ok, true, first.error || JSON.stringify(first))
+    assert.equal(first.settled, true)
+    assert.equal(first.runner, 'worker')
+    assert.equal(first.runnerFallback?.from, 'fork')
+    assert.equal(first.runnerFallback?.to, 'worker')
+    assert.equal(first.runnerFallback?.automatic, true)
+    assert.deepEqual(first.runnerFallback?.extras.sort(), ['cua_run_code', 'ops_bash'])
+    assert.equal(blocked, 1)
+    assert.equal(completed, 1)
+    assert.equal(ctx.rec.created.length, 2, 'the failed fork is followed by one isolated worker')
+    assert.equal(state.getSessionBinding(id).consolidationRunnerAuto?.runner, 'worker')
+    assert.ok(activity.listEvents({ sessionId: id, kind: 'check' }).some(row =>
+      row.message.includes('整理执行器自动回退')))
+
+    extraEvents.push({ seq: 3, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Remember that the release is on Friday.' }] } })
+    const second = await requestPrivateConsolidation(ctx, id, { force: true })
+    assert.equal(second.ok, true, second.error || JSON.stringify(second))
+    assert.equal(second.runner, 'worker')
+    assert.equal(second.runnerFallback?.persisted, true)
+    assert.equal(blocked, 1, 'the remembered fallback does not retry the broken fork path')
+    assert.equal(completed, 2)
+    assert.equal(ctx.rec.created.length, 3, 'the second run goes straight to the isolated worker path')
+    assert.equal(ctx.rec.created.at(-1).agentPreset, undefined, 'no parent preset is inherited on the fallback worker')
+  } finally {
+    const workerId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
+    if (workerId) await retireWorker(ctx, workerId, 'test-finished', { handoff: false })
+    state.updateSettings({
+      consolidationRunner: previous.consolidationRunner,
+      consolidationModelMode: previous.consolidationModelMode,
+      consolidationReasoningEffort: previous.consolidationReasoningEffort,
+    })
+  }
+})
+
+test('a pre-upgrade fork snapshot frozen by blocked turns still falls back to worker automatically', async () => {
+  const previous = state.getSettings()
+  state.updateSettings({ consolidationRunner: 'fork', consolidationModelMode: 'inherit', consolidationReasoningEffort: 'inherit' })
+  const id = 'frozen-fork-worker-fallback'
+  state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
+  let children = 0
+  const tools = {
+    definitions: () => [...CORE_WRITE_TOOLS, 'ops_bash', 'ops_glob'].map(name => ({ name })),
+    restrict: () => () => {},
+    guard: () => () => {},
+  }
+  const ctx = host({
+    live: true,
+    headerTools: CORE_WRITE_TOOLS,
+    childCtxFactory: () => { children += 1; return { tools } },
+    turnReason: () => children <= 2 ? { kind: 'blocked' } : { kind: 'completed' },
+  })
+  try {
+    // 模拟旧版本留下的两次 fork-turn-failed：同快照已到失败上限并冻结。
+    for (let i = 0; i < 2; i += 1) {
+      const failed = await requestHistoricalConsolidation(ctx, id, { force: true })
+      assert.equal(failed.ok, false)
+      assert.equal(failed.reasonCode, 'fork-turn-failed')
+    }
+    const result = await requestPrivateConsolidation(ctx, id)
+    assert.equal(result.ok, true, result.error || JSON.stringify(result))
+    assert.equal(result.runner, 'worker')
+    assert.equal(result.runnerFallback?.automatic, true)
+    assert.equal(result.runnerFallback?.firstReasonCode, 'snapshot-failed-too-many')
+    assert.equal(children, 3, 'two old failed forks, then one isolated worker; no third frozen fork')
+    assert.equal(state.getSessionBinding(id).consolidationRunnerAuto?.runner, 'worker')
+  } finally {
+    const workerId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
+    if (workerId) await retireWorker(ctx, workerId, 'test-finished', { handoff: false })
+    state.updateSettings({
+      consolidationRunner: previous.consolidationRunner,
+      consolidationModelMode: previous.consolidationModelMode,
+      consolidationReasoningEffort: previous.consolidationReasoningEffort,
+    })
+  }
+})
+
+// —— 派生“只带父人格”的 fork 预设 ——————————————————————————————————————
+// 父预设里的工具插件行会跟着挂进 fork 自己的组合：restrict 只裁剪继承工具，guard 只在
+// 执行层拒绝，模型请求里的工具表照样带着它们。派生只保留人格行的临时预设把根因拿掉；
+// 派生不可用或验证不过时必须原样退回挂父预设的旧路径——绝不比现在更差。
+
+function derivedPresetHost({ personaPrefix = 'You are Aria.', childTools, ...options } = {}) {
+  const released = []
+  const registered = []
+  // 假宿主的 readSession 把父会话预设报成 coding；两个 id 指向同一份声明，
+  // 用例就不用为了拿到派生路径去改快照。
+  const plugins = [
+    { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: personaPrefix, suffix: 'Stay in character.' } },
+    { id: 'tool-pwsh', name: '@deepseek-ai/dsh-tool-pwsh' },
+    { id: 'delegation', name: 'cordis:group', group: true, config: [{ id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent' }] },
+  ]
+  const presets = {
+    definitions: new Map(['standard', 'coding'].map(id => [id, { config: { id, plugins } }])),
+    register: async (definition) => { registered.push(definition); return async () => { released.push(definition.id) } },
+    mount: async (_childCtx, presetId) => { presets.mounted.push(presetId); return { id: presetId } },
+    mounted: [],
+  }
+  const ctx = host({ live: true, presets, childCtxFactory: childTools, ...options })
+  return { ctx, presets, registered, released }
+}
+
+// 子作用域的假工具注册表：inherited 是父组合带来的（restrict 只裁剪这一层），
+// own 是本插件 attachWorkerTools 挂进去的（restrict 按宿主契约遮不住）。
+function childToolRegistry(inheritedNames, { masked = true } = {}) {
+  const inherited = new Set(inheritedNames)
+  const own = new Set()
+  const mountedTools = []
+  return {
+    mountedTools,
+    names: () => [...new Set([...inherited, ...own])],
+    tools: {
+      definitions: () => [...new Set([...inherited, ...own])].map(name => ({ name })),
+      register: (tool) => { mountedTools.push(tool.name); own.add(tool.name); return () => { own.delete(tool.name) } },
+      restrict: masked
+        ? ({ allow, deny }) => {
+            const previous = new Set(inherited)
+            for (const name of [...inherited]) {
+              if (allow && !allow.includes(name)) inherited.delete(name)
+              if (deny && deny.includes(name)) inherited.delete(name)
+            }
+            return () => { inherited.clear(); for (const name of previous) inherited.add(name) }
+          }
+        : () => () => {},
+      guard: () => () => {},
+    },
+  }
+}
+
+/** 每个子 Agent 一份独立注册表；返回收集器方便断言挂载与可见面。 */
+function childRegistryFactory(inheritedNames, options) {
+  const registries = []
+  const factory = () => {
+    const registry = childToolRegistry(inheritedNames, options)
+    registries.push(registry)
+    return { tools: registry.tools }
+  }
+  return { registries, factory }
+}
+
+test('a derivable parent preset gives the fork a persona-only composition and memory tools only', async () => {
+  const id = 'derived-fork-happy'
+  state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'standard' })
+  // 父会话名单里本来就有写工具：非派生的 fork 会因此跳过挂载，派生组合必须强制挂。
+  const { registries, factory } = childRegistryFactory([...CORE_WRITE_TOOLS, 'ops_bash', 'cua_run_code'])
+  // 工具面要在回合真的开始那一刻读：窗口结束的 finally 会按设计撤掉 restrict 与挂载。
+  let visibleDuringTurn = null
+  const { ctx, presets, registered, released } = derivedPresetHost({
+    headerTools: [...CORE_WRITE_TOOLS, 'ops_bash'],
+    childTools: factory,
+    turnReason: () => { visibleDuringTurn = [...registries[0].names()]; return { kind: 'completed' } },
+  })
+  try {
+    const result = await requestPrivateConsolidation(ctx, id, { force: true })
+    assert.equal(result.ok, true, result.error || JSON.stringify(result))
+    assert.equal(result.presetDerived, true)
+    assert.equal(result.personaRows, 1)
+    const created = ctx.rec.created[0]
+    assert.match(created.meta.agentPreset, /^memu-fork-/, 'the fork header names the derived preset')
+    assert.deepEqual(presets.mounted, [created.meta.agentPreset], 'and that exact preset is what gets mounted')
+    assert.deepEqual(ctx.rec.forkLogLines.filter(line => line.type === 'agent-preset/selected'),
+      [{ type: 'agent-preset/selected', data: { agentPreset: created.meta.agentPreset } }],
+      'header, mount and child log must agree')
+    assert.equal(registered.length, 1)
+    assert.deepEqual(registered[0].plugins.map(row => row.name), ['@deepseek-ai/dsh-persona'])
+    assert.equal(registered[0].plugins[0].config.suffix, 'Stay in character.', 'the persona payload is copied verbatim')
+    assert.deepEqual(released, [registered[0].id], 'the temporary preset is released once the child exists')
+    // 派生组合里没有记忆工具行，所以即使父名单有写工具也必须自己挂。
+    for (const name of CORE_WRITE_TOOLS) {
+      assert.ok(registries[0].mountedTools.includes(name), 'missing mounted write tool ' + name)
+      assert.ok(visibleDuringTurn?.includes(name), 'missing visible write tool ' + name)
+    }
+    // 父预设在 fork 里注册的工作工具一个都不能留在模型可见面上。
+    assert.deepEqual((visibleDuringTurn || []).filter(name => !CONSOLIDATION_TOOLS.includes(name)), [],
+      'the child keeps memory tools and nothing else: ' + String(visibleDuringTurn))
+    assert.equal(ctx.rec.forkFollowups.length, 1, 'a clean surface dispatches exactly one brief')
+    // 父预设本身一个字节都没动。
+    assert.equal(presets.definitions.get('coding').config.plugins.length, 3)
+    assert.equal(presets.definitions.get('coding').config.plugins[0].config.prefix, 'You are Aria.')
+  } finally {
+    const workerId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
+    if (workerId) await retireWorker(ctx, workerId, 'test-finished', { handoff: false })
+  }
+})
+
+test('a derived fork whose surface still leaks tools is not dispatched and falls back to the worker', async () => {
+  const previous = state.getSettings()
+  state.updateSettings({ consolidationRunner: 'fork', consolidationModelMode: 'inherit', consolidationReasoningEffort: 'inherit' })
+  const id = 'derived-fork-leaky'
+  state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'standard' })
+  // restrict 对“本作用域自己的贡献”无效：这正是宿主契约的现状。
+  const { factory } = childRegistryFactory([...CORE_WRITE_TOOLS, 'ops_bash'], { masked: false })
+  const { ctx, released } = derivedPresetHost({ headerTools: CORE_WRITE_TOOLS, childTools: factory })
+  try {
+    const result = await requestPrivateConsolidation(ctx, id, { force: true })
+    assert.equal(result.ok, true, result.error || JSON.stringify(result))
+    assert.equal(result.runner, 'worker')
+    assert.equal(result.runnerFallback?.from, 'fork')
+    assert.equal(result.runnerFallback?.reasonCode, 'derived-fork-extra-tools')
+    assert.deepEqual(result.runnerFallback?.extras, ['ops_bash'])
+    assert.equal(result.runnerFallback?.persisted, true, 'a concrete leak keeps this session on the worker')
+    assert.equal(ctx.rec.created.length, 2, 'the rejected fork is followed by one isolated worker')
+    assert.equal(released.length, 1, 'the temporary preset is released even when the fork is thrown away')
+    assert.equal(state.getSessionBinding(id).consolidationRunnerAuto?.runner, 'worker')
+    assert.ok(activity.listEvents({ sessionId: id, kind: 'check' }).some(row => row.message.includes('整理执行器自动回退')))
+  } finally {
+    const workerId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
+    if (workerId) await retireWorker(ctx, workerId, 'test-finished', { handoff: false })
+    state.updateSettings({
+      consolidationRunner: previous.consolidationRunner,
+      consolidationModelMode: previous.consolidationModelMode,
+      consolidationReasoningEffort: previous.consolidationReasoningEffort,
+    })
+  }
+})
+
+test('a derived fork keeps working when the host adds its own program entry', async () => {
+  const id = 'derived-fork-host-entry'
+  state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'standard' })
+  // cua_run_code 是宿主按 agent 作用域挂的程序入口：不是预设行，restrict 也裁不掉，
+  // 每个 Agent 都有。它不该让派生 fork 作废。
+  const { registries, factory } = childRegistryFactory([...CORE_WRITE_TOOLS, 'cua_run_code'], { masked: false })
+  let visibleDuringTurn = null
+  const { ctx } = derivedPresetHost({ headerTools: CORE_WRITE_TOOLS, childTools: factory,
+    turnReason: () => { visibleDuringTurn = [...registries[0].names()]; return { kind: 'completed' } } })
+  const { listDiagnostics } = await import('../lib/diagnostics.js')
+  try {
+    const result = await requestPrivateConsolidation(ctx, id, { force: true })
+    assert.equal(result.ok, true, result.error || JSON.stringify(result))
+    assert.equal(result.presetDerived, true)
+    assert.equal(result.runner, 'fork')
+    assert.equal(result.runnerFallback, undefined, 'a host program entry never triggers the worker fallback')
+    assert.equal(result.guardExtras, undefined)
+    assert.deepEqual(visibleDuringTurn?.filter(name => !CONSOLIDATION_TOOLS.includes(name)), ['cua_run_code'])
+    assert.ok(listDiagnostics({ q: 'cua_run_code' }).items.some(row => row.code === 'CONSOLIDATION_DERIVED_FORK_HOST_ENTRY' && !row.alert),
+      'the host program entry is reported without alerting')
+  } finally {
+    const workerId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
+    if (workerId) await retireWorker(ctx, workerId, 'test-finished', { handoff: false })
+  }
+})
+
+test('an unverifiable derived surface is not trusted, and the session is not pinned to the worker', async () => {
+  const previous = state.getSettings()
+  state.updateSettings({ consolidationRunner: 'fork', consolidationModelMode: 'inherit', consolidationReasoningEffort: 'inherit' })
+  const id = 'derived-fork-unverified'
+  const binding = state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'standard' })
+  // 宿主不暴露任何枚举面：只能证明“挂上了”，证明不了“模型看不到别的”。
+  const { factory } = childRegistryFactory([])
+  const ctxWithoutEnumeration = () => {
+    const child = factory()
+    delete child.tools.definitions
+    delete child.tools.restrict
+    delete child.tools.guard
+    return child
+  }
+  const { ctx } = derivedPresetHost({ headerTools: CORE_WRITE_TOOLS, childTools: ctxWithoutEnumeration })
+  try {
+    const result = await requestPrivateConsolidation(ctx, id, { force: true })
+    assert.equal(result.ok, true, result.error || JSON.stringify(result))
+    assert.equal(result.runner, 'worker')
+    assert.equal(result.runnerFallback?.reasonCode, 'derived-fork-unverified')
+    assert.equal(result.runnerFallback?.persisted, false, 'an unknown surface must not disable fork forever')
+    assert.equal(state.getSessionBinding(id).consolidationRunnerAuto, undefined)
+    assert.equal(binding.libraryId, state.getSessionBinding(id).libraryId)
+  } finally {
+    const workerId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
+    if (workerId) await retireWorker(ctx, workerId, 'test-finished', { handoff: false })
+    state.updateSettings({
+      consolidationRunner: previous.consolidationRunner,
+      consolidationModelMode: previous.consolidationModelMode,
+      consolidationReasoningEffort: previous.consolidationReasoningEffort,
+    })
+  }
 })

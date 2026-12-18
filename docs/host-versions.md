@@ -29,7 +29,8 @@
 | `0.2.3-alpha.4` | `da0d984253` | 真机 | exact | 2026-12-08 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 隔离宿主完成 §3.5 四件套：加载、设置/侧栏/新会话入口、认证 RPC、headless 与 fork/worker mock 回合；未测完整整理、日期到点投递、SSH 与桌面壳 |
 | `0.3.0-alpha.1` | `741a7ae1a5` | 源码 | exact | 2026-12-12 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 完整 SHA `741a7ae1a55f760398cf93ae3fd9dbd97cb07e90`；逐面源码链路见 `docs/host-adaptation.md` §5.5。补充隔离 smoke：Yuike、Novel、MemU、Channel、Any Background 五插件 dump-config；Yuike/Novel/MemU mock headless。组合 Web 主页认证/index 检查通过，主页、client graph、application batch 为 HTTP 200；两路由无凭据为 401（非 403）。Node 24.22.3：针对性 81/81、seed resolver 68/68、npm test 2992/2987/0/5（pass/fail/skipped）、acceptance 50/50、check 通过；真实 seed PASS（states、3 events/seq 2 marker、fiber dispose）。pack dry-run：513 files / 10,336,542 bytes。非完整四件套；未测 MemU 设置/侧栏/新会话交互、有效凭据 RPC、untrusted-peer 403、桌面壳、真实模型质量、真实整理写入/全局整理/日期投递与 SSH |
 | `0.3.0-rc.1` | `bb6cdc3826` | 真机 | exact | 2026-12-14 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 按 tag 核对源码，在 npm 同版 CLI 与 app-boot、Node 24.22.3 的隔离环境完成 §3.5 四件套。确认 11 个工具均为 `host: independent`、两轮一次 guide、召回命中预置 ID、快照读取、seed 校验及 fork/worker 模拟回合结算。设置、侧栏、新会话弹窗、独立 WebUI 和认证 RPC 通过，无凭据返回 401、外域 Origin 返回 403。未测实际 SSH、桌面壳、真实模型整理写入、全局整理和日期投递。 |
-| `0.3.0-rc.2` | `5cbf6b8d61` | 真机 | exact | 2026-12-15 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 当前基准。使用 Node 24.22.3 分别启动源码重建版和 npm 发布版。隔离验证加载、旧设置迁移、认证 RPC（200/401/403）、设置、侧栏、新会话、独立 WebUI 和 headless。源码版以真实 DeepSeek 对合成对话验证两轮一次 guide、指定记忆 ID、团队工具裁剪、fork 和 worker 写入及游标推进。模拟缺工具与续写，保留待处理范围。未连接真实 Antigravity、SSH、桌面壳或手机系统。 |
+| `0.3.0-rc.2` | `5cbf6b8d61` | 真机 | exact | 2026-12-15 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 上一基准。使用 Node 24.22.3 分别启动源码重建版和 npm 发布版。隔离验证加载、旧设置迁移、认证 RPC（200/401/403）、设置、侧栏、新会话、独立 WebUI 和 headless。源码版以真实 DeepSeek 对合成对话验证两轮一次 guide、指定记忆 ID、团队工具裁剪、fork 和 worker 写入及游标推进。模拟缺工具与续写，保留待处理范围。未连接真实 Antigravity、SSH、桌面壳或手机系统。 |
+| `0.3.0-rc.3` | `d87fa15ef2` | 真机 | exact | 2026-12-17 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 当前基准。核对 tag `dsh-v0.3.0-rc.3`（`181d6850ad`）与源码 checkout HEAD `d87fa15ef2`（HEAD 之后仅 app-cast 改动）；先在源码树用 Node 24.22.3 / pnpm 执行 `pnpm run build:lib` 重建 host/client（旧 rc.2 预构建产物已被排除：它会让 CLI 报 rc.3 但 Web 页仍自报 rc.2-5cbf6b8）。隔离宿主流烟测 10/10：dump-config 含插件行、headless+mock 两轮（工具表含 11 个 memu_*、guide 只投一次、anchor 含绑定记忆、证据 2 条、turn/end completed）、Web 认证 303/cookie、设置 RPC、独立 WebUI 挂载与页内 RPC、共享壳客户端加载、共享设置页 `MemU 记忆` 实际渲染。增强探针 9/9、协作服务探针 5/5、seed 检查 PASS。右侧栏 guide 条目补齐内联 `GlyphStack` 图标并加客户端回归。未重跑真实 DeepSeek 整理语义质量、实际 SSH、桌面壳、手机系统和真实 Antigravity。 |
 
 **这张表怎么读**：指纹只覆盖列出的探测项。指纹相同也要核对 §13.3 中的工具编译字段等契约。
 `0.2.2-rc.5` 与 `0.2.3-alpha.1` 只差一个 `rpcGuard`，但那正是「RPC 有没有越权守卫」的差别。
@@ -75,6 +76,7 @@
 | WebServer peer | 现代 prefix handler 的第三个参数是已认证 peer；插件正式与旧前缀均要求 `auth:'required'` | 有 peer 时复用准入；无 peer 才探测 `requestRejection`/`admit`，不要重复准入 |
 | library authorization | 已核对宿主不存在 `connection.authorizeLibrary` | 仅作为插件可选预留钩子，不得写成宿主已提供能力 |
 | worker tool scope | `getAll(agent)` 返回实际 scope；`restrict({allow})` 对不存在的名称会拒绝整份 allowlist | worker allowlist 取与当前工具集的交集；保留无 `run_code` scope 与旧 registry fallback |
+| 右侧栏 guide 图标 | `SidebarRightGuideEntry.icon?: ComponentType<IconProps>`；`GuideBody` 优先绘制该组件，未提供时绘制占位立方体（`GuideBody.tsx`） | guide 条目显式提供内联 SVG 图标（插件用 `GlyphStack`，带 `size` 与 `currentColor`）；不依赖宿主图标包，rc.3 工具网格不再显示空白占位；回归见 `tests/client-render.test.mjs` |
 
 ## 13.4 装载与门禁矩阵
 

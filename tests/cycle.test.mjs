@@ -224,9 +224,29 @@ test('a conversation the host says is gone is marked once and never retried', as
   assert.equal(binding.sessionGone, true, 'the mark is what stops the hourly retry')
   assert.equal(binding.sleepAttempts, 0, 'a deleted session is not a transient failure')
   assert.equal(binding.sleepRetryAt, null, 'nothing to retry later')
+  assert.equal(binding.lastSleepError, null, 'a deleted session must not keep pinning diagnostics degraded')
   assert.ok(logs.some((m) => /no longer exists/.test(m)), 'explained once: ' + logs.join(' | '))
   const quiet = await cycle.runSleepPass(fakeCtx({ live: ['cycle-ghost'] }))
   assert.equal(quiet.ran, 0, 'the next sweep does not consolidate a deleted session again')
+})
+
+test('a session whose folder disabled private memory clears stale failure instead of retrying', async () => {
+  state.updateSettings({ sleepConsolidation: true, sleepAfterIdleMinutes: 5 })
+  const cwd = path.join(home, 'p-policy')
+  state.setWorkspacePolicy(cwd, { useLibrary: false })
+  state.ensureSession('cycle-policy-off', { cwd, agentPreset: 'rp' })
+  touchAgo('cycle-policy-off', 60)
+  state.setSessionBinding('cycle-policy-off', {
+    lastSleepError: 'private memory is disabled for this session or folder', sleepAttempts: 2,
+  })
+  const ctx = fakeCtx({ live: ['cycle-policy-off'] })
+  const out = await cycle.runSleepPass(ctx)
+  assert.equal(out.ran, 0)
+  assert.equal(ctx.created.length, 0, 'policy-off must not create a fork or retry hourly')
+  const binding = state.getSessionBinding('cycle-policy-off')
+  assert.equal(binding.lastSleepError, null)
+  assert.equal(binding.sleepAttempts, 0)
+  assert.ok(state.getLastSleepAt('cycle-policy-off'), 'the policy skip advances the covered point')
 })
 
 test('a policy greeting skip does not claim a completed worker check', async () => {
@@ -258,6 +278,71 @@ test('auto curation waits for a live parent and does not advance the schedule', 
   assert.equal(out.skipped, 'no-live-parent')
   assert.equal(out.ran, 0)
   assert.ok(!state.getCycleState().lastCurateAt, 'a run that never started must not reschedule')
+})
+
+function quietOtherSessions() {
+  const saved = state.listSessionBindings().map((b) => ({ id: b.sessionId, lastTurnAt: b.lastTurnAt }))
+  for (const b of saved) state.setSessionBinding(b.id, { lastTurnAt: new Date(Date.now() - 24 * 3_600_000).toISOString() })
+  return () => { for (const b of saved) state.setSessionBinding(b.id, { lastTurnAt: b.lastTurnAt }) }
+}
+
+test('auto curation never selects a conversation already marked gone', async () => {
+  state.updateSettings({ autoCurateEveryHours: 1, autoCurateSessionLimit: 30 })
+  const restore = quietOtherSessions()
+  try {
+    for (const id of ['cycle-curation-live', 'cycle-curation-gone']) {
+      state.ensureSession(id, { cwd: path.join(home, 'p-' + id), agentPreset: 'rp' })
+      state.setSessionBinding(id, { lastTurnAt: new Date(Date.now() - 3_600_000).toISOString() })
+    }
+    state.setSessionBinding('cycle-curation-gone', { sessionGone: true })
+    state.setCycleState({ lastCurateAt: new Date(Date.now() - 2 * 3_600_000).toISOString(), lastCurateJob: null, curationRetryAt: null })
+    const started = []
+    const out = await cycle.runCurationPass(fakeCtx({ live: ['cycle-curation-live'] }), {
+      start: async (_ctx, args) => { started.push(args); return { id: 'test-curation-job' } },
+    })
+    assert.equal(out.ran, 1)
+    assert.equal(started.length, 1)
+    assert.deepEqual(started[0].sessionIds, ['cycle-curation-live'])
+  } finally {
+    for (const id of ['cycle-curation-live', 'cycle-curation-gone']) state.setSessionBinding(id, { lastTurnAt: new Date(Date.now() - 24 * 3_600_000).toISOString() })
+    restore()
+    state.setCycleState({ lastCurateJob: null, curationRetryAt: null })
+  }
+})
+
+test('auto curation advances the schedule only after the job succeeds', async () => {
+  state.updateSettings({ autoCurateEveryHours: 1, autoCurateSessionLimit: 30 })
+  const restore = quietOtherSessions()
+  try {
+    state.ensureSession('cycle-curation-settle', { cwd: path.join(home, 'p-curation-settle'), agentPreset: 'rp' })
+    state.setSessionBinding('cycle-curation-settle', { lastTurnAt: new Date(Date.now() - 3_600_000).toISOString() })
+    const prior = new Date(Date.now() - 2 * 3_600_000).toISOString()
+    state.setCycleState({ lastCurateAt: prior, lastCurateJob: null, curationRetryAt: null, lastCurateError: null })
+    const now = Date.now()
+    let pending = null
+    const started = await cycle.runCurationPass(fakeCtx({ live: ['cycle-curation-settle'] }), {
+      now,
+      start: async (_ctx, args) => { pending = args; return { id: 'job-settle-test' } },
+    })
+    assert.equal(started.ran, 1)
+    assert.equal(state.getCycleState().lastCurateAt, prior, 'starting a job must not mark it done')
+    pending.onSettled({ ok: true, job: { id: 'job-settle-test' } })
+    assert.equal(state.getCycleState().lastCurateAt, new Date(now).toISOString())
+
+    state.setCycleState({ lastCurateAt: prior, lastCurateJob: null, curationRetryAt: null })
+    const failed = await cycle.runCurationPass(fakeCtx({ live: ['cycle-curation-settle'] }), {
+      now: now + 1000,
+      start: async (_ctx, args) => { pending = args; return { id: 'job-fail-test' } },
+    })
+    assert.equal(failed.ran, 1)
+    pending.onSettled({ ok: false, aborted: false, error: 'provider down', job: { id: 'job-fail-test' } })
+    assert.equal(state.getCycleState().lastCurateAt, prior, 'a failed job leaves the schedule where it was')
+    assert.ok(Date.parse(state.getCycleState().curationRetryAt) > now)
+  } finally {
+    state.setSessionBinding('cycle-curation-settle', { lastTurnAt: new Date(Date.now() - 24 * 3_600_000).toISOString() })
+    restore()
+    state.setCycleState({ lastCurateJob: null, curationRetryAt: null, lastCurateError: null })
+  }
 })
 
 function registryCtx(paths) {

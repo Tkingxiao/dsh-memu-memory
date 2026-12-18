@@ -684,9 +684,9 @@ await auto('F-4', 'the activation log prints the settings the engine actually ra
   assert.equal(Number(match[7]), settings.unpinBudgetPerSession)
   assert.deepEqual(
     handlers.filter((entry) => ['agent/pre-step', 'session/event'].includes(entry.event)).map((entry) => entry.event).sort(),
-    // 两个 session/event：注入管线一个 + 增量回合日志记录器一个（设计文档 §3.2，T0 起挂载）。
-    ['agent/pre-step', 'session/event', 'session/event'],
-    'the same activation must wire the injection hooks and the turn-log recorder',
+    // 三个 session/event：注入管线 + 增量回合日志记录器 + 会话智能采集器（证据层/账本/污点旁路）。
+    ['agent/pre-step', 'session/event', 'session/event', 'session/event'],
+    'the same activation must wire the injection hooks, turn-log recorder and session intelligence observer',
   )
   for (const dispose of disposers) { try { dispose() } catch {} }
   return 'line matches live settings, injection + turn-log hooks wired'
@@ -910,6 +910,192 @@ await auto('H-7', 'an archived memory can be deleted, and only an archived one',
     assert.ok(client.includes(key), 'the browser has ' + key)
   }
   return 'guarded, then deleted for good'
+})
+// ------------------------------------------------------------ memory enhancements (K)
+
+await auto('K-1', 'evidence append is idempotent, hashed and permission-filtered', async () => {
+  const evidence = await import('../lib/evidence.js')
+  const lib = makeLibrary('k1')
+  const first = evidence.appendEvidence({
+    libraryId: lib.id, sessionId: 'k1-s', eventId: 'ev-k1', at: '2026-12-01T08:00:00Z', role: 'user', speakerId: 'user',
+    context: { characterId: 'alice' }, text: '原话证据第一条，用于验收幂等。', attachments: [], turn: 1, source: 'host.user', taint: [],
+  })
+  const again = evidence.appendEvidence({
+    libraryId: lib.id, sessionId: 'k1-s', eventId: 'ev-k1', at: '2026-12-01T08:00:00Z', role: 'user', speakerId: 'user',
+    context: { characterId: 'alice' }, text: '原话证据第一条，用于验收幂等。', attachments: [], turn: 1, source: 'host.user', taint: [],
+  })
+  assert.equal(first.ok, true)
+  assert.equal(again.duplicate, true)
+  assert.equal(evidence.evidenceStats(lib.id).records, 1)
+  assert.equal(evidence.listEvidence(lib.id, { scopeContext: { characterId: 'alice' } }).total, 1)
+  assert.equal(evidence.listEvidence(lib.id, { scopeContext: { characterId: 'bob' } }).total, 0)
+  assert.equal(evidence.getEvidenceManifest(lib.id).segments.length, 1)
+  return 'one idempotent evidence row, context filter enforced'
+})
+
+await auto('K-2', 'working set keeps pairs, budget and privacy exclusions', async () => {
+  const working = await import('../lib/working-set.js')
+  const messages = [
+    { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '上一条问题一，内容够长用于预算测试。' }] },
+    { id: 'a1', role: 'assistant', source: { kind: 'assistant' }, content: [{ type: 'text', text: '上一条回答一，内容也够长用于预算测试。' }] },
+    { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '最近的问题：今晚做什么？' }], disclosure: 'never_say' },
+    { id: 'u3', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '最近可以带入的问题：明天吃什么？' }] },
+    { id: 'a3', role: 'assistant', source: { kind: 'assistant' }, content: [{ type: 'text', text: '最近可以带入的回答：吃面。' }] },
+  ]
+  const out = working.buildWorkingSet({ messages, settings: state.DEFAULT_SETTINGS }, { tokens: 120 })
+  assert.ok(out.tokens <= 120)
+  assert.ok(out.text.includes('明天吃什么'))
+  assert.equal(out.text.includes('今晚做什么'), false, 'never_say must not enter the working set')
+  assert.ok(out.ids.includes('u3'))
+  return `${out.count} message(s), ${out.tokens} tokens`
+})
+
+await auto('K-3', 'social ledger enforces exact scope boundaries and audience union', async () => {
+  const social = await import('../lib/social-ledger.js')
+  const lib = makeLibrary('k3')
+  const scope = { channelId: 'c1', characterId: 'alice' }
+  assert.equal(social.recordPresence({ libraryId: lib.id, at: '2026-12-01T08:00:00Z', scopeKey: scope, actors: ['alice'], sourceEventId: 'k3-p1', now: Date.parse('2026-12-01T08:01:00Z') }).ok, true)
+  assert.equal(social.recordDisclosure({ libraryId: lib.id, at: '2026-12-01T08:05:00Z', memoryId: 'mem-k3', audience: ['bob'], scopeKey: scope, sourceEventId: 'k3-d1', kind: 'assistant-said', now: Date.parse('2026-12-01T08:06:00Z') }).ok, true)
+  const known = social.knownTo(lib.id, 'mem-k3', scope)
+  assert.deepEqual(known.actors, ['alice', 'bob'])
+  assert.equal(social.presenceAt(lib.id, { characterId: 'alice' }, '2026-12-01T09:00:00Z'), null, 'wide query must not read narrow-scope record')
+  assert.equal(social.listSocialLedger(lib.id).presence.length, 1)
+  return 'narrow scope isolated; knownTo union works'
+})
+
+await auto('K-4', 'outbound guard blocks verbatim restricted leaks without exposing secrets', async () => {
+  const guard = await import('../lib/outbound-guard.js')
+  guard.resetOutboundGuardForTests()
+  const lib = makeLibrary('k4')
+  const sessionId = 'sess-k4'
+  const binding = bindSession(sessionId, { cwd: path.join(home, 'ws', 'k4'), patch: { memoryContext: { channelId: 'room-k4', characterId: 'alice' } } })
+  seed(lib.id, 'mem-k4-secret', { domain: memory.domainOf(binding), title: 'vault', content: 'The vault code is emerald-lantern-77 and nobody outside should hear about it.', visibility: 'secret' })
+  const result = await guard.checkOutbound({
+    toolName: 'qq_send', args: { isGroup: true, target: 1, text: '原样转述：The vault code is emerald-lantern-77 and nobody outside should hear about it.' },
+    binding, libraryId: lib.id, settings: state.getSettings(),
+  })
+  assert.equal(result.decision, 'deny')
+  assert.equal(result.reason.includes('emerald'), false)
+  assert.equal(JSON.stringify(guard.recentGuardDecisions()).includes('emerald'), false)
+  return 'blocked with non-leaking reason and audit'
+})
+
+await auto('K-5', 'timeline skeletons paginate and fence revisions; bodies stay out', async () => {
+  const timeline = await import('../lib/timeline.js')
+  const lib = makeLibrary('k5')
+  const sessionId = 'sess-k5'
+  const binding = bindSession(sessionId, { cwd: path.join(home, 'ws', 'k5'), libraryId: lib.id })
+  const domain = memory.domainOf(binding)
+  for (let i = 0; i < 3; i += 1) seed(lib.id, 'mem-k5-' + i, { domain, title: '时间线 ' + i, content: '正文不返回-' + i, observed_at: `2026-12-0${i + 1}T08:00:00Z` })
+  const exec = { agent: { session: { header: { id: sessionId, cwd: path.join(home, 'ws', 'k5'), agentPreset: 'coding' } } } }
+  const first = timeline.timelineRecall({ exec, scope: 'private', libraryId: lib.id, limit: 2 })
+  assert.equal(first.total, 3)
+  assert.equal(first.items.length, 2)
+  assert.equal(first.items[0].id, 'mem-k5-0')
+  assert.equal(JSON.stringify(first).includes('正文不返回'), false)
+  seed(lib.id, 'mem-k5-new', { domain, title: '新增', observed_at: '2026-12-09T08:00:00Z' })
+  assert.throws(() => timeline.timelineRecall({ exec, scope: 'private', libraryId: lib.id, limit: 2, cursor: first.nextCursor }), (error) => error.code === 'MEMORY_CHANGED')
+  return 'ascending skeleton paginated; revision change rejected'
+})
+
+await auto('K-6', 'write guard rejects missing quotes/assistant echo and downgrades tainted claims', async () => {
+  const evidence = await import('../lib/evidence.js')
+  const taint = await import('../lib/turn-taint.js')
+  const guard = await import('../lib/write-guard.js')
+  guard.resetWriteGuardForTests(); taint.resetTurnTaintForTests()
+  const lib = makeLibrary('k6')
+  const sessionId = 'sess-k6'
+  const binding = bindSession(sessionId, { cwd: path.join(home, 'ws', 'k6'), libraryId: lib.id })
+  const exec = { agent: { session: { header: { id: sessionId, cwd: path.join(home, 'ws', 'k6'), agentPreset: 'coding' } } } }
+  evidence.appendEvidence({ libraryId: lib.id, sessionId, eventId: 'ev-k6-u', at: '2026-12-01T08:00:00Z', role: 'user', speakerId: 'alice', context: {}, text: '用户亲口说：部署窗口是周五晚上十点。', attachments: [], turn: 1, source: 'host.user', taint: [] })
+  evidence.appendEvidence({ libraryId: lib.id, sessionId, eventId: 'ev-k6-a', at: '2026-12-01T08:01:00Z', role: 'assistant', speakerId: 'assistant', context: {}, text: '助手猜测可能是周六上午。', attachments: [], turn: 1, source: 'assistant', taint: [] })
+  await assert.rejects(memory.privateRemember({ exec, content: '不存在的引用写入。', title: '缺失引用', source: 'user_said', quoteSpan: { quote: '完全不存在于证据里的句子' } }), (error) => error.code === 'QUOTE_NOT_FOUND')
+  await assert.rejects(memory.privateRemember({ exec, content: '周六上午最终确认。', title: '回声', source: 'user_said', quoteSpan: { quote: '助手猜测可能是周六上午' } }), (error) => error.code === 'ASSISTANT_ECHO_REJECTED')
+  taint.noteUserTurn(sessionId, { turn: 2, text: '查文件' })
+  taint.noteToolResult(sessionId, { turn: 2, toolName: 'read_file' })
+  const downgraded = await memory.privateRemember({ exec, content: '文件里写着发布前要先备份。', title: '文件事实', source: 'user_said' })
+  assert.equal(downgraded.entry.source_kind, 'inferred')
+  return 'quote+echo rejected; tool taint downgraded'
+})
+
+await auto('K-7', 'derived summaries invalidate, fall back to prior versions and fence revisions', async () => {
+  const derived = await import('../lib/derived-evidence.js')
+  const entries = { 'mem-a': { status: 'active', title: 'a' }, 'mem-b': { status: 'archived', title: 'b' } }
+  const relationship = {
+    fromId: 'e1', toId: 'e2', revision: 2, evidenceIds: ['mem-b'], state: { trust: 0.9 },
+    history: [{ revision: 1, evidenceIds: ['mem-a'], state: { trust: 0.5 }, validFrom: '2026-11-01T00:00:00Z' }],
+  }
+  const applied = derived.applyDerivedInvalidation(relationship, { entries })
+  assert.equal(applied.stale, true)
+  assert.equal(applied.fallback, true)
+  assert.equal(applied.injectable, true)
+  assert.equal(applied.activeRevision, 1)
+  assert.equal(applied.activeVersion.state.trust, 0.5)
+  assert.equal(relationship.stale, undefined, 'input is never mutated')
+  assert.equal(derived.recomputeGuard(2, 3, 2).accept, true)
+  assert.equal(derived.recomputeGuard(2, 3, 1).reason, 'revision-mismatch')
+  return 'stale top fell back to valid v1; revision fence held'
+})
+
+await auto('K-8', 'attention weighting and opt-in soft fade preserve legacy behavior by default', async () => {
+  const lib = makeLibrary('k8')
+  const sessionId = 'sess-k8'
+  bindSession(sessionId, { cwd: path.join(home, 'ws', 'k8'), libraryId: lib.id })
+  const exec = { agent: { session: { header: { id: sessionId, cwd: path.join(home, 'ws', 'k8'), agentPreset: 'coding' } } } }
+  const base = { strength: 0.8, updatedAt: new Date().toISOString(), createdAt: new Date().toISOString(), layer: 'long_term' }
+  assert.ok(Math.abs(memory.decayStrength({ ...base, attentionWeight: 1.25 }) / memory.decayStrength(base) - 1.25) < 0.02)
+  assert.equal(state.DEFAULT_SETTINGS.retentionSoftFade, false)
+  const draft = await memory.privateRemember({ exec, content: '短期草稿：明天要交周报。', title: '短期草稿', layer: 'short_term' })
+  const index = state.loadPrivateIndex(lib.id)
+  index.entries[draft.id].expiresAt = new Date(Date.now() - 1000).toISOString()
+  state.savePrivateIndex(lib.id, index)
+  const off = memory.expireShortTerm({ now: Date.now() })
+  assert.equal(off.expired.some((item) => item.id === draft.id), true)
+  assert.equal(state.loadPrivateIndex(lib.id).entries[draft.id].status, 'expired')
+  return 'attention bounded; soft fade default off keeps hard expiry'
+})
+
+await auto('K-9', 'quick signals stay opt-in, validate quotes and never create memories', async () => {
+  const quick = await import('../lib/quick-signals.js')
+  quick.resetQuickSignalsForTests()
+  const lib = makeLibrary('k9')
+  const sessionId = 'sess-k9'
+  state.updateSettings({ quickSignalsEnabled: true, quickSignalsMinIntervalSec: 0 })
+  try {
+    const messages = [{ id: 'q1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '以后不要在群里提蓝色钥匙。' }] }]
+    const now = Date.parse('2026-12-17T12:00:00+08:00')
+    const result = await quick.runQuickSignalsBatch({
+      libraryId: lib.id, sessionId, messages, settings: state.getSettings(), now,
+      modelCall: () => ({ addressee: 'user', explicitLimits: [{ text: '不要提', quote: '以后不要在群里提蓝色钥匙' }, { text: '伪造', quote: '不存在' }], ruleClaims: [], commitments: [] }),
+    })
+    assert.equal(result.skipped, null)
+    assert.equal(result.annotation.explicitLimits.length, 1)
+    assert.equal(quick.getQuickSignalsAnnotation(lib.id, sessionId).explicitLimits[0].quote, '以后不要在群里提蓝色钥匙')
+    assert.equal(Object.keys(state.loadPrivateIndex(lib.id).entries).length, 0, 'annotations never write memories')
+  } finally {
+    state.updateSettings({ quickSignalsEnabled: false })
+  }
+  return 'whitelist quote-grounded; sidecar only'
+})
+
+await auto('K-10', 'new settings are RPC-writable and timeline/evidence actions are exposed', async () => {
+  const before = state.getSettings()
+  const saved = await dispatch({}, 'setSettings', { patch: { workingSetTokens: 240, outboundGuardModelReview: 'public-only', quickSignalsEnabled: false } })
+  assert.equal(saved.workingSetTokens, 240)
+  assert.equal(saved.outboundGuardModelReview, 'public-only')
+  const reset = await dispatch({}, 'resetSettings', {})
+  assert.equal(reset.workingSetTokens, before.workingSetTokens)
+  assert.equal(reset.outboundGuardModelReview, before.outboundGuardModelReview)
+  const registered = new Map()
+  registerTools({ tools: { register(tool) { registered.set(tool.name, tool) } }, logger: { warn() {} } })
+  const recall = registered.get('memu_private_recall')
+  assert.ok(recall.parameters.from && recall.parameters.includeEvidence && recall.parameters.action.enum.includes('timeline'))
+  assert.ok(recall.parameters.action.enum.includes('evidence'))
+  const client = fs.readFileSync(path.join(ROOT, 'lib', 'client.js'), 'utf8')
+  for (const key of ['evidenceEnabled', 'workingSetEnabled', 'socialLedgerEnabled', 'outboundGuardEnabled', 'retentionSoftFade', 'quickSignalsEnabled', 'continuityEnabled', 'referBackEnabled']) {
+    assert.ok(client.includes(`setSetting('${key}'`), 'settings UI missing ' + key)
+  }
+  return 'settings round-trip and timeline/evidence tool surface verified'
 })
 // ------------------------------------------------------------ the tally
 

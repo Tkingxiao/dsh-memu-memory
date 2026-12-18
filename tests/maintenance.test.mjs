@@ -13,7 +13,8 @@ const runner = await import('../lib/maintenance-runner.js')
 const cycle = await import('../lib/cycle.js')
 const activity = await import('../lib/activity-log.js')
 const diagnostics = await import('../lib/diagnostics.js')
-const { executeReadOnlyReview } = await import('../lib/maintenance-review.js')
+const { executeReadOnlyReview, parseMaintenanceReview } = await import('../lib/maintenance-review.js')
+const { isEffortRefused, markEffortRefused } = await import('../lib/effort-policy.js')
 const NOW = Date.parse('2026-11-29T08:00:00Z')
 const DAY = 86_400_000
 const iso = now => new Date(now).toISOString()
@@ -43,9 +44,10 @@ const eventsFor = text => [
   { seq: 1, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Acknowledged the battery repair update.' }] } } },
   { seq: 2, type: 'turn/end', data: { reason: { kind: 'completed' } } },
 ]
-function host({ transcript = eventsFor('I completed the repair battery task this morning.'), parent = { options: { provider: 'test', model: 'test' } }, answer, restrict = 'safe', archived = [], beforeReply = null, reason = 'completed', toolAttempt = false, lazyTools = false } = {}) {
+function host({ transcript = eventsFor('I completed the repair battery task this morning.'), parent = { options: { provider: 'test', model: 'test' } }, answer, restrict = 'safe', archived = [], beforeReply = null, reason = 'completed', toolAttempt = false, lazyTools = false, llm = null } = {}) {
   const handlers = new Set(), records = new Map()
   const seen = { created: [], followups: [], restrictions: [], reads: [], disposed: [], parentFollowups: 0 }
+  let turns = 0, lastTask = null
   const agents = {
     get(id) { return records.get(id) || (typeof parent === 'function' ? parent(id) : parent) },
     async create(spec) {
@@ -74,15 +76,22 @@ function host({ transcript = eventsFor('I completed the repair battery task this
         async followup(message) {
           assert.equal(restricted, true)
           seen.followups.push(message)
+          const turn = turns++
           const text = message.content[0].text
-          const task = JSON.parse(text.split('\n').at(-1))
-          await beforeReply?.(task)
-          const item = task.assigned[0]
-          const reply = answer ? await answer(task) : { results: [{ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'done', evidence: [{ sessionId: task.sourceTranscript[0].sessionId, seq: 0, quote: 'I completed the repair battery task this morning.' }] }] }
+          let task = null
+          try {
+            const parsed = JSON.parse(text.split('\n').at(-1))
+            if (parsed?.assigned) { task = parsed; lastTask = parsed }
+          } catch {}
+          const currentTask = task || lastTask
+          await beforeReply?.(currentTask)
+          const item = currentTask.assigned[0]
+          const reply = answer ? await answer(currentTask, turn) : { results: [{ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'done', evidence: [{ sessionId: currentTask.sourceTranscript[0].sessionId, seq: 0, quote: 'I completed the repair battery task this morning.' }] }] }
           if (toolAttempt) for (const handler of handlers) handler(session, { type: 'tool/call' })
+          const turnReason = typeof reason === 'function' ? await reason(spec) : (reason && typeof reason === 'object' ? reason : { kind: reason })
           for (const handler of handlers) {
             handler(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: JSON.stringify(reply) }] } } })
-            handler(session, { type: 'turn/end', data: { reason: { kind: reason } } })
+            handler(session, { type: 'turn/end', data: { reason: turnReason } })
           }
         }, async whenIdle() {} },
         async dispose() { seen.disposed.push(spec.sessionId); records.delete(spec.sessionId) },
@@ -91,12 +100,39 @@ function host({ transcript = eventsFor('I completed the repair battery task this
   }
   return { seen, on(name, handler) { assert.equal(name, 'session/event'); handlers.add(handler); return () => handlers.delete(handler) }, get(name) {
     if (name === 'agents') return agents
+    if (name === 'llm') return llm
     if (name === 'workspaceRegistry') return { archivedSessionIds: archived }
     if (name === 'sessionQuery') return { async readSession(sessionId) { seen.reads.push(sessionId); return { events: typeof transcript === 'function' ? transcript(sessionId) : transcript, session: { cwd: home, agentPreset: 'must-never-mount' } } } }
   } }
 }
 function keepOpen(task) { const item = task.assigned[0]; return { results: [{ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'keep_open' }] } }
 function rows() { return Object.values(ledger.loadMaintenanceLedger().items) }
+
+test('maintenance review parser accepts fenced or prose-wrapped JSON and rejects non-results shapes', () => {
+  const results = [{ assignedId: 'assigned', result: 'done', evidence: [{ quote: 'closing brace } inside a string' }] }]
+  const text = JSON.stringify({ results })
+  assert.deepEqual(parseMaintenanceReview(text), results)
+  assert.deepEqual(parseMaintenanceReview('```json\n' + text + '\n```'), results)
+  assert.deepEqual(parseMaintenanceReview('analysis before\n' + text + '\nanalysis after'), results)
+  assert.deepEqual(parseMaintenanceReview('Here is the JSON:\n```json\n' + text + '\n```\nDone.'), results)
+  assert.throws(() => parseMaintenanceReview('{"results":"nope"}'), /results\[\]/)
+  assert.throws(() => parseMaintenanceReview('not json'), SyntaxError)
+})
+
+test('a review with malformed first reply retries once and succeeds without an error diagnostic', async () => {
+  const binding = library('review-json-retry'); put(binding)
+  let calls = 0
+  const ctx = host({ answer: (task, turn) => {
+    calls++
+    return turn === 0 ? { message: 'I will return JSON next time' } : keepOpen(task)
+  } })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.reviewed, 1, JSON.stringify(result))
+  assert.equal(result.failed, 0)
+  assert.equal(calls, 2)
+  assert.equal(ctx.seen.followups.length, 2)
+  assert.equal(diagnostics.listDiagnostics({}).items.some(entry => entry.code === 'MAINTENANCE_REVIEW_FAILED'), false)
+})
 
 test('one maintenance pass reads a shared session snapshot once for several memories', async () => {
   const binding = library('shared-snapshot')
@@ -108,6 +144,79 @@ test('one maintenance pass reads a shared session snapshot once for several memo
   assert.equal(ctx.seen.reads.filter(id => id === binding.sessionId).length, 1)
   assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-first'].commitment.status, 'open')
   assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-second'].commitment.status, 'open')
+})
+
+test('a review effort refused by the model is learned and the next pass steps down the ladder', async () => {
+  const binding = library('review-effort-refused'); put(binding)
+  state.updateSettings({ consolidationReasoningEffort: 'medium' })
+  const info = { provider: 'test', id: 'test', name: 'test', reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'max' }] } }
+  const ctx = host({
+    llm: { resolveModelInfo: async () => info },
+    reason: spec => spec.agentOptions.reasoningEffort === 'medium'
+      ? { kind: 'error', error: { message: 'provider "test" model "test" does not support reasoning effort "medium"' } }
+      : { kind: 'completed' },
+  })
+
+  const first = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(first.applied, 0)
+  assert.equal(rows()[0].state, 'retry')
+  assert.equal(rows()[0].result, 'review-effort-refused')
+  assert.equal(ctx.seen.created[0].agentOptions.reasoningEffort, 'medium')
+  assert.equal(isEffortRefused('test|test|medium'), true, 'the refused combination is persisted')
+
+  const second = await runner.runMaintenancePass(ctx, { now: NOW + 3 * 60_000 })
+  assert.equal(second.applied, 1, JSON.stringify(second))
+  assert.equal(ctx.seen.created[1].agentOptions.reasoningEffort, 'low')
+})
+
+test('a review skips a previously refused effort before starting the child', async () => {
+  const binding = library('review-effort-skip'); put(binding)
+  state.updateSettings({ consolidationReasoningEffort: 'medium' })
+  markEffortRefused('test|test|medium')
+  const ctx = host({
+    llm: { resolveModelInfo: async () => ({ provider: 'test', id: 'test', reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'max' }] } }) },
+  })
+
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  assert.equal(ctx.seen.created[0].agentOptions.reasoningEffort, 'low')
+})
+
+test('a review configured with off omits the effort instead of turning reasoning back on', async () => {
+  const binding = library('review-off-unsupported'); put(binding)
+  state.updateSettings({ consolidationReasoningEffort: 'off' })
+  const ctx = host({
+    llm: { resolveModelInfo: async () => ({ provider: 'test', id: 'test', reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }] } }) },
+  })
+
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  assert.equal(Object.hasOwn(ctx.seen.created[0].agentOptions, 'reasoningEffort'), false)
+})
+
+test('a review configured with off keeps off when the model declares it', async () => {
+  const binding = library('review-off-supported'); put(binding)
+  state.updateSettings({ consolidationReasoningEffort: 'off' })
+  const ctx = host({
+    llm: { resolveModelInfo: async () => ({ provider: 'test', id: 'test', reasoning: { efforts: [{ id: 'off' }, { id: 'low' }] } }) },
+  })
+
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  assert.equal(ctx.seen.created[0].agentOptions.reasoningEffort, 'off')
+})
+
+test('a non-off review falls back to off instead of staying stuck when it is the only remaining effort', async () => {
+  const binding = library('review-off-fallback'); put(binding)
+  state.updateSettings({ consolidationReasoningEffort: 'medium' })
+  markEffortRefused('test|test|medium')
+  const ctx = host({
+    llm: { resolveModelInfo: async () => ({ provider: 'test', id: 'test', reasoning: { efforts: [{ id: 'off' }, { id: 'medium' }] } }) },
+  })
+
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  assert.equal(ctx.seen.created[0].agentOptions.reasoningEffort, 'off')
 })
 
 test('host create failures retain their stage, original call site and safe signature and retry without closing memory', async () => {

@@ -108,6 +108,8 @@ git -C "${HOST_SRC:?set HOST_SRC to the host checkout}" diff --stat dsh-v0.2.2-r
 `packages/session-query/session-query/src/**` 和 `packages/workspace/workspace/src/**`。
 检索清单应同时覆盖单层与嵌套的包目录，避免遗漏公开接口。
 
+**先确认构建产物与源码同代**：`lib/` 在宿主仓库里是忽略的构建产物。源码 checkout 可能已到新版本而 `lib/` 仍是上一版；此时 `apps/cli/lib/bin.js --version` 可能按 `package.json` 报新版本，但 Web 页面（如 `release.version`）仍自报旧构建。适配前用仓库要求的 Node（0.3.0-rc.3 为 24.22.3）和 pnpm 在宿主源码树执行 `pnpm run build:lib`，再核对 `apps/cli/lib/bin.js` 与 `packages/client/*/lib` 的 mtime；不要把“版本号对”当成“运行的是新构建”。
+
 再跑一次全量比对，确认上面这张清单没有漏掉真正改动的包：
 
 ```bash

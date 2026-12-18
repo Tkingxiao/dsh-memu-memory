@@ -89,4 +89,4 @@ node scripts/simulate-injection.mjs --turns 50 --tool-steps 9 --out logs/token-b
 
 [模拟器](../scripts/simulate-injection.mjs) 新增 `--tool-steps 0..40`（默认 0，保持旧模拟），长回合模式的 cooldown 设为 0 以便离线复现。输出新增 `token-budget.json`：每个回合的新投放估算、接纳/预留、语言桶及 unverified actual，报告汇总最高值与违规数。标记计数包含中途新增消息；这些都是 fixture 证据，真实 provider usage、运行中宿主 token 归因和实际节省率仍未验证。
 
-全包测试/50 条验收/`npm run check` 由集成阶段统一运行，本节的专属验证不能替代它们。没有自动安装、切换、发布或提交。
+全包测试/60 条验收/`npm run check` 由集成阶段统一运行，本节的专属验证不能替代它们。没有自动安装、切换、发布或提交。

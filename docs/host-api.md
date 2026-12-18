@@ -75,6 +75,7 @@ ctx.slots.inject(settings.section, ...)              // 设置页
 ctx.inject([sidebarRightTabs], ...) + ctx.slots.register({ name: sidebar.right.pane.tab, key })
 ```
 
+- 右侧栏 tab 的 `guide` 条目支持可选 `icon: ComponentType<IconProps>`：宿主 `GuideBody` 会绘制该组件（插件传 `GlyphStack` 内联 SVG，使用 `currentColor`）；缺省时宿主只画占位立方体，rc.3 的「更多」工具网格里看起来像空白。`icon` 必须随 tab 注册一起提供，不要只依赖宿主占位。
 - 客户端当前 session：`sidebar.right.pane.tab` body 的 `sessionId` prop；客户端会话列表：`ctx.sessions.list`（`ObservableSnapshot`）。
 - **库级授权回调（管理/standalone）**：宿主可提供 `c.connection.authorizeLibrary(req, { libraryId, operation })`。插件只接受严格的 `true`；缺失、`false`、非 `true` 或抛错都按 403 处理。嵌入式请求必须携带 `sessionId`，服务端用持久绑定的 `getSessionBinding(sessionId).libraryId` 与目标 `libraryId` 精确比较；显式 `libraryId`、URL、query 或客户端 token 都不是凭据。`operation` 目前为 `read`、`write`、`archive`、`delete`、`rename`、`restore`、`import`、`export`、`attachment.read`、`review.manage`。HTTP handler 先调用 `requestRejection(req)`；ZIP import 在迭代 request body / `importMediaStream` 前完成库授权。
 - `listReviews`/`resolveReview` 是双作用域端点。带私有 `libraryId` 时遵循同一 session/callback 约束；无 `libraryId`（全局审核队列）时：嵌入式请求（携带 `sessionId`）可读队列，但 `resolveReview` 写操作要求该 `sessionId` 存在且绑定仍然有效（空/悬空 sessionId 一律 403）；无 `sessionId` 的 standalone/管理请求必须通过 `authorizeLibrary(req, { libraryId: null, operation: 'review.manage' })`，宿主未实现该 operation 时 fail-closed（403）。`browseWall` 必须明确单库，不能无目标枚举私有库。
@@ -113,6 +114,14 @@ ctx.inject([sidebarRightTabs], ...) + ctx.slots.register({ name: sidebar.right.p
 
 现代宿主的 WebServer prefix 路由声明 `auth:'required'` 并复用 handler 第三个参数的已认证 peer；没有 peer 时才执行旧来源守卫。记忆工具向 `defineTool` 同时传 `host: 'independent'` 与旧名 `environment: 'independent'`。宿主编译器只保留识别的字段，记忆数据始终属于绑定会话。React 18/19 均在 peer 范围内，客户端继续使用宿主注入的 React；Session 种子核对脚本按实际导出选择旧 `Session.create` 或新 `Session.fromData`。具体构建、证据与未覆盖面统一见宿主台账。
 
+DSH `0.3.0-rc.3` 的窄 diff（相对 rc.2）主要集中在 computer-use、审批/提问 UI、原生工具注册表可选 `allow` 白名单、`working-directory-context` 可选 `required` 配置，以及 vendored Cordis 4.2.1 / Schemastery 3.20.1；插件直接使用的 `defineTool`/`tools.pre-execute`/`tools.guard`、`sessionQuery`、`subagents`、RPC 与 `settings.section`/`sidebarRightTabs` slot 未发生破坏性改名。rc.3 源码树若带有旧的 `lib/` 构建产物，`apps/cli/lib/bin.js --version` 可能按新 `package.json` 报 rc.3，而 Web 页面仍自报旧 rc.2 构建；必须先在宿主源码树用 Node 24.22.3 和仓库 pnpm 执行 `pnpm run build:lib` 再验证。
+
 客户端启动图由 `dsh.client` 的 `platform`、`inject` 与 `immediately` 声明控制；`inject` 中没有启动图行的包会被忽略，不是错误。当前构建与逐版本核对以宿主台账为准。
+
+### 6.10 工具执行前钩子与能力探测（1.6.0）
+
+在已核对的 DSH `0.3.0-rc.2` 与 `0.3.0-rc.3` 源码与运行进程中，工具执行管道公开 `tools/pre-execute` waterfall（参数 `exec` 含 `name`、`arguments`、`agent`、`signal`，`next()` 返回 `{kind:'allow'}` 或 `{kind:'deny',reason}`），并公开 `ctx.tools.guard(fn)` 同步单调守卫。`lib/outbound-guard.js` 不再仅凭通用的 `ctx.on` 判断 `pre-execute` 可用：`ctx.tools.guard` 存在时以它作为可靠同步主面，同时并行挂 `tools/pre-execute` 供异步模型复核；同一 execution 已经过 `pre-execute` 时后续 guard 跳过，避免重复判定。只有 `ctx.on` 而无 `guard` 的旧宿主仍挂 `pre-execute`；`guard` 存在但事件未实现时同步守护仍生效；两者都没有时才禁用并 `logger.warn`，不抛错、不阻断聊天、不改宿主源码。更早的宿主构建未经本轮逐一真机核对，按同一能力探测降级；不在代码里比较版本号。
+
+宿主事件形状核对：`user/message` 事件数据是带 `role`、`source`、`content`、`id` 的消息对象；`assistant/message` 数据为 `{turn,step,message,stream}`；`tool/call` 数据为 `{turn,step,callId,name,arguments}`；`tool/result` 数据为 `{turn,step,message}`。证据采集只取这些事件中的模型可见文本，不取推理流与工具入参。
 
 ---

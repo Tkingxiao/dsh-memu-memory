@@ -24,7 +24,8 @@
 | worker 实体确认 | `allowWorkerAssertion` 是预留开关，不应据此声称 worker 可以自动确认实体 | 如需启用，先更新 `docs/memory-semantics.md` §8.13 与 provisional 无边约束 |
 | 附件预览性能 | 按带图条目规模评估绑定查找与索引复用；优化必须保留每条目的可见会话授权 | 代表性带图数据与性能测量 |
 | 100k 端到端与缓存超限 | 已接快照分页、图谱概览/视口下推与流式rt；冷建仍需O(N+E)，真库写入仍整库JSON O(N)。大于单缓存预算会拒收并反复冷载，不能据合成热命中宣称整体达标 | `docs/scale-performance.md`、`docs/rt-index.md`、`docs/graph-scale.md`；最终同树完整service与写入实测 |
-| 预设工具面与 worker 限制 | 验证挂载预设后最终模型工具面与 `restrictWorkerTools` 的结果一致，而非仅检查工具注册表 | 自带工具的隔离示例预设；参见 `docs/host-api.md` §6.8 |
+| 预设工具面与 worker 限制 | fork 已在真实宿主按最终模型请求表核对（`scripts/check-fork-preset-live-host.mjs`：派生人格预设后只剩记忆工具 + 宿主程序入口）；worker 复用父预设，其最终请求表仍只按注册表与 restrict 结果推断，需要隔离示例预设再验证 | 自带工具的隔离示例预设；参见 `docs/host-api.md` §6.8 |
+| 宿主程序入口不进派生工具面 | `cua_run_code`（部分宿主还有 `run_code`）由宿主按 agent 作用域挂载，既不是预设行也不受 `tools.restrict()` 裁剪，派生 fork 一定看得到；执行层守卫同样按 agent 作用域查找，无法据此断言它们被拦。当前只靠任务书「只使用列出的工具」约束，并记 `CONSOLIDATION_DERIVED_FORK_HOST_ENTRY` 诊断 | 宿主提供隐藏/派生预设或按 agent 关闭程序入口的公开 API |
 
 ### 14.3 存量数据与实体修复
 

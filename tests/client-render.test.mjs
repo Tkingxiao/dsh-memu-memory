@@ -1585,6 +1585,12 @@ test('the memory tab is registered exactly once, with or without better-sidebar'
   globalThis.__dshMemuExports.apply(a.ctx)
   assert.equal(a.seen.native.length, 1, 'native tab registered when better-sidebar is absent')
   assert.equal(a.seen.better.length, 0)
+  const nativeGuide = a.seen.native[0].guide?.[0]
+  assert.equal(typeof nativeGuide?.icon, 'function', 'sidebar guide entry must provide its own glyph')
+  const iconTree = nativeGuide.icon({ size: 26 })
+  assert.equal(iconTree.type, 'svg', 'guide icon renders as inline SVG')
+  assert.equal(iconTree.props.width, 26, 'guide icon honors the host size')
+  assert.ok(iconTree.props.children?.length > 0, 'guide icon carries visible paths')
 
   // Installed up front: only its tab, otherwise the start list shows two.
   const b = appCtx(betterService())

@@ -69,11 +69,17 @@ test('toInputSchema lifts host required flags into a JSON Schema array', () => {
   assert.ok(recall, 'memu_private_recall must be part of the surface')
   const schema = port.toInputSchema(recall.parameters)
   assert.equal(schema.type, 'object')
-  assert.ok(Array.isArray(schema.required), 'required must be an array')
-  assert.ok(schema.required.includes('query'), 'query is a required parameter in the host DSL')
+  // action="timeline" takes no query, so the host schema keeps query optional;
+  // with no required fields left, toInputSchema may omit the required array.
+  assert.ok(schema.required === undefined || Array.isArray(schema.required), 'required must be absent or an array')
+  assert.equal((schema.required || []).includes('query'), false)
   assert.equal(schema.properties.query.type, 'string')
   // 宿主方言的 required 是属性上的布尔，不能漏进 JSON Schema。
   assert.equal(schema.properties.query.required, undefined, 'per-property required must not survive')
+  const remember = specs.find((spec) => spec.name === 'memu_private_remember')
+  const rememberSchema = port.toInputSchema(remember.parameters)
+  assert.ok(rememberSchema.required.includes('content'), 'required flags on other tools still lift')
+  assert.equal(rememberSchema.properties.content.required, undefined)
 })
 
 test('privateRecall serves an explicit library with no session at all', async () => {

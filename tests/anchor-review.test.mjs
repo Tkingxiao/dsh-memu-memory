@@ -161,6 +161,55 @@ test('disabled, busy and archived sessions do not call a model; failure backs of
   assert.equal(calls, 1)
 })
 
+test('orphaned internal consolidation bindings never trigger anchor review snapshots', async () => {
+  const binding = fixture('assert-internal', { entity: false })
+  const owner = state.getSessionBinding(binding.sessionId)
+  state.setSessionBinding(binding.sessionId, { useLibrary: false })
+  state.setSessionBinding('memu-consolidate-orphan', {
+    libraryId: owner.libraryId, scopeKey: owner.scopeKey, useLibrary: true, useGlobal: false,
+    memoryOwnerSessionId: binding.sessionId, anchorReviewRetryAt: new Date(NOW - 60_000).toISOString(),
+  })
+  let captured = 0, reviewed = 0
+  const result = await runAnchorReviewPass({}, { now: NOW,
+    capture: async () => { captured++; return { ok: true, events: [] } },
+    review: async () => { reviewed++; return { ok: true, results: [] } },
+  })
+  assert.equal(captured, 0, 'an internal worker with no live transcript is filtered before capture')
+  assert.equal(reviewed, 0)
+  assert.equal(result.reviewed, 0)
+})
+
+test('snapshot not-found retires the binding while a transient snapshot failure backs off', async () => {
+  const gone = fixture('assert-snapshot-gone')
+  let captures = 0
+  const goneCapture = async () => {
+    captures++
+    return { ok: false, reasonCode: 'observe-failed', error: `session "${gone.sessionId}" not found` }
+  }
+  await runAnchorReviewPass({}, { now: NOW, capture: goneCapture, review: async () => { throw new Error('must not call model') } })
+  const retired = state.getSessionBinding(gone.sessionId)
+  assert.equal(retired.sessionGone, true)
+  assert.equal(retired.lastAnchorReviewError, null)
+  assert.equal(retired.anchorReviewRetryAt, null)
+  assert.equal(retired.lastSleepError, null)
+  await runAnchorReviewPass({}, { now: NOW + 2 * 3_600_000, capture: goneCapture, review: async () => answer([]) })
+  assert.equal(captures, 1, 'a deleted conversation is not retried hourly')
+
+  const transient = fixture('assert-snapshot-transient')
+  let transientCaptures = 0
+  const transientCapture = async () => {
+    transientCaptures++
+    return { ok: false, reasonCode: 'observe-failed', error: 'host session lease unavailable' }
+  }
+  await runAnchorReviewPass({}, { now: NOW, capture: transientCapture, review: async () => answer([]) })
+  const backedOff = state.getSessionBinding(transient.sessionId)
+  assert.notEqual(backedOff.sessionGone, true)
+  assert.equal(backedOff.lastAnchorReviewError, 'observe-failed')
+  assert.ok(Date.parse(backedOff.anchorReviewRetryAt) > NOW)
+  await runAnchorReviewPass({}, { now: NOW + 60_000, capture: transientCapture, review: async () => answer([]) })
+  assert.equal(transientCaptures, 1, 'the hourly backoff suppresses an immediate retry')
+})
+
 test('manual dismiss and restore use evidence revisions and preserve the entity and memory bodies', () => {
   const binding = fixture('assert-manual')
   const args = { libraryId: binding.libraryId, entityId: binding.person.id }

@@ -14,7 +14,7 @@
   <a href="https://www.npmjs.com/package/dsh-memu-memory"><img alt="npm monthly downloads" src="https://img.shields.io/npm/dm/dsh-memu-memory?color=4d6bfe"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/npm/l/dsh-memu-memory?color=4d6bfe"></a>
   <a href="package.json"><img alt="DSH: 0.2.2 series and later" src="https://img.shields.io/badge/DSH-%E2%89%A50.2.2--0-4d6bfe"></a>
-  <a href="package.json"><img alt="Node: >=20.9" src="https://img.shields.io/badge/Node-%E2%89%A520.9-4d6bfe"></a>
+  <a href="package.json"><img alt="Node: >=22" src="https://img.shields.io/badge/Node-%E2%89%A522-4d6bfe"></a>
 </p>
 
 <p align="center">
@@ -29,7 +29,7 @@
 
 It is **local-first by default**. The default `agent` backend stores full text in JSON indexes and recalls lexically — no Python, no embedding service, no API key. The `api` backend switches recall to the optional, pinned MemU engine (vector search). MemU is a plugin for people who want it, not a requirement for the plugin to start.
 
-> **Version:** 1.5.4. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
+> **Version:** 1.6.0. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
 
 ## Screenshots
 
@@ -107,6 +107,28 @@ The default idle check starts after 45 minutes. Consolidation pauses for 60 minu
 
 When a live session falls behind its stored history, consolidation checks that both views belong to the requested session. A rejected log can be checked again immediately. Repeated checks of an unchanged session share a 60-second cache within the same storage service. If the host marks events as synthesized to close an interrupted turn, those events do not advance consolidation.
 
+### Raw evidence layer (1.6.0)
+
+Admitted native user messages, assistant text and tool-result text are also kept in an append-only
+per-library evidence store under `evidence/<libraryId>/`. Records are idempotent per host event,
+rotated by month/size, hash-covered by a manifest, included in backups, and still filtered by the
+existing channel / character / world / branch / `knownBy` boundaries when read. The plugin-injected
+memory blocks and synthetic context messages are never recorded as evidence. This layer is a
+side-channel only: `index/<libraryId>.json` remains the source of truth, and disabling
+`evidenceEnabled` stops new writes without touching existing memories. Configuration, retention and
+the per-work-package rollout ledger are in [memory enhancements](docs/memory-enhancements.md).
+
+On top of the evidence layer, 1.6.0 adds a deterministic working set of recent admitted dialogue
+(restored from the tail only after compaction/reinjection, privacy-filtered and budgeted inside the existing injection ceiling), a per-library presence/disclosure
+ledger, a pre-speak disclosure guard on recognized outbound tools (near-verbatim restricted-content
+check, audience-known exception, optional public-channel model review, a guaranteed synchronous
+`tools.guard` surface alongside a deduplicated `pre-execute` waterfall, and graceful degradation only
+when both are absent), a continuity header and opt-in refer-backs, timeline skeleton
+recall with evidence expansion, write-time evidence/taint verification, bounded attention weighting
+with opt-in soft fade, derived-summary staleness with version fallback, and default-off
+quote-grounded quick-signal annotations. All new settings are live-reloadable and resettable;
+evidence, ledger and quick-signal stores are sidecars and never replace the memory index.
+
 ## One WebUI
 
 The sidebar has exactly **one** entry: **MemU WebUI**. The memory wall and all settings live in the same navigation, with deep links such as `#/settings/memories`, `#/settings/folders` and `#/settings/stats`. The interface follows the browser locale (Chinese or English).
@@ -180,8 +202,8 @@ Updated defaults never overwrite custom text. The default-update notice remains 
 
 | | |
 |---|---|
-| DSH | Supports the 0.2.2 series and later, including the listed alpha and RC builds. Verified on `0.3.0-rc.2` in an isolated environment. See [the host ledger](docs/host-versions.md). |
-| Node.js | The plugin requires `>=20.9`. Your DSH runtime may require a newer version. DSH `0.3.0-rc.2` requires `^24.22.3` or `>=26.13.1`. |
+| DSH | Supports the 0.2.2 series and later, including the listed alpha and RC builds. Verified on `0.3.0-rc.3` in an isolated environment. See [the host ledger](docs/host-versions.md). |
+| Node.js | The plugin requires `>=22` (the bundled `tar` dependency does). Your DSH runtime may require a newer version. DSH `0.3.0-rc.3` requires `^24.22.3` or `>=26.13.1`. |
 | OS | Windows, macOS or Linux, wherever DSH's web host runs |
 | Optional engine | Python 3.11+ **only** if you choose the vector backend. The default backend needs no Python, no embedding service and no API key. |
 
@@ -374,7 +396,7 @@ the idle window starts from real message activity or the agent's return to idle.
 
 - **Host:** MemU uses public DSH extension points. Conversations expose 11 `memu_*` tools, with 17 definitions available in compatibility mode. Memories stay with the session when you switch execution hosts. React 18/19, the old memory URL and stored data migrations remain supported. Dated wake requires the full host scheduling service.
 - **dsh-fish:** When the consumer supplies Fish read-only projection v1 during first-step preparation, MemU skips an exact event-backed quote already shown in that same turn. Related events with their own source IDs remain eligible; the projection is transient and never stored as memory evidence. The existing connection, tool-approval and transfer confirmations remain Fish-owned.
-- **Verification:** On DSH `0.3.0-rc.2`, we checked settings, the sidebar, the new session prompt, the standalone WebUI and authenticated RPC. DeepSeek processed synthetic messages through both consolidation runners, including tool calls, verified writes and cursor advancement. A mock reproduced missing tools and parent chat continuations. SSH, desktop shells, physical phones and live Antigravity remain untested. See [the host ledger](docs/host-versions.md).
+- **Verification:** On DSH `0.3.0-rc.3` (source checkout rebuilt to rc.3), we checked bundle loading and dump-config, the shared settings `MemU 记忆` section, the standalone WebUI, authenticated RPC, and two headless mock-model turns (tool table, one guide delivery, memory anchor and evidence writes). The sidebar guide entry now supplies its own inline glyph. The rc.3 enhancement probe passed 9/9, the coordination probe 5/5, and the fork seed check PASS. Earlier rc.2 runs exercised real DeepSeek consolidation; semantic quality, SSH, desktop shells, physical phones and live Antigravity remain untested on rc.3. See [the host ledger](docs/host-versions.md).
 - **Recall quality:** the default backend is lexical. Semantic recall depends on the optional engine and the embedding model you choose; the plugin cannot improve a model it does not own. LongMemEval, long-running group-chat A/B and "human-likeness" scores have **not** been run — test counts are not a quality score. A clear lexical topic match can outweigh rank-flattened competitors; recognised transcript headers, repeated footers and response-style scaffolding is excluded from that dominance evidence, but arbitrary templates and languages are not semantically understood.
 - **No cloud sync, no accounts, no cross-device sync.** This is a local plugin with no server-side identity.
 - **Image boundaries:** the selected conversation/consolidation model must support image input. Missing receipt evidence, unavailable pixels, admission failure, or a single message exceeding eight distinct images leaves the range pending with diagnostics. The plugin never substitutes a fabricated caption for unseen pixels.
@@ -382,6 +404,7 @@ the idle window starts from real message activity or the agent's return to idle.
 - **Agent presets:** injection, guide delivery and the final tool list are separate integration checks. The plugin attaches injection listeners to the current agent context and supplies a conditional first-step `<memory-guide rules="…">` message. Tool availability depends on the preset declaration and host scope, so verify the actual request tool list in the target host. The plugin uses public extension points and does not edit preset files.
 - **Reused session ids in IM channels, and domain switches:** `dsh-channel` and similar surfaces reuse a deterministic id (`qq-dm-<uid>`) across restarts, and the host can re-create a same-id session with an empty transcript. The plugin compares the host session identity (`session.createdAt`; when the host does not expose it, a turn number back at 1 plus the first message id) against the stamp kept on the binding, and on a new incarnation it clears the previous incarnation's `guideRulesKey` / `anchorPushed` so the rules and the anchor are delivered again (1.4.1+). Before this, such a conversation could run its whole life without a `<memory-guide>` message. **Switching the memory domain** re-delivers too: the rules message, the anchor, today's anniversaries, open loops and the time-of-day line are all domain-filtered, so a domain change resets them and they are delivered again for the new domain. Guide delivery is also decoupled from recall: a recall exception no longer swallows the rules message.
 - **Lifecycle maintenance:** expired short-term drafts leave ordinary recall and can be archived after their retention period once any open commitment is resolved; the body is retained. Open commitments and ended validity windows can enter independent maintenance review. Automatic closure requires explicit user-source evidence and revision checks; a passed deadline alone does not establish whether a promise was kept.
+- **Background-work robustness:** global curation marks a deleted conversation `sessionGone` and skips it instead of failing the whole batch; automatic curation advances its schedule only after a job succeeds; maintenance review shares the consolidation effort-refusal table and steps down a rejected effort; reviewer output tolerates code fences and surrounding prose, and malformed JSON gets one format-correction retry within the same time budget; large remote commits are split and the engine is asked to embed at most 10 inputs per request. Diagnostic health ignores stale failures from deleted conversations and orphaned internal workers, and RPC health counts only failures from the last 24 hours while keeping older records in the list; anchor review retires a binding the host reports missing instead of retrying it hourly. `tar` 8.0.5 is bundled, so Node ≥22 is required.
 - **Coding consolidation detail:** the fork seed keeps every coding turn that touched a tool (up to 120 turns, default 60), 2,200 chars of a tool result and 1,000 chars of call arguments; the worker path's turn-log keeps 600-char tool lines and 400-char arguments (default 160/120), and the turn-log-off fallback compaction keeps 1,400/700 (default 400/300). RP/general keep their original caps, and the 500-event window, 12k per-message text and 4,000-char per-record limits still bound everything.
 - **Consolidation worker (C 包, 2026-10-30).** An idle or manual pass now works from a *fixed snapshot*: it takes the public `sessionQuery.observeSession()` lease (falling back to `readSession()` when the host offers no lease), cuts at the last complete `turn/end`, and drops unpaired tool calls and half steps — a live transcript whose last turn is still open is **deferred**, never consolidated. A job is settled only by a structured completion receipt that is cross-checked against the library index (an id the library does not contain is not a success, and a rewrite of an existing id counts as an update, not a new memory). Checked / pending / in-flight ranges and a lease are persisted separately in `consolidation.json`, so a crash, a timeout or a failed turn leaves the range pending instead of looking consolidated. **Limits:** the worker still runs inside the parent preset's own system prompt — it receives an explicit "you are a background consolidation worker, not this character" brief, which reduces but does not remove persona carry-over, because the host has no public API to replace that prompt; and when the conversation's tool surface carries no `memu_private_remember` / `memu_private_update` (or exposes memory only through PTC), consolidation reports `unavailable` (`worker-tools-missing` / `worker-tools-ptc-only`) rather than forking a worker that could not write. The parent's library, scope, domain and memory context are re-checked before dispatch, on every worker tool call, and again before any result is credited.
 - **Consolidation coverage is conservative lexical evidence.** A matching date or a couple of shared terms does not prove a candidate was written. The local check also requires text coverage, retained characters/words and values, and matching clause polarity; uncertain candidates stay in carry. It can retain a paraphrase that was already saved, and it does not claim semantic equivalence.

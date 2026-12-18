@@ -57,7 +57,7 @@ test.after(async () => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
 })
 
-function ctxFor({ markers = false, mode = 'accept', onSpec = () => {} } = {}) {
+function ctxFor({ markers = false, mode = 'accept', onSpec = () => {}, sessions = ['s1'], gone = [] } = {}) {
   // markers: true → mock 带新版树内省方法（flat 探测命中）；false → 极简 mock
   //（只能靠 TypeError 回退兜底）。mode: 'accept' 两种形态都收；'reject-request'
   // 收 flat 拒 nested（老宿主）；'reject-flat' 收 nested 拒 flat（模拟探测失灵）。
@@ -88,20 +88,23 @@ function ctxFor({ markers = false, mode = 'accept', onSpec = () => {} } = {}) {
       if (name === 'subagents') return subagents
       if (name === 'sessionQuery') {
         return {
-          listSessions: async () => [{
-            header: { id: 's1', cwd: path.join(home, 'project'), createdAt: Date.now(), agentPreset: 'coding' },
+          listSessions: async () => sessions.map(id => ({
+            header: { id, cwd: path.join(home, 'project'), createdAt: Date.now(), agentPreset: 'coding' },
             live: false,
             persisted: true,
-          }],
+          })),
           readTitleSnapshots: async () => [],
-          readSession: async () => ({
-            session: { id: 's1', cwd: path.join(home, 'project'), agentPreset: 'coding' },
-            inheritedEventCount: 0,
-            events: [
-              { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'I prefer conclusions first.' }] } },
-              { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } },
-            ],
-          }),
+          readSession: async (id) => {
+            if (gone.includes(id)) throw new Error(`session "${id}" not found`)
+            return {
+              session: { id, cwd: path.join(home, 'project'), agentPreset: 'coding' },
+              inheritedEventCount: 0,
+              events: [
+                { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'I prefer conclusions first.' }] } },
+                { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Understood.' }] } } },
+              ],
+            }
+          },
         }
       }
       return undefined
@@ -188,4 +191,16 @@ test('a non-TypeError failure is not retried and lands in activity.jsonl', async
   const events = activityLog.listEvents({ kind: 'curate', limit: 10 })
   const failure = events.find((entry) => entry.ok === false && /provider spawn is not registered/.test(entry.message || ''))
   assert.ok(failure, 'the failure is recorded in activity.jsonl, not only in the in-memory job')
+})
+
+test('a deleted source session is marked gone and skipped while the rest still curates', async () => {
+  const state = await import('../lib/state.js')
+  state.ensureSession('gone-session', { cwd: path.join(home, 'project'), agentPreset: 'coding' })
+  const ctx = ctxFor({ sessions: ['s1', 'gone-session'], gone: ['gone-session'] })
+  const queued = startGlobalCuration(ctx, { sessionIds: ['gone-session', 's1'], parentSessionId: 'parent' })
+  const job = await waitJob(queued.id)
+  assert.equal(job.status, 'completed', job.error || '')
+  assert.equal(state.getSessionBinding('gone-session').sessionGone, true)
+  assert.equal(ctx.calls.length, 1, 'the readable session still reaches the curator')
+  assert.ok(!JSON.stringify(ctx.calls[0]).includes('gone-session'), 'the deleted session is not sent to the curator')
 })

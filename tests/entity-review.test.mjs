@@ -117,6 +117,20 @@ test('disabled, running, recently active and archived sessions never dispatch ba
   assert.ok(active.libraryId && disabled.libraryId)
 })
 
+test('orphaned internal consolidation bindings never dispatch entity review', async () => {
+  const owner = fixture('auto-internal-owner')
+  const ownerBinding = state.getSessionBinding(owner.sessionId)
+  state.setSessionBinding(owner.sessionId, { useLibrary: false })
+  state.setSessionBinding('memu-consolidate-orphan', {
+    libraryId: ownerBinding.libraryId, scopeKey: ownerBinding.scopeKey, useLibrary: true, useGlobal: false,
+    memoryOwnerSessionId: owner.sessionId, entityReviewRetryAt: new Date(now - 60_000).toISOString(),
+  })
+  let calls = 0
+  const result = await runEntityReviewPass({}, { now, request: async () => { calls++; return { ok: true, settled: true } } })
+  assert.equal(calls, 0)
+  assert.equal(result.ran, 0)
+})
+
 test('batch size and per-pass library budget bound automatic model work', async () => {
   const first = fixture('auto-budget-a'), second = fixture('auto-budget-b')
   for (let i = 0; i < 8; i++) graph.createEntity({ libraryId: first.libraryId, name: 'Harbor Lin Mian ' + i })

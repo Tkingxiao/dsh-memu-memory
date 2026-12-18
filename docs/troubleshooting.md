@@ -72,6 +72,8 @@ mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3
 图片说明带 QQ 号或发送指令 / 展开按钮方框 / 收起瞬间消失 → §3.56
 独立 MCP 导入缺宿主包 / 重复写入结果不清 → §3.59
 工具返回后重复召回或回复割裂 → §3.60
+全局提炼遇删会话整批失败 / 远程向量单批超限 → §3.61
+诊断长期 workers/rpc degraded、实体复核 observe-failed / 复查 JSON 解析失败 → §3.62
 ```
 
 ## 3. 出过的问题：症状 → 落点 → 守卫
@@ -336,7 +338,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **落点**：候选来自 `suggestEntityMerges`（纯读，同 `kind` + 包含/编辑距离，上限20）。未裁决项使用后台整理的模型、思考强度与执行器，沿用对应会话可见范围；有证据才合并/排除，不确定才 `hold`。人工操作仍须两次点击确认。合并改的是**指向**：来源实体的名字进别名（cap30，超出在回执里明说）、私有索引链接改指主节点、关系快照按端点对重键（冲突保留主节点侧）。**记忆正文与条数不变**，`docs/memory-semantics.md` §8.14 是口径；回执数字来自返回值。
 
-**整理提示额外工具。** `tools.restrict()` 裁剪继承工具，子会话自己注册的工具仍可能出现在模型请求里。`CONSOLIDATION_GUARDED_TOOLS` 会列出这些名称，表示 `tools.guard()` 已按当前任务禁止执行额外工具，整理继续。若要减少工具说明的 token，检查向子会话注册这些工具的预设或插件。没有可用的执行拦截时，`worker-tools-unfiltered` 会在派发前暂停并列出工具名。修复后可手动重试。旧版因此产生的暂停在升级后会重新检查。
+**整理提示额外工具。** `tools.restrict()` 裁剪继承工具，子会话自己注册的工具或根层包含仍可能出现在模型请求里。现在 fork 不再整份挂父预设：插件从父预设里只抽人格行，临时注册一个 `memu-fork-*` 预设，父预设的 bash / 文件 / 搜索 / jobs / cua 行根本不进子组合，创建返回后临时预设立即注销（预设名单前后一致）。派生不可用（宿主没有结构化定义表、父预设没有人格行、注册失败、拿不到注销函数）时退回原「挂父预设的 fork」。`CONSOLIDATION_DERIVED_FORK_UNSAFE` 表示派生 fork 的工具面仍然漏出非记忆工具或无法枚举，本次不派发、自动改走隔离 worker：仍有额外工具时把会话钉在 worker（`derived-fork-extra-tools`），只是验不出工具面时只回退一次（`derived-fork-unverified`）。宿主自己按 agent 作用域挂的程序入口（`cua_run_code`，部分宿主还有 `run_code`）不受预设与 restrict 影响，派生 fork 一定有它们，只记一条 `CONSOLIDATION_DERIVED_FORK_HOST_ENTRY` informational 诊断；任务书「只使用上面列出的工具」是实际约束。`CONSOLIDATION_GUARDED_TOOLS` 仍用于非派生 fork：列出被 `tools.guard()` 禁止执行的额外工具名称，若模型仍按继承上下文调用它们并让该 fork 回合 `blocked`，1.6.0 起插件会自动把同一窗口改用隔离 `worker` 重试，并为该会话记住自动回退。没有可用的执行拦截时，`worker-tools-unfiltered` 会在派发前暂停并列出工具名。修复后可手动重试。旧版因此产生的暂停与冻结快照在升级后会重新检查并自动恢复。
 
 **整理已检查但没有新增。** 无库变更时首选 `no_value`，也接受 200 字以内、以明确无新增结论结束的简短检查结果，如「已完成检查，本窗没有值得记录的新内容」。续聊、问题、引用示例或没有落库证据的写入声明不推进游标。
 
@@ -756,8 +758,9 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **守卫**：`effortRefusalOf(failure)` 从失败信息学习「provider|model|effort」，持久化到当前数据目录的 `effort-refusals.json`。最终路由（含 custom 回退）确定后，先应用显式档位，再删除已被拒绝的实际档位；`inherit` 带入的值也检查，不修改父会话 options。fork 与新 worker 共用此路径，失败 worker 退役后重新创建。
 拒绝表按文件惰性缓存，写入在锁内重读合并并原子替换；读错或坏格式不当作空表覆盖，写错保留内存待补写状态并告警，同键再次学习或下次查询时重试。干净缓存不重复读取或写入。新 provider/model/effort 组合仍可能首次失败后才学习。
+维护复查自 2026-12-16 起也读取同一拒绝表，并按配置/继承值 → `low/medium/high/max/minimal/off` → 省略的阶梯跳过已拒绝或不支持的档位；模型明确拒绝时把组合写回表并返回 `review-effort-refused`，下一次复查自动降档，不再整段卡在 `review-turn-failed`。`off` 同时作为非 off 配置的最后降档候选；用户显式选 `off` 时它是关闭推理的明确意图，模型未声明或拒绝就省略该档，不会擅自改成 `low`。
 学习同时清该快照的失败连击；冻结跳过日志带上 `lastError`，避免把配置不匹配误判为转录损坏。
-**守卫测试**：`tests/consolidation-fork.test.mjs` 覆盖 fork/worker 在 inherit/custom 回退下真正第二次完成、父 options 不变、跨进程重启读取、I/O 故障恢复、坏格式保护、home 隔离与双进程合并。
+**守卫测试**：`tests/consolidation-fork.test.mjs` 覆盖 fork/worker 在 inherit/custom 回退下真正第二次完成、父 options 不变、跨进程重启读取、I/O 故障恢复、坏格式保护、home 隔离与双进程合并；`tests/maintenance.test.mjs` 覆盖复查拒绝学习、下一轮降档与预先拒绝时跳过。
 **用户侧**：重启后下一次空闲扫描即自动解冻；或手动整理一次，或在 WebUI 把整理思考强度改成该模型支持的档位。
 
 ### 3.34 整理 fork 的工作目录失效与权限边界
@@ -1141,3 +1144,34 @@ MemU 1.5.1 会在当前回调中核对授权范围、会话、消息与批次编
 先对照子会话的 `request/header.tools`、模型返回的工具调用和库中实际落盘的 ID。宿主声明工具并不能证明中间适配器已转发。`dsh-agy-link@0.6.110` 的反向 MCP 桥接默认关闭。使用该路线时检查 `mcpBridge` 及 `mcpToolAllowlist` 是否允许记忆写入工具。也可以在记忆维护中指定支持工具的模型。插件不会自行更换服务商或提升权限。
 
 `tools-unavailable` 即使缺少任务 ID 也会保留为失败，有冲突的身份仍会拒绝。子会话未调用工具且续写父对话时不结算，也不认领并发写入。自动整理对缺工具的会话和路线组合暂停 24 小时。Antigravity 明确报告缺工具时，同一路线另暂停 6 小时。手动尝试可以复核修复结果，切换可用路线可继续处理。失败不推进游标。模型输出被截断时检查宿主的输出限制。`low` 是思考强度，无法保证输出长度。
+
+### 3.61 全局提炼遇已删会话整批失败、删会话仍被自动提炼、远程向量批量超限（2026-12-16）
+
+**症状**：全局提炼因一个已删除会话整批报错，或自动提炼持续选中已删除会话；远程 embedding 端点（如 DashScope/Qwen MaaS）在提交多条记忆时报 `batch size is invalid, it should not be larger than 10`。
+
+**落点与修复**：`cycle.js runCurationPass` 的候选过滤排除 `sessionGone`，并在任务真正成功后才推进 `lastCurateAt`（失败写 `curationRetryAt`，默认 30 分钟后重试）；`curator.js startGlobalCuration` 逐会话 `readSession`，确认会话不存在时标记 `sessionGone` 并跳过，其余会话照常提炼，临时读失败也不再把整批打断；`memu.js commit` 把 `recall_files` 按 3 个一组顺序提交并合并结果，同时远程 API 路由向引擎传 `MEMU_EMBED_BATCH_SIZE=10`（显式进程环境变量优先），由 MemU 自己按输入条数分片，覆盖单条长记忆被切成多段的情况。
+
+**守卫测试**：`tests/curator-contract.test.mjs` 覆盖删除会话标记并跳过、可读会话继续；`tests/cycle.test.mjs` 覆盖过滤 `sessionGone`、成功后推进/失败不推进时间表；`tests/memu-commit.test.mjs` 覆盖 7 条记录分 3 批合并、单批兼容和默认批量。`scripts/check-coordination-live-host.mjs` 在 DSH 0.2.2-rc.5 与 0.3.0-rc.2 的真实宿主进程中验证插件加载与公开服务；真实 web profile 的启动实测走隔离 home，不触碰生产记忆数据。
+
+**用户侧**：已删除会话会在下一次提炼中被跳过并停止参与自动提炼；失败后 30 分钟重试，不再等一个完整提炼周期。仍遇到单批超限时可在环境里显式设置 `MEMU_EMBED_BATCH_SIZE`（正整数）。`tar` 已升至 8.0.5，因此插件要求 Node ≥22。
+
+### 3.62 诊断长期 workers/rpc degraded、实体复核 observe-failed、复查 JSON 解析失败（2026-12-17）
+
+**症状**：底层记忆库、引擎和向量都正常，但诊断报告长期 `workers=degraded`；`state.json` 里大量 `lastSleepError` 属于已标记 `sessionGone` 的旧会话或 `memoryOwnerSessionId` 的内部子会话；`rpc=degraded` 却只在诊断环底部看到数天前旧插件版本的 RPC 错误；实体复核给大量旧会话留下 `lastAnchorReviewError=observe-failed` 并约每小时重试；修复思考强度拒绝后仍偶发 `MAINTENANCE_REVIEW_FAILED` 的 parse 阶段 `SyntaxError`（栈在 `maintenance-review.js` 的 `JSON.parse`）。
+
+**落点与修复**：`cycle.js` 的 `sessionGone` 分支改为清空 `lastSleepError`，`environment-check.js reportState` 不再把 `sessionGone` 或内部 worker 绑定的旧错误/旧 epoch 计入健康；`inbound.js` 在复活已删绑定时清掉这些旧字段。`state.js isInternalSessionBinding` 同时识别显式 `consolidationFork`、`memoryOwnerSessionId` 和内部 id 前缀，睡眠、自动提炼、实体复核、维护候选均据此过滤丢失 flag 的旧 fork。`auto-link/review.js` 对快照的 session-not-found 标记 `sessionGone` 并清除重试/错误字段；临时租约失败仍按小时退避。`maintenance-review.js parseMaintenanceReview` 容忍围栏和前后说明，并在同一个超时预算内对非法 schema/JSON 重试一次格式纠正；第二次仍失败才保留原诊断。`collectDiagnosticReport` 的 RPC 健康只按最近 24 小时内的 `RPC_HANDLER_FAILED` 降级，旧记录保留在诊断列表并计入 `historicalFailures`。`cycle.js` 的禁用库判定改用 `effectiveScope`，跳过并清理旧的策略错误，不再把“私有记忆已禁用”记为整理失败。
+
+**守卫**：`tests/cycle.test.mjs` 覆盖已删会话不保留错误、文件夹禁用策略清理旧错；`tests/anchor-review.test.mjs` 与 `tests/entity-review.test.mjs` 覆盖遗留内部 worker 过滤、快照 not-found 退役与临时失败退避；`tests/diagnostic-report.test.mjs` 覆盖已删/内部绑定不顶住 workers 健康；`tests/diagnostic-wiring.test.mjs` 覆盖超过 24 小时的 RPC 错误不降级但仍保留；`tests/maintenance.test.mjs` 覆盖围栏/前后说明解析和畸形首次回复的单次纠错成功。`tests/binding-diagnostics.test.mjs` 固化新增代码后的运行时状态行号。
+
+**用户侧**：新版本加载后，旧已删会话与遗留内部 worker 的计数不再使 `workers` 变黄；真实仍在活动会话上的 `lastSleepError` 和最近 24 小时 RPC 故障仍会如实报告。旧 `lastRecallError` 与过时 RPC 记录仍可在诊断列表中查看，不等于当前召回/通信失败。
+
+### 3.63 记忆能力增强（1.6.0）常见症状与守卫
+
+- **证据目录不增长 / 时间线没有原话**：先确认会话已绑定私库且 `evidenceEnabled !== false`；只有宿主已准入的原生 `user/message`（`source.kind === 'user'` 且通过 `integrationHumanAllowed`）、assistant 文本与 `tool/result` 文本会入库，插件注入消息与合成上下文按设计不入证据。写入失败 fail-open，诊断码 `EVIDENCE_APPEND_FAILED`，不阻断聊天。
+- **工作集块没出现**：普通回合不注入是修复后的正常行为，只在压缩/重建触发 `reinjectPending` 时补齐；首轮或证据层无历史时也为空；必须已有本会话已持久化的先前 user/assistant 证据且排除本步 decision 消息后仍有内容；预算不足或开关 `workingSetEnabled=false` 也省略；异常留 `WORKING_SET_FAILED` 诊断，不影响锚点/召回。
+- **发送前守护没拦截 / 误拦**：确认宿主公开了 `tools/pre-execute` 或 `ctx.tools.guard`（缺失会警告并禁用；两者都有时都会注册，同一调用只判定一次）；工具名需被识别（默认含 `qq_send`/`send_message` 等，可用 `outboundGuardTools` 追加）。默认只对受限记忆（secret/never_say/only_if_asked/带第三方 context）的近逐字覆盖拦截；同作用域普通对话证据绝不自动当秘密源，`outboundGuardEvidence` 默认关且开启也只检查带受限/隐藏/保密标记的证据。受众被账本证明已知则放行；拒绝理由固定不含秘密，审计只记分数/决策；异常 fail-open，公开渠道模型复核失败按配置 fail-closed。
+- **时间线返回 MEMORY_CHANGED**：翻页期间库索引或证据清单变化，游标 revision 失效，从第一页重读；`action:"timeline"` 的骨架不含正文，展开用精确 id 读取或 `action:"evidence"`。
+- **写入被拒 QUOTE_NOT_FOUND / ASSISTANT_ECHO_REJECTED**：证据层已有本会话记录时，引用片段必须能在证据原文归一化匹配，匹配范围是新近 2,000 条而非最旧一页；助手消息不能记成用户事实，改用 `source=assistant_said`/`inferred`。外部工具回合污点导致 `source_kind` 降为 `inferred` 时，需用户同/下一回合明确确认才可记 `user_said`；`memu_private_recall` 等只读记忆查询，以及已核实全部来自用户逐字原话的引用，不会被该污点降级。旧库/无证据记录时这些证据项保持中性。
+- **派生摘要不注入**：证据被归档/隐藏/删除/取代/过期或上下文/披露收紧后，关系快照读取会重算并回退有效旧版或隐藏；`stale=true` / `injectable=false` 的条目退出召回与注入。正文与历史不会被删除。
+- **软淡化没有生效**：`retentionSoftFade` 默认 false；开启后仅到期 short_term 且非未结承诺/开放事项会变 `faded`，不参与自动注入/锚点，显式高相关只在末尾并标「已淡化」；晋升/再激活恢复 active。
+- **即时信号没有调用模型**：`quickSignalsEnabled` 默认 false；开启后还需集成层通过 `setQuickSignalsModelCall` 注入模型 runner；未注入会以 `model-unavailable` 跳过。预算/间隔/每分钟/每日上限跳过时保留队列，模型超时/非法输出无操作；标注只写 `quick-signals/` 侧车，不创建记忆。

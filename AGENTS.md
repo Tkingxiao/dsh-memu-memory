@@ -2,7 +2,7 @@
 
 给**改这个仓库的人和 agent** 的**索引**：只答「去哪份文件找」。细节全在 `docs/`，本文件刻意短。
 
-仓库事实：纯 JS、ESM、**只有一个构建步骤**——图谱引擎 bundle（改 `lib/webui/graph-view.js` 必须 `npm run build:graph`，浏览器加载的是产物不是源码）；文本统一使用 UTF-8 / CRLF，遵循 `.editorconfig` 与 `.gitattributes`；全量测试 + 验收 50 条（均由脚本核对）；版本见 `package.json`；MIT。
+仓库事实：纯 JS、ESM、**只有一个构建步骤**——图谱引擎 bundle（改 `lib/webui/graph-view.js` 必须 `npm run build:graph`，浏览器加载的是产物不是源码）；文本统一使用 UTF-8 / CRLF，遵循 `.editorconfig` 与 `.gitattributes`；全量测试 + 验收 60 条（均由脚本核对）；版本见 `package.json`；MIT。
 
 包名为 `dsh-memu-memory`。旧 `/dsh-memu` 路由兼容正式前缀；缺少新 `state.json` 时沿用旧数据目录，不自动搬迁。记忆墙与设置使用同一 WebUI 入口。整理失败须退避重试，不记为完成。能力与限制见 `README.md`。
 
@@ -72,7 +72,7 @@ WebUI 开着 GPU 占用高 / 时钟钉高档 → T3.28
 ```bash
 node --check lib/<改过的文件>.js     # 语法（源码是 ESM，别用 require 试）
 npm test                             # 全量；真实引擎用例默认跳过
-node scripts/acceptance-local.mjs    # 50/50
+node scripts/acceptance-local.mjs    # 60/60
 npm run check                        # node --check + i18n + package.json + 文档预算 + 图谱 bundle 漂移
 ```
 
@@ -94,6 +94,7 @@ npm run check                        # node --check + i18n + package.json + 文�
 | `docs/pending-work.md` | §14 推迟项台账：有效限制、未验证边界及其前置条件 |
 | `docs/scale-performance.md` | P1 只读索引、派生缓存/回退、规模脚本与 1k–100k 测量证据及未达标边界 |
 | `docs/token-budget.md` | 同 turn 共享注入预算、整请求 usage 与记忆块估算边界、worker 域内系数及验证 |
+| `docs/memory-enhancements.md` | 记忆能力优化（1.6.0）工作包状态、配置键、旁路存储与回滚说明 |
 | `docs/client-conventions.md` | §7：两个壳一份实现、颜色 token、控件纪律、数据与刷新、文案与结构、图谱工作台（§7.6）、合成负载（§7.7） |
 | `docs/memory-semantics.md` | §8：三层、写入规则、全局记忆、注入（含预设会话首步 `<memory-guide>` 一次性投放）、提示词管理 |
 | `docs/env-and-commands.md` | §9：Windows 命令环境、CRLF 规范、本地 link、引擎安装与回滚、本地向量受管运行时的安装/状态命令（§9.5）、MemU CLI 事实 |

@@ -267,6 +267,30 @@ test('stored binding strings never acquire a fabricated export stack, while stru
   assert.ok(!report.text.includes('environment-check.js:'))
 })
 
+test('deleted and internal worker bindings do not pin workers health with stale errors', () => {
+  writeJson('state.json', { settings: {}, libraries: {}, sessions: {
+    deleted: { sessionGone: true, lastSleepError: 'session "deleted" not found', lastRecallError: 'old recall error', workerEpoch: {} },
+    fork: { memoryOwnerSessionId: 'owner', lastSleepError: 'old worker sleep error', lastRecallError: 'old worker recall error' },
+    'memu-consolidate-orphan': { lastSleepError: 'orphan worker sleep error' },
+    live: { lastSleepError: 'still failing', lastRecallError: 'recall failed' },
+  } })
+  let report = environment.collectDiagnosticReport()
+  assert.equal(report.components.state.evidence.consolidationFailures, 1)
+  assert.equal(report.components.state.evidence.recallFailures, 1)
+  assert.equal(report.components.state.evidence.workerEpochs, 0, 'worker epochs on deleted bindings are not live workers')
+  assert.equal(report.components.state.evidence.recentFailures.length, 2)
+
+  writeJson('state.json', { settings: {}, libraries: {}, sessions: {
+    deleted: { sessionGone: true, lastSleepError: 'session "deleted" not found' },
+    fork: { memoryOwnerSessionId: 'owner', lastSleepError: 'old worker sleep error' },
+    'memu-consolidate-orphan': { lastSleepError: 'orphan worker sleep error' },
+  } })
+  report = environment.collectDiagnosticReport()
+  assert.equal(report.components.state.evidence.consolidationFailures, 0)
+  assert.equal(report.components.state.evidence.recentFailures.length, 0)
+  assert.notEqual(report.components.workers.status, 'degraded')
+})
+
 test('known failure layers, correlation and dedupe retain the latest context', () => {
   const error = Object.assign(new Error('worker timeout'), { code: 'LOCAL_VECTOR_WORKER_TIMEOUT' })
   const first = diagnostics.recordErrorDiagnostic(error, { operation: 'embed', correlationId: 'turn-one', context: { sessionId: 'original-session-id', route: 'managed-local' } })

@@ -55,12 +55,35 @@ const SAMPLE = {
   retentionVectorPruneEnabled: false,
   retentionVectorKeepGenerations: 3,
   retentionVectorDays: 14,
+  evidenceEnabled: false,
+  evidenceRetentionDays: 30,
+  evidenceMaxTextChars: 4000,
+  evidenceMaxSegmentMB: 8,
+  workingSetEnabled: false,
+  workingSetTokens: 180,
+  socialLedgerEnabled: false,
+  socialLedgerRetentionDays: 30,
+  outboundGuardEnabled: false,
+  outboundGuardCodeGuard: false,
+  outboundGuardModelReview: 'public-only',
+  outboundGuardThreshold: 0.8,
+  outboundGuardPublicFailClosed: false,
+  outboundGuardTools: ['custom_send'],
+  outboundGuardEvidence: true,
+  retentionSoftFade: true,
+  quickSignalsEnabled: true,
+  quickSignalsDailyCap: 50,
+  quickSignalsMinIntervalSec: 10,
+  quickSignalsModel: 'provider/model',
+  continuityEnabled: false,
+  referBackEnabled: true,
 }
 
 test('each new setting is writable through setSettings', async () => {
   for (const [key, value] of Object.entries(SAMPLE)) {
     const saved = await rpc.dispatch({}, 'setSettings', { patch: { [key]: value } })
-    assert.equal(saved[key], value, key + ' must survive the setSettings allowlist')
+    if (Array.isArray(value)) assert.deepEqual(saved[key], value, key + ' must survive the setSettings allowlist')
+    else assert.equal(saved[key], value, key + ' must survive the setSettings allowlist')
   }
 })
 
