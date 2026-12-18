@@ -18,6 +18,8 @@
 
 结构契约：`.dshm-root > .dshm-shell > (.dshm-nav + .dshm-page)`；导航含 `.dshm-brand` / `.dshm-nav-ind`（`translateY(page * (38+4))`）/ `.dshm-nav-item`；页面含 `.dshm-head`（`.dshm-overline` + `.dshm-h1` + `.dshm-desc`）。`@container` 在 620px 以下把左导航塌成横向标签。
 
+**窄屏层（手机）= 一套原生 App 规格，不是把桌面版压窄**：写在 `UI_CSS` 末尾、只存在于 `@container (max-width:620px/430px)` 里，选择器统一用 `:is(.dshm-root.dshm-root,.dshm-tab.dshm-tab)`——`.dshm-root.dshm-root` 用来压过独立壳的 `html[data-standalone] …`（b+1 相同、c 更大，否则内边距/高度会被壳规则抢回桌面值）；`.dshm-tab.dshm-tab` 让侧边栏 `MemoryTab`（它没有 `.dshm-root` 包裹，自带 `container-type:inline-size`）用同一套规则。`@container` 不能查询容器自身，所以 `.dshm-root` 自己的内边距只能借 `@media`。要点：导航变单行、可横向滑动的实心胶囊标签条（吸顶、无 `backdrop-filter`——常驻模糊违反 §7. 的空闲合成约束）；`Field` 翻成「标签在上、控件满宽」，带开关的行走左右两端对齐；输入/下拉 44px、按钮 ≥42px、开关用伪元素把热区扩到 44px；卡片右侧批量操作整行下移、三个以上排两列；记忆墙单列；详情抽屉从右侧改为**底部弹出面板**（圆角 + 把手 + 吸底操作栏）；关系图谱顶栏按 `order` 收成三行、控件 38px。新增 `dshm-field` / `dshm-seg` / `dshm-seg-group` / `dshm-inline-form` / `dshm-tab-top` 类名只是给窄屏 CSS 一个抓手，宽屏外观不变。
+
 MemU 存储模式、自动安装、Python 包索引、引擎下载源、自定义 uv / CPython 镜像和「允许镜像提供最新版本」统一放在 **MemU 引擎** 页，不在记忆设置页重复。镜像最新版本默认开启，缺字段按开启显示，已有明确关闭的值保留；保存继续复用同一个 `setSetting` / `flushSettings` 链路。
 
 记忆设置的「会话与界面」「集成」「内部策略（只读）」与其他设置组保持同级；`settingsGroup` 的网格只承载本组字段或说明，不嵌入其他 `Section`。结构回归核对各组字段归属，桌面浏览器另核对同宽对齐、行内溢出与即时保存，避免括号闭合错误把分组挤进双列单元格。

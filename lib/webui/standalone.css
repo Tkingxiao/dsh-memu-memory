@@ -1136,13 +1136,45 @@ html[data-standalone] .dshm-wall-graph {
   html[data-standalone] .dshm-page { max-width: none; }
 }
 @media (max-width: 620px) {
-  html[data-standalone] .dshm-nav {
-    position: static;
-    padding: 8px;
-    border-radius: 16px;
+  /* 手机壳：顶栏变成通栏 App Bar，底栏收起，内容区让给记忆页。
+     标签条由 UI_CSS 的容器查询改成吸顶横向滚动，这里只补它相对顶栏的偏移。 */
+  .topbar {
+    top: 0;
+    width: 100%;
+    margin-top: 0;
+    padding: 7px 10px;
+    min-height: 56px;
+    gap: 10px;
+    border: 0;
+    border-bottom: 1px solid var(--dshm-line);
+    border-radius: 0;
+    box-shadow: none;
   }
-  html[data-standalone] .dshm-h1 { font-size: 24px; }
-  html[data-standalone] .dshm-card { padding: 16px !important; border-radius: 16px !important; }
+  body[data-scrolled="true"] .topbar {
+    box-shadow: 0 18px 40px -32px rgba(10, 28, 23, .5);
+  }
+  .brand-icon { width: 32px; height: 32px; border-radius: 10px; }
+  .brand-icon svg { width: 26px; height: 26px; }
+  .brand-name { font-size: 13px; }
+  .brand-sub { display: none; }
+  .topbar-actions { margin-left: auto; gap: 7px; }
+  .icon-btn { height: 40px; min-width: 40px; border-radius: 13px; }
+  .stage { padding: 8px 12px calc(26px + env(safe-area-inset-bottom, 0px)); }
+  .foot { display: none; }
+  html[data-standalone] .dshm-root .dshm-nav {
+    position: sticky;
+    top: calc(56px + env(safe-area-inset-top, 0px));
+    width: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
+  }
+  html[data-standalone] .dshm-h1 { font-size: 22px; }
+  html[data-standalone] .dshm-card { padding: 16px !important; border-radius: 18px !important; }
+  html[data-standalone]:has(.dshm-root.is-graph-wide) .stage { padding: 8px 8px 12px; }
+  html[data-standalone] .dshm-root.is-graph-wide .dshm-gs { height: calc(100dvh - 120px); min-height: 420px; }
   .boot-card { padding: 24px 26px 20px; }
 }
 @media (prefers-reduced-motion: reduce) {
