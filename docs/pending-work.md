@@ -26,6 +26,8 @@
 | 100k 端到端与缓存超限 | 已接快照分页、图谱概览/视口下推与流式rt；冷建仍需O(N+E)，真库写入仍整库JSON O(N)。大于单缓存预算会拒收并反复冷载，不能据合成热命中宣称整体达标 | `docs/scale-performance.md`、`docs/rt-index.md`、`docs/graph-scale.md`；最终同树完整service与写入实测 |
 | 预设工具面与 worker 限制 | fork 已在真实宿主按最终模型请求表核对（`scripts/check-fork-preset-live-host.mjs`：派生人格预设后只剩记忆工具 + 宿主程序入口）；worker 复用父预设，其最终请求表仍只按注册表与 restrict 结果推断，需要隔离示例预设再验证 | 自带工具的隔离示例预设；参见 `docs/host-api.md` §6.8 |
 | 宿主程序入口不进派生工具面 | `cua_run_code`（部分宿主还有 `run_code`）由宿主按 agent 作用域挂载，既不是预设行也不受 `tools.restrict()` 裁剪，派生 fork 一定看得到；执行层守卫同样按 agent 作用域查找，无法据此断言它们被拦。当前只靠任务书「只使用列出的工具」约束，并记 `CONSOLIDATION_DERIVED_FORK_HOST_ENTRY` 诊断 | 宿主提供隐藏/派生预设或按 agent 关闭程序入口的公开 API |
+| 外发守护同步路径的覆盖面 | 宿主只提供 `ctx.tools.guard` 时，那条回调是同步的，只能做「受限来源代码比对」；`outboundGuardEvidence` 与公开渠道模型复核需要 `tools/pre-execute`。启用那两项而只有 guard 时只打一条 warn，不代表全量守护已生效 | 宿主提供同步可用的证据/复核接口，或统一到 `tools/pre-execute` |
+| 本地向量启动自检与已装 profile 不一致 | 启动复用检查（`inspectPlan` deep）判不存在时反复记 `LOCAL_VECTOR_RUNTIME_ABSENT`（`alert:true`），而同一份报告里组件证据显示 runtime 已装、模型/库齐全，只带 `manifestMetadataDrift: ["sources"]`；成功健康检查才自动清告警 | 需要复现环境导出 `plan.errors`，或在自检里补更细的校验项诊断 |
 
 ### 14.3 存量数据与实体修复
 

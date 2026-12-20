@@ -41,7 +41,9 @@ function makeBinding(tag, context = { channelId: 'room-1', characterId: 'char-1'
 test('outbound tool classification and public channel detection', () => {
   assert.equal(guard.classifyOutboundTool('qq_send', { text: 'hi' }).recognized, true)
   assert.equal(guard.classifyOutboundTool('qq_send', { text: 'hi' }).channel, 'non-public')
-  assert.equal(guard.classifyOutboundTool('qq_send', { text: 'hi', isGroup: true }).channel, 'public')
+  // 群聊是独立一档：不是公开发布（否则会跳过受众已知放行、并误触发公开模型复核）。
+  assert.equal(guard.classifyOutboundTool('qq_send', { text: 'hi', isGroup: true }).channel, 'group')
+  assert.equal(guard.classifyOutboundTool('qq_send', { text: 'hi', isGroup: true, visibility: 'public' }).channel, 'public')
   assert.equal(guard.classifyOutboundTool('publish_post', { text: 'hi' }).channel, 'public')
   assert.equal(guard.classifyOutboundTool('send_message', { text: 'hi' }).recognized, true)
   assert.equal(guard.classifyOutboundTool('custom_deliver', { text: 'hi' }, { outboundGuardTools: ['custom_deliver'] }).recognized, true)
@@ -61,6 +63,35 @@ test('near-verbatim coverage normalizes width, whitespace and punctuation, and i
   assert.ok(paraphrase < 0.72, String(paraphrase))
   assert.equal(guard.containmentScore('完全不同语言的句子 with no overlap', SECRET), 0)
   assert.equal(guard.containmentScore('abc', 'abc'), 0) // 太短不参与，避免误伤短语
+})
+
+test('a short everyday reply that repeats a phrase from a long memory is not treated as a leak', async () => {
+  const { binding } = makeBinding('short-draft')
+  const long = '今天下午我们去公园看了花，然后顺路买了点水果，晚上回家做饭。'.repeat(6)
+  seed(binding.libraryId, 'mem-long', { domain: memory.domainOf(binding), content: long, visibility: 'secret' })
+  // 9 个字的正常回复，正好是长记忆里的一个片段。旧算法用「命中 ÷ 草稿 trigram」，
+  // 短草稿分母只有 7，分数直接顶到 1，把日常发言当泄密。
+  const draft = '今天下午我们去公园'
+  assert.ok(guard.containmentScore(draft, long) < 0.72, String(guard.containmentScore(draft, long)))
+  const result = await guard.checkOutbound({
+    toolName: 'qq_send', args: { isGroup: true, text: draft },
+    binding, libraryId: binding.libraryId, settings: state.getSettings(),
+  })
+  assert.equal(result.decision, 'allow')
+})
+
+test('a group send keeps the audience check but never enters the public model review', async () => {
+  const { binding } = makeBinding('group-review')
+  seed(binding.libraryId, 'mem-group', { domain: memory.domainOf(binding), content: 'ordinary long memory text that is not secret at all', visibility: 'secret' })
+  let reviewed = 0
+  const result = await guard.checkOutbound({
+    toolName: 'qq_send', args: { isGroup: true, text: '群里的普通发言，和大家打个招呼，今天过得不错。' },
+    binding, libraryId: binding.libraryId,
+    settings: { ...state.getSettings(), outboundGuardModelReview: 'public-only' },
+    reviewer: () => { reviewed += 1; return { decision: 'withhold', reason: 'should not be consulted' } },
+  })
+  assert.equal(result.decision, 'allow')
+  assert.equal(reviewed, 0, 'a group chat is not a public broadcast; the public reviewer must stay out of it')
 })
 
 test('blocking a restricted memory draft returns a fixed reason without leaking the secret', async () => {
@@ -212,6 +243,12 @@ test('host hook registration probes pre-execute, falls back to guard, and degrad
   const reason = guarded({ name: 'qq_send', arguments: { text: SECRET }, agent: exec.agent })
   assert.match(String(reason), /受限来源/)
   assert.equal(guarded({ name: 'read_file', arguments: {}, agent: exec.agent }), undefined)
+  // 同步路径放行也要计数：只记拦截会让 stats 与 pre-execute 路径对不上。
+  const beforeAllow = guard.outboundGuardStats()
+  assert.equal(guarded({ name: 'qq_send', arguments: { text: 'ordinary unrelated greeting' }, agent: exec.agent }), undefined)
+  const afterAllow = guard.outboundGuardStats()
+  assert.equal(afterAllow.checked - beforeAllow.checked, 1, 'a sync-path allow was not counted')
+  assert.equal(afterAllow.allowed - beforeAllow.allowed, 1, 'a sync-path allow was not counted as allowed')
   viaGuard()
 
   const noneLogs = []

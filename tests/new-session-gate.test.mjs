@@ -189,11 +189,23 @@ function renderGate(promptState, opts) {
 
 // First pass renders nothing (no prompt yet), the mount effect fetches the state,
 // the second pass renders the dialog with whatever the effect decided.
+const preAnswer = []
 async function settle(element) {
   const first = paint(element)
   await tick()
   await tick()
-  return { first, tree: paint(element) }
+  const tree = paint(element)
+  // 弹窗一出现就会把两层压到「关闭」（手机端弹窗可能被原生界面盖住，未作答不该
+  // 全开）。这条写入不属于"用户作答"，单独归档：否则每个用例的作答调用序列都会被
+  // 它顶掉一位。用户选「关闭」卡时不在这里——那时 setSessionScope 后面还有 setDomain。
+  // 只有"真的弹出了对话框"才会有这条默认关闭写入；静默套用「记住的选择」不算。
+  const last = calls[calls.length - 1]
+  if (tree && last?.endpoint === 'setSessionScope' && last.payload?.useLibrary === false && last.payload?.useGlobal === false) {
+    const previous = calls[calls.length - 2]
+    const start = previous?.endpoint === 'initSession' && previous.payload?.createLibrary === false ? calls.length - 2 : calls.length - 1
+    preAnswer.push(...calls.splice(start, calls.length - start))
+  }
+  return { first, tree, preAnswer }
 }
 
 function treeText(node, depth = 0) {
@@ -246,8 +258,16 @@ test('the new-session prompt is four cards with consequences, and waits before s
   for (const key of ['memoryPromptBody', 'domain', 'domainPromptHint', 'advanced', 'chooseLibrary', 'createLibrary', 'rememberChoice', 'later', 'confirm']) {
     assert.ok(text.includes(key), 'the prompt lost ' + key)
   }
-  // The dismissed flag is not set yet, so nothing was committed behind the user.
-  assert.equal(calls.length, 0, 'the prompt wrote a decision before the user answered')
+  // 未作答前只允许写"默认关闭"：弹窗一发出就把两层压到 false，手机端看不见弹窗
+  // 时也不会全开。任何开启决定都必须等用户作答。
+  assert.ok(preAnswer.length >= 1, 'the prompt did not park the conversation on memory off')
+  const scopeWrites = preAnswer.filter((call) => call.endpoint === 'setSessionScope')
+  assert.equal(scopeWrites.length, 1)
+  assert.equal(scopeWrites[0].payload.useLibrary, false)
+  assert.equal(scopeWrites[0].payload.useGlobal, false)
+  assert.ok(!preAnswer.some((call) => call.endpoint === 'setDomain' || call.endpoint === 'setSettings'),
+    'the prompt wrote a decision before the user answered')
+  assert.deepEqual(calls, [], 'the prompt wrote beyond its "memory off" default')
 })
 
 test('a folder that switched a layer off greys the cards that need it', async () => {
@@ -439,7 +459,9 @@ for (const target of ['folder', 'existing', 'new']) {
     assert.equal(calls[contextIndex].payload.sessionId, 'sess-1')
     assert.deepEqual(calls[contextIndex].payload.context, expected)
     assert.equal(calls[contextIndex + 1].endpoint, 'setDomain', 'mark the domain chosen only after verifying context')
-    if (target !== 'folder') assert.equal(calls.find(call => call.endpoint === 'initSession').payload.libraryId, target === 'new' ? 'lib-new' : 'lib-1')
+    // 弹窗发出时会先做一次 createLibrary:false 的 initSession（只为把两层压到关闭），
+    // 用户作答后真正带 libraryId 的那次才是要检查的。
+    if (target !== 'folder') assert.equal(calls.filter(call => call.endpoint === 'initSession').at(-1).payload.libraryId, target === 'new' ? 'lib-new' : 'lib-1')
     assert.equal(paint(element), null)
   })
 }
@@ -819,13 +841,30 @@ test('legacy switches without a source marker are preserved conservatively', asy
   assert.equal(calls[0].payload.createLibrary, false)
 })
 
+test('a conversation nobody answered defaults to memory off, never both', async () => {
+  // 手机端原生界面会把 web 弹窗整个盖住；默认卡若还是 both，未作答的对话就等于
+  // 全开。默认值必须落在"关闭"上，由用户显式点开。
+  const element = renderGate({ ...OPEN_FOLDER, settings: { newSessionPromptDismissed: false } })
+  const { tree } = await settle(element)
+  const cards = cardsOf(tree)
+  assert.equal(cards.length, 4)
+  assert.equal(cards[0].props['aria-checked'], true, 'the no-memory card must be the default')
+  assert.ok(cards.slice(1).every(card => card.props['aria-checked'] === false), 'a layer was on before the user chose')
+  // 默认就是关闭时，点确认不应悄悄打开任何一层。
+  await findNode(tree, node => node.props?.key === 'ok').props.onClick()
+  const scope = calls.find(call => call.endpoint === 'setSessionScope').payload
+  assert.equal(scope.useLibrary, false)
+  assert.equal(scope.useGlobal, false)
+})
+
 test('an unanswered domain prompt preserves the conversation scope card', async () => {
   const element = await openPluginConversation({ ...OPEN_FOLDER,
     binding: { domainSource: 'auto', messageChannel: 'qq', scopeSource: 'chosen', useLibrary: false, useGlobal: true },
   })
   const tree = await live(element)
   await findNode(tree, node => node.props?.key === 'ok').props.onClick()
-  const scope = calls.find(call => call.endpoint === 'setSessionScope').payload
+  // 最后一次写入才是用户作答的那次（弹窗发出时的那次只写"关闭"）。
+  const scope = calls.filter(call => call.endpoint === 'setSessionScope').at(-1).payload
   assert.equal(scope.useLibrary, false)
   assert.equal(scope.useGlobal, true)
 })

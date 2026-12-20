@@ -175,10 +175,12 @@ test('writing with no library binding refuses instead of creating index/null.jso
   const cwd = path.join(home, 'proj-unbound')
   const sessionId = 'audit-unbound'
   // Bind with both layers off and no library — the "no memory" new-session choice.
+  // The refusal may come from either guard ("no memory library" or "memory is turned
+  // off"); what matters is that nothing is written to index/null.json.
   state.ensureSession(sessionId, { cwd, createLibrary: false })
   state.setSessionBinding(sessionId, { useLibrary: false, useGlobal: false })
   const exec = execFor(sessionId, cwd)
-  await assert.rejects(() => memory.privateRemember({ exec, content: 'orphan', title: 'o' }), /no memory library/)
+  await assert.rejects(() => memory.privateRemember({ exec, content: 'orphan', title: 'o' }), /no memory library|turned off/)
   assert.ok(!fs.existsSync(path.join(home, 'index', 'null.json')), 'no null.json may appear')
 })
 

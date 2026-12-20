@@ -74,6 +74,8 @@ mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3
 工具返回后重复召回或回复割裂 → §3.60
 全局提炼遇删会话整批失败 / 远程向量单批超限 → §3.61
 诊断长期 workers/rpc degraded、实体复核 observe-failed / 复查 JSON 解析失败 → §3.62
+证据层/工作集/时间线/软淡化没生效 → §3.63
+复核费用暴涨 / 未选对话默认全开 / 入站队列满 / 群聊或短回复被外发拦截 / 诊断红点常亮 → §3.64
 ```
 
 ## 3. 出过的问题：症状 → 落点 → 守卫
@@ -490,6 +492,9 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 | §3.28 | WebUI 开着 GPU 占用高 / 时钟钉高档 | `tests/webui.test.mjs` 的 `the shell keeps no always-on compositor drivers`（无限动画只许 boot、ambient 静态、模糊只许小 chrome、缩略图不轮询）；`scripts/check-idle-compositing.mjs` 真机数帧（空闲 fps > 2 即 FAIL）。 |
 | §3.30 | 同一条用户消息每轮注入两次 | `tests/injection-rollback.test.mjs` 的 one-pass 幂等与回滚清标记两条（同一消息 id 只注入一次；回滚后重试重投）。 |
 | §3.31 | mac 引擎装不上（dlopen 签名错） | `tests/engine.test.mjs` 断言 `isMacOSLibraryValidationError` 认得 issue #1 的原文错误、不误报普通 ImportError；真机验收：mac 上安装成功，install.log 出现 `re-signing interpreter ad-hoc`。 |
+| §3.62 | 诊断长期 workers/rpc degraded、旧错误顶住健康 | `tests/diagnostic-report.test.mjs`、`tests/diagnostic-wiring.test.mjs`、`tests/cycle.test.mjs`、`tests/anchor-review.test.mjs`；看条目 `versions.plugin` 与 `lastAt`，别拿旧版本的条目当当前故障。 |
+| §3.63 | 1.6.0 增强项（证据层/工作集/外发守护/时间线）症状 | 正文逐条列出；证据层集中在 `tests/evidence-layer.test.mjs`、`tests/derived-evidence.test.mjs`、`tests/observed-evidence.test.mjs`。 |
+| §3.64 | 复核费用暴涨 / 未选对话默认全开 / 入站队列满 / 外发误拦 / 诊断红点常亮 | `tests/maintenance.test.mjs`、`tests/anchor-review.test.mjs`、`tests/new-session-gate.test.mjs`、`tests/issue2-chain.test.mjs`、`tests/inbound.test.mjs`、`tests/outbound-guard.test.mjs`、`tests/consolidation-fork.test.mjs`、`tests/diagnostics.test.mjs`、`tests/environment-check.test.mjs`。 |
 
 ## 附录 A · 模块地图（原 §2.1）
 
@@ -1175,3 +1180,20 @@ MemU 1.5.1 会在当前回调中核对授权范围、会话、消息与批次编
 - **派生摘要不注入**：证据被归档/隐藏/删除/取代/过期或上下文/披露收紧后，关系快照读取会重算并回退有效旧版或隐藏；`stale=true` / `injectable=false` 的条目退出召回与注入。正文与历史不会被删除。
 - **软淡化没有生效**：`retentionSoftFade` 默认 false；开启后仅到期 short_term 且非未结承诺/开放事项会变 `faded`，不参与自动注入/锚点，显式高相关只在末尾并标「已淡化」；晋升/再激活恢复 active。
 - **即时信号没有调用模型**：`quickSignalsEnabled` 默认 false；开启后还需集成层通过 `setQuickSignalsModelCall` 注入模型 runner；未注入会以 `model-unavailable` 跳过。预算/间隔/每分钟/每日上限跳过时保留队列，模型超时/非法输出无操作；标注只写 `quick-signals/` 侧车，不创建记忆。
+
+### 3.64 复核费用、未选对话默认全开、入站队列满、外发误拦与诊断红点（1.6.1）
+
+**症状**：① 后台复核跟着 5 分钟清扫走，单个会话一天几十次只读子会话，费用顶不住；设置里选了复核模型却仍走父会话/官方 route；单轮最多只看 2 条，积压永远追不上。② 新对话弹窗没被作答（手机端原生界面把 web 弹窗整个盖住）时会话默认把两层记忆全打开。③ 同一会话每一步都记一条 `INBOUND_QUEUE_FULL`，入站队列长期停在 32 条上限，原生输入只能降级直读。④ 手机 WebUI 顶栏标签条多出一条比页面更白的底；侧栏品牌位是一块纯色方块。⑤ 群聊里正常发言被外发守护判成「涉及受限来源」；8~12 字短回复也会被拦。⑥ 只走 `ctx.tools.guard` 的宿主里守护统计不涨（`stats.checked/allowed` 与 pre-execute 路径对不上）。⑦ fork 被额外工具挡住、自动回退 worker 之后，会话被永久钉在 worker（哪怕这次 worker 也失败了）。⑧ 诊断页红点一直亮，`MEMU_WARNING` 一天排出一串同一句，且消息被脱敏成 hash 后无从定位。
+
+**落点与修复**：
+- 复核节流：新增 `reviewIntervalHours`（默认 12）与 `reviewBatchSize`（默认 8，均 ≥1 无上限）；`maintenance-runner` 攒批（攒够一批或到间隔才发起）并把整批塞进**一条**只读子会话，逐条仍按 `assignedId` 验收证据；删掉 `reviewed >= 2` 与「每轮最多两批」的硬帽；`auto-link/review.js` 的 5/15 分钟重排改按间隔。`reviewModel` 空=跟随主宿主，非空为 `<provider>/<model>`，**非法值明确返回 `invalid-review-model`**，绝不静默换模型。`maintenance-review` 增加 route 级熔断：同一 route 连续 3 次传输层失败（拒连/鉴权/限流/整轮超时）暂停 30 分钟起、指数退避封顶 6 小时，暂停期间按间隔延后且只记一条活动。
+- 未选对话默认关闭：`newSessionDefault` 默认 `off`，`ensureSession` 首次绑定就写两层 false（库仍按文件夹策略挂载）；询问弹窗默认卡为「关闭」，且弹窗一发出先写 `source:'default-off'`——这条写入**不留下 `chosen` 凭据**，避免顶掉「不再询问时的默认范围」；无当前对话时记忆面板显示空态而不是骨架屏或全量记忆。测试基线由 `tests/loader-register.mjs` 的 `DSH_MEMU_TEST_DEFAULT_SCOPE=both` 拨回，生产默认仍是 off。
+- 入站队列死锁：`injectForStep` 在 `admissionFor` 为 null 时直接返回，但这一步之前已把原生消息写进 journal；`finishInbound` 只在注入路径调用且只放行 `nativeAdmitted` 的条目，于是队列只进不出。新增 `settleNativeInbound`，在两条「关闭」早退分支把 `host.user` 条目按已读入 `seen` 结算，外部 producer 保持原重试语义。
+- 手机壳样式：窄屏 `.dshm-nav` 吸顶底从 `color-mix(--dsw-alias-bg-base 96%)` 改为 `transparent`（标签胶囊自带底色）；`.dshm-brand-tile` 不再铺 `brand-primary`，图标加载失败时隐藏破图占位（宿主侧栏没有 `ui-assets` 路由）。
+- 外发守护：`classifyOutboundTool` 的渠道由两档改三档 `public | group | non-public`，`isGroup` 不再并进 public（否则跳过受众已知放行、并把群发交给公开渠道模型复核）；`containmentScore` 的「草稿覆盖率」方向要求草稿 ≥24 字且命中 ≥8 个 trigram，短回复只按「秘密被覆盖比例」判定。同步 `ctx.tools.guard` 路径补 `stats.checked/allowed`，启用 `outboundGuardEvidence` 或公开模型复核时打一条一次性 warn 说明覆盖面。
+- 回退落盘：`private.js` 的 fork→worker 自动回退改为 `second.ok === true` 之后才写 `consolidationRunnerAuto`，失败时日志明写「本次未成功，不写入会话级回退标记」，`runnerFallback.persisted` 如实为 false。
+- 诊断红点：`health.attention` 只统计**当前插件版本 + 最近 7 天 + error 级**条目（不再用 `recentErrors.length > 0` 与永不清零的 `recallFailures`）；`MEMU_WARNING` 去重窗口改 24 小时（同 hash 只累加 count）；`warn()` 附带调用点写进条目 `hint`（如「warn 来源：activity-log.js:86」），脱敏后仍可定位。
+
+**守卫**：`tests/maintenance.test.mjs`（12 小时间隔、攒批合并成一次调用、`reviewModel` 生效/非法值拒绝/跟随宿主、route 熔断只记一次、空批不建子会话、无上限校验）；`tests/anchor-review.test.mjs`（无待确认项不调模型、证据改变等间隔才重开）；`tests/new-session-gate.test.mjs`（默认卡为关闭、未作答只写 `default-off`）；`tests/issue2-chain.test.mjs`（未弹窗的新会话默认关闭但库仍挂载、默认关闭不写 `chosen`）；`tests/inbound.test.mjs`（关闭记忆 40 步不撑满队列）；`tests/outbound-guard.test.mjs`（群聊独立档、短回复不误拦、sync 路径计数）；`tests/consolidation-fork.test.mjs`（worker 失败不落盘）；`tests/diagnostics.test.mjs` 与 `tests/environment-check.test.mjs`（按天合并、warn 调用点、红点口径）。
+
+**用户侧**：升级后旧的 `CONSOLIDATION_GUARDED_TOOLS`、`MAINTENANCE_REVIEW_FAILED`、`RT_*` 等历史条目仍留在诊断列表里，但不再点亮红点；想让新会话默认开启记忆，把「不再询问时的新会话默认范围」改成私有/共享/两者即可，无需改代码。复核节奏与复核模型在「记忆维护」组；遇到「无端提示受限来源」，先看诊断里的 `OUTBOUND_RESTRICTED_SOURCE` 分数，必要时临时关闭 `outboundGuardEnabled`，并把草稿与分数一起反馈。

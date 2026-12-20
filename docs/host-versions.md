@@ -33,6 +33,14 @@
 | `0.3.0-rc.3` | `d87fa15ef2` | 真机 | exact | 2026-12-17 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 当前基准。核对 tag `dsh-v0.3.0-rc.3`（`181d6850ad`）与源码 checkout HEAD `d87fa15ef2`（HEAD 之后仅 app-cast 改动）；先在源码树用 Node 24.22.3 / pnpm 执行 `pnpm run build:lib` 重建 host/client（旧 rc.2 预构建产物已被排除：它会让 CLI 报 rc.3 但 Web 页仍自报 rc.2-5cbf6b8）。隔离宿主流烟测 10/10：dump-config 含插件行、headless+mock 两轮（工具表含 11 个 memu_*、guide 只投一次、anchor 含绑定记忆、证据 2 条、turn/end completed）、Web 认证 303/cookie、设置 RPC、独立 WebUI 挂载与页内 RPC、共享壳客户端加载、共享设置页 `MemU 记忆` 实际渲染。增强探针 9/9、协作服务探针 5/5、seed 检查 PASS。右侧栏 guide 条目补齐内联 `GlyphStack` 图标并加客户端回归。未重跑真实 DeepSeek 整理语义质量、实际 SSH、桌面壳、手机系统和真实 Antigravity。 |
 
 **这张表怎么读**：指纹只覆盖列出的探测项。指纹相同也要核对 §13.3 中的工具编译字段等契约。
+指纹是**默认安装**下的结果：同一构建若缺少 `dsh-plugin-schedule` 一类插件，探测会如实变成 `schedule=none`，这属于环境差异，不是构建差异。
+
+**未入账观测（无 commit / 无完整指纹，不进 §13.1）**：用户导出的脱敏诊断报告里出现过
+`runtime.host.version = 0.3.0-rc.4`，同批报告的宿主探测为
+`rpcGuard=admit;schedule=none;activation=flat;coldLog=unknown`。`schedule=none` 表示该安装没有
+schedule 能力，显著日期唤醒与周期任务走降级路径（`tests/salient-wake.test.mjs` 覆盖「降级只警告一次」）。
+因为没有 commit 与完整指纹，这条只作为环境事实保留，**不能**据此把 rc.4 升级为构建核对结论；
+要入账请按 `docs/host-adaptation.md` §3.5 在隔离宿主跑完四件套并补齐 `git rev-parse --short <tag>^{commit}`。
 `0.2.2-rc.5` 与 `0.2.3-alpha.1` 只差一个 `rpcGuard`，但那正是「RPC 有没有越权守卫」的差别。
 
 ## 13.2 宿主面事实矩阵

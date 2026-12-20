@@ -115,6 +115,32 @@ test('首条消息：注入路径隐式建绑定，领域跟随 detectDomain 而
   assert.equal(guideDomainOf('issue2-s1'), 'coding', 'the injected guide variant must match the binding domain')
 })
 
+test('没有弹窗的新会话也默认关闭记忆，但库照旧挂载', async () => {
+  state.updateSettings({ newSessionDefault: 'off' })
+  const binding = state.ensureSession('issue2-off-session', { cwd: path.join(ws, 'off'), agentPreset: 'coding' })
+  assert.equal(binding.useLibrary, false, 'a new conversation must not start with private memory on')
+  assert.equal(binding.useGlobal, false, 'a new conversation must not start with shared memory on')
+  assert.ok(binding.libraryId, 'the folder library is still mounted so the user can turn it on later')
+  assert.equal(state.effectiveScope(binding).enabled, false, 'a disabled new conversation still looked enabled')
+  // 设置里改成两层默认开：新会话恢复旧行为（这是唯一的不动代码的兼容出口）。
+  state.updateSettings({ newSessionDefault: 'both' })
+  const on = state.ensureSession('issue2-on-session', { cwd: path.join(ws, 'on'), agentPreset: 'coding' })
+  assert.equal(on.useLibrary, true)
+  assert.equal(on.useGlobal, true)
+  state.updateSettings({ newSessionDefault: 'both' })
+})
+
+test('未作答的默认关闭不留下用户已选的凭据', async () => {
+  await rpc.dispatch({}, 'initSession', { sessionId: 'issue2-default-off', cwd: ws, createLibrary: false })
+  const before = state.getSessionBinding('issue2-default-off').scopeSource
+  await rpc.dispatch({}, 'setSessionScope', { sessionId: 'issue2-default-off', useLibrary: false, useGlobal: false, source: 'default-off' })
+  const binding = state.getSessionBinding('issue2-default-off')
+  assert.equal(binding.useLibrary, false)
+  assert.equal(binding.useGlobal, false)
+  // 这条写入只是"弹窗还没人答"，写成 chosen 会让下一次弹窗把用户的默认范围设置顶掉。
+  assert.equal(binding.scopeSource, before, 'a default-off park must not claim the user answered')
+})
+
 test('隐式绑定可读取，显式领域确认写入 chosen 凭据', async () => {
   const st = await rpc.dispatch({}, 'getSessionPromptState', { sessionId: 'issue2-s1', cwd: ws })
   assert.equal(st.binding.domainSource, 'auto', 'the binding must still look implicit')

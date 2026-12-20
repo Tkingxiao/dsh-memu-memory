@@ -1397,9 +1397,13 @@ test('the sidebar and the settings page hand out the same WebUI button', async (
   // them reads `pages` — touching it then is a temporal-dead-zone error that the
   // sidebar surfaces as "dsh-better-sidebar: Cannot access 'pages' before
   // initialization". Rendering without a session must stay quiet.
+  // 未选择对话时不再伪装成加载中：明确说"记忆默认关闭"，也不去铺开全部记忆。
   for (const empty of [null, undefined]) {
     const quiet = await renderSurface(inner, { ...innerProps, sessionId: empty }, undefined)
-    assert.ok(treeText(quiet.tree).includes('loading'), 'the unbound panel shows its loading state')
+    const text = treeText(quiet.tree)
+    assert.ok(text.includes('noConversation'), 'the unbound panel does not say no conversation is selected')
+    assert.ok(text.includes('noConversationHint'), 'the unbound panel does not say memory is off by default')
+    assert.ok(!text.includes('memoryPromptTitle'), 'the unbound panel opened the new-session prompt')
   }
 
   for (const node of [...inSettings.found, ...inSidebar.found]) {

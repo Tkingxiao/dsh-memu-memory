@@ -386,6 +386,23 @@ test('restored pending batches drain on a first step even with no native user me
   assert.equal(state.getSessionBinding(f.id).inbound.pending.length, 0)
 })
 
+test('a memory-off conversation drains its native journal instead of filling the queue', async () => {
+  const f = fixture('native-off')
+  state.setSessionBinding(f.id, { useLibrary: false, useGlobal: false })
+  // 关闭记忆后每一步仍会带来一条原生人类消息；它们永远不会被召回，如果一直留在
+  // journal 里就会堆到 32 条上限，然后每一步都报 INBOUND_QUEUE_FULL。
+  for (let i = 0; i < 40; i++) {
+    const out = await inject.injectForStep({ agent: f.agent, turn: i + 1, step: 1,
+      decision: { kind: 'enter', messages: [{ id: 'native-' + i, role: 'user', source: { kind: 'user' },
+        content: [{ type: 'text', text: '部署脚本在哪里 ' + i }] }] } })
+    assert.deepEqual(displayedIds(f.id, out.messages), [], 'a memory-off conversation still injected memory')
+  }
+  const pending = state.getSessionBinding(f.id).inbound?.pending || []
+  assert.equal(pending.filter(item => item.producer === 'host.user').length, 0, 'native journal entries kept piling up')
+  // 队列没被撑满：下一批仍然收得进来。
+  assert.doesNotThrow(() => inbound.ingestInboundBatch({ sessionId: f.id, batch: batch('after-off') }))
+})
+
 test('global cadence advances by external batches and not by tool-loop steps', async () => {
   const f = fixture('global-clock')
   state.setSessionBinding(f.id, { useLibrary: false, domainOverride: 'coding' })

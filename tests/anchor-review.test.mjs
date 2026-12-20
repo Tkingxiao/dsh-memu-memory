@@ -51,6 +51,19 @@ test('name confirmation runs without any merge candidate and backfills real ment
   assert.ok(calls[0].items.every(item => item.evidence.length <= 4))
 })
 
+test('nothing pending never opens a review session', async () => {
+  const binding = state.ensureSession('assert-idle', { cwd: path.join(home, 'assert-idle'), agentPreset: 'coding' })
+  state.setSessionBinding('assert-idle', { lastTurnAt: new Date(NOW - 3_600_000).toISOString(), domain: 'coding' })
+  state.savePrivateIndex(binding.libraryId, { entries: {
+    plain: { title: 'note', content: 'ok', status: 'active', layer: 'long_term', visibility: 'shared', domain: 'coding' },
+  } })
+  const calls = []
+  const result = await runAnchorReviewPass({}, { now: NOW, capture, review: async (_ctx, args) => { calls.push(args); return answer(args.items) } })
+  assert.equal(calls.length, 0, 'no pending name means no model call')
+  assert.equal(result.reviewed, 0)
+  assert.equal(result.confirmed + result.dismissed + result.held + result.failed, 0)
+})
+
 test('a new candidate is created only after verified review, never from statistics alone', async () => {
   const binding = fixture('assert-create', { entity: false })
   assert.equal(graph.listEntities({ libraryId: binding.libraryId }).total, 0)
@@ -77,7 +90,11 @@ test('dismissed and uncertain names persist, stop repeated model calls and reope
   const changed = state.loadPrivateIndex(binding.libraryId)
   changed.entries.one.content += ' HarborLin is now the laboratory director.'
   state.savePrivateIndex(binding.libraryId, changed)
+  // 改名证据变了也要等下一个复核间隔（默认 12 小时）：5 分钟的重排正是"一直在花钱"
+  // 的来源，改成按间隔后同一批结论不会因为内容微调就重开。
   await runAnchorReviewPass({}, { now: NOW + 60 * 60_000, capture, review })
+  assert.equal(calls, 1, 'changed evidence waits for the scheduled interval')
+  await runAnchorReviewPass({}, { now: NOW + 13 * 60 * 60_000, capture, review })
   assert.equal(calls, 2)
 })
 

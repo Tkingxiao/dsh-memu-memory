@@ -105,7 +105,7 @@ function host({ transcript = eventsFor('I completed the repair battery task this
     if (name === 'sessionQuery') return { async readSession(sessionId) { seen.reads.push(sessionId); return { events: typeof transcript === 'function' ? transcript(sessionId) : transcript, session: { cwd: home, agentPreset: 'must-never-mount' } } } }
   } }
 }
-function keepOpen(task) { const item = task.assigned[0]; return { results: [{ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'keep_open' }] } }
+function keepOpen(task) { return { results: task.assigned.map(item => ({ assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision, result: 'keep_open' })) } }
 function rows() { return Object.values(ledger.loadMaintenanceLedger().items) }
 
 test('maintenance review parser accepts fenced or prose-wrapped JSON and rejects non-results shapes', () => {
@@ -482,11 +482,93 @@ test('retry and active leases are filtered before quota and expired leases recov
   state.updateSettings({ sleepConsolidation: true })
   const first = await runner.runMaintenancePass(host({ answer: keepOpen }), { now: NOW, limit: 1 })
   assert.equal(first.rows[0].memoryId, 'task-24')
-  const next = await runner.runMaintenancePass(host({ answer: keepOpen }), { now: NOW + DAY + 1, limit: 25 })
-  assert.equal(next.reviewed, 2)
-  for (let round = 0; round < 12; round++) await runner.runMaintenancePass(host({ answer: keepOpen }), { now: NOW + DAY + 2 + round, limit: 25 })
+  // 攒批后一次只读子会话吃掉整批：25 条不再是"每轮 2 条、十二轮"，而是一次调用。
+  const batchCtx = host({ answer: keepOpen })
+  const next = await runner.runMaintenancePass(batchCtx, { now: NOW + DAY + 1, limit: 25 })
+  // 25 条里 24 条进同一批；task-24 刚在上一轮看过、证据没变，按 unchanged-evidence 延后。
+  assert.equal(next.checked, 25)
+  assert.equal(next.reviewed, 24)
+  assert.equal(next.deferred, 25)
+  assert.equal(batchCtx.seen.followups.length, 1)
   assert.ok(rows().some(item => item.recoveredLeases === 1))
   assert.ok(rows().every(item => item.lastReviewedAt))
+})
+
+test('a pass with nothing due never opens a review session at all', async () => {
+  library('idle')
+  const ctx = host()
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.queued, 0)
+  assert.equal(result.checked, 0)
+  assert.equal(result.reviewed, 0)
+  assert.equal(ctx.seen.created.length, 0)
+  assert.equal(ctx.seen.followups.length, 0)
+})
+
+test('review rhythm settings refuse zero but never impose an upper bound', () => {
+  assert.throws(() => state.updateSettings({ reviewIntervalHours: 0 }), />= 1/)
+  assert.throws(() => state.updateSettings({ reviewBatchSize: 0 }), />= 1/)
+  assert.throws(() => state.updateSettings({ reviewBatchSize: 'many' }), />= 1/)
+  assert.throws(() => state.updateSettings({ reviewModel: 42 }), /review model/)
+  const wide = state.updateSettings({ reviewIntervalHours: 168, reviewBatchSize: 400, reviewModel: 'provider/model' })
+  assert.equal(wide.reviewIntervalHours, 168)
+  assert.equal(wide.reviewBatchSize, 400)
+  assert.equal(wide.reviewModel, 'provider/model')
+  assert.equal(state.reviewIntervalMs(wide), 168 * 3_600_000)
+  assert.equal(state.reviewBatchSize(wide), 400)
+  state.updateSettings({ reviewIntervalHours: 12, reviewBatchSize: 8, reviewModel: '' })
+})
+
+test('a review model override routes the batch without needing the host conversation', async () => {
+  const explicit = library('explicit'); put(explicit)
+  state.updateSettings({ reviewModel: 'second/model-x' })
+  const ctx = host({ parent: null })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.reviewed, 1)
+  assert.equal(ctx.seen.created[0].agentOptions.provider, 'second')
+  assert.equal(ctx.seen.created[0].agentOptions.model, 'model-x')
+  // 留空重新跟随主宿主：父会话的 route 又成为复核 route。
+  state.updateSettings({ reviewModel: '' })
+  const inheritedBinding = library('inherited'); put(inheritedBinding)
+  const inherited = host({ parent: { options: { provider: 'hostprov', model: 'hostmodel' } }, answer: keepOpen })
+  await runner.runMaintenancePass(inherited, { now: NOW + 2 * DAY })
+  assert.equal(inherited.seen.created[0].agentOptions.provider, 'hostprov')
+  assert.equal(inherited.seen.created[0].agentOptions.model, 'hostmodel')
+})
+
+test('an unusable review model is refused instead of silently following the host route', async () => {
+  const binding = library(); put(binding)
+  state.updateSettings({ reviewModel: 'no-slash' })
+  const ctx = host()
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(ctx.seen.created.length, 0, 'no child is created for a route we cannot name')
+  assert.equal(result.blocked, 1)
+  assert.equal(rows()[0].blockedReason, 'invalid-review-model')
+  state.updateSettings({ reviewModel: '' })
+})
+
+test('a route that keeps refusing to connect pauses itself instead of opening a child every sweep', async () => {
+  const { resetReviewRouteBreaker } = await import('../lib/maintenance-review.js')
+  resetReviewRouteBreaker()
+  const binding = library(); put(binding)
+  state.updateSettings({ reviewModel: 'broken/route-x' })
+  const reason = { kind: 'failed', error: { message: 'connect ECONNREFUSED 127.0.0.1:8788' } }
+  let at = NOW
+  for (let round = 0; round < 3; round++) {
+    const ctx = host({ reason })
+    await runner.runMaintenancePass(ctx, { now: at })
+    assert.equal(ctx.seen.created.length, 1)
+    at += 10 * 60_000
+  }
+  const paused = host({ reason })
+  const blocked = await runner.runMaintenancePass(paused, { now: at })
+  assert.equal(paused.seen.created.length, 0, 'a paused route is not re-dialled')
+  assert.equal(blocked.rows[0].result, 'blocked')
+  assert.equal(rows()[0].blockedReason, 'review-route-paused')
+  const warnings = activity.listEvents({ kind: 'check', sessionId: binding.sessionId }).filter(event => /暂停/.test(event.message))
+  assert.equal(warnings.length, 1, 'the pause is reported once, not every sweep')
+  resetReviewRouteBreaker()
+  state.updateSettings({ reviewModel: '' })
 })
 
 test('partial and missing item results retry only the missing work', async () => {
@@ -624,7 +706,8 @@ test('deferred and failed review activity keeps the real outcome and persisted r
   assert.equal(deferred.detail.nextReviewAt, rows()[0].nextReviewAt)
   assert.equal(deferred.ok, true)
   const failed = library('retry-detail'); put(failed)
-  await runner.runMaintenancePass(host({ reason: 'failed' }), { now: NOW })
+  // 上一轮的逻辑时间在"未来"，攒批闸门会把它当成刚复核过；这里推到间隔之后。
+  await runner.runMaintenancePass(host({ reason: 'failed' }), { now: NOW + 2 * DAY + 2 })
   const event = activity.listEvents({ sessionId: failed.sessionId, kind: 'check' })[0]
   const item = rows().find(item => item.libraryId === failed.libraryId)
   assert.equal(event.detail.reviewResult, 'review-turn-failed')
@@ -701,14 +784,35 @@ test('prepared intent never replays after source evidence or context changes', a
   assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'open')
 })
 
-test('single pass caps model work at two without claiming undispatched items', async () => {
+test('single pass sends one batched review for the whole default batch of eight', async () => {
   const binding = library(); for (let i = 0; i < 8; i++) put(binding, 'task-' + i)
   const ctx = host({ answer: keepOpen })
-  const result = await runner.runMaintenancePass(ctx, { now: NOW, limit: 8 })
-  assert.equal(result.reviewed, 2)
-  assert.equal(result.checked, 2)
-  assert.equal(rows().filter(item => item.lastCheckedAt).length, 2)
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.reviewed, 8)
+  assert.equal(result.checked, 8)
+  // 一批一条只读子会话，而不是每条各开一次。
+  assert.equal(ctx.seen.created.length, 1)
+  assert.equal(ctx.seen.followups.length, 1)
+  assert.equal(JSON.parse(ctx.seen.followups[0].content[0].text.split('\n').at(-1)).assigned.length, 8)
+  assert.equal(rows().filter(item => item.lastCheckedAt).length, 8)
   assert.ok(rows().every(item => item.lease === null))
+})
+
+test('the batch gate holds a partial batch until the configured interval has passed', async () => {
+  const binding = library(); put(binding, 'task-a'); put(binding, 'task-b')
+  const ctx = host({ answer: keepOpen })
+  const first = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(first.reviewed, 2)
+  put(binding, 'task-c')
+  // 没攒够 8 条、也没到 12 小时：不发起新的只读子会话。
+  const held = await runner.runMaintenancePass(ctx, { now: NOW + 60 * 60_000 })
+  assert.equal(held.skipped, 'awaiting-batch')
+  assert.equal(ctx.seen.followups.length, 1)
+  // 到点后开了一次新会话；task-a/b 的证据没变，仍按 unchanged-evidence 延后，
+  // 只有新来的 task-c 真的进了这批。
+  const flushed = await runner.runMaintenancePass(ctx, { now: NOW + 12 * 60 * 60_000 })
+  assert.equal(flushed.reviewed, 1)
+  assert.equal(ctx.seen.followups.length, 2)
 })
 
 test('overdue reminder uses all candidates and eventually logs beyond 20 and 500 capped seen entries', () => {

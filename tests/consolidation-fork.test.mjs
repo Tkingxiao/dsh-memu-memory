@@ -1953,7 +1953,14 @@ for (const mode of ['missing', 'throws', 'invalid']) test(`extra tools are named
   assert.match(result.error, /spawn_teammate.*third_party/)
   assert.doesNotMatch(result.error, /bad tool text/)
   assert.equal(ctx.rec.forkFollowups.length, 0)
-  assert.equal((await requestPrivateConsolidation(ctx, id)).skipped, 'tools-paused')
+  // worker 这次也没跑成功，所以不写会话级回退标记；下一次仍从 fork 开始，
+  // 而不是被一次失败的 worker 永久钉住（之前是提前落盘，会一直跳过 fork）。
+  assert.equal(state.getSessionBinding(id).consolidationRunnerAuto?.runner, undefined,
+    'a failed worker retry must not be remembered as this conversation\'s runner')
+  const second = await requestPrivateConsolidation(ctx, id)
+  assert.equal(second.ok, false)
+  // 工具面暂停仍然生效（那是 worker 路径自己的 pause），只是没有会话级回退标记。
+  assert.ok(second.toolsPaused === true || second.skipped === 'tools-paused', JSON.stringify(second))
 })
 
 test('fork blocked by inherited guarded tools retries automatically on worker and remembers the fallback', async () => {
@@ -2006,6 +2013,44 @@ test('fork blocked by inherited guarded tools retries automatically on worker an
     assert.equal(completed, 2)
     assert.equal(ctx.rec.created.length, 3, 'the second run goes straight to the isolated worker path')
     assert.equal(ctx.rec.created.at(-1).agentPreset, undefined, 'no parent preset is inherited on the fallback worker')
+  } finally {
+    const workerId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
+    if (workerId) await retireWorker(ctx, workerId, 'test-finished', { handoff: false })
+    state.updateSettings({
+      consolidationRunner: previous.consolidationRunner,
+      consolidationModelMode: previous.consolidationModelMode,
+      consolidationReasoningEffort: previous.consolidationReasoningEffort,
+    })
+  }
+})
+
+test('a fallback worker that also fails does not lock the conversation to worker', async () => {
+  const previous = state.getSettings()
+  state.updateSettings({ consolidationRunner: 'fork', consolidationModelMode: 'inherit', consolidationReasoningEffort: 'inherit' })
+  const id = 'auto-worker-fallback-fails'
+  state.ensureSession(id, { cwd: path.join(home, id), agentPreset: 'coding' })
+  let children = 0
+  const tools = {
+    definitions: () => [...CORE_WRITE_TOOLS, 'ops_bash'].map(name => ({ name })),
+    restrict: () => () => {},
+    guard: () => () => {},
+  }
+  const ctx = host({
+    live: true,
+    headerTools: CORE_WRITE_TOOLS,
+    childCtxFactory: () => { children += 1; return { tools } },
+    // fork 与随后的 worker 都被 blocked：这次回退没有任何产出。
+    turnReason: () => ({ kind: 'blocked' }),
+  })
+  try {
+    const result = await requestPrivateConsolidation(ctx, id, { force: true })
+    assert.equal(result.ok, false)
+    assert.equal(result.runnerFallback?.persisted, false)
+    // 提前落盘会把一次失败的 worker 变成永久选择，之后要手动切回来。
+    assert.equal(state.getSessionBinding(id).consolidationRunnerAuto?.runner, undefined,
+      'a failed worker retry must not be remembered as this conversation\'s runner')
+    assert.ok(activity.listEvents({ sessionId: id, kind: 'check' }).some(row => row.message.includes('未成功')))
+    assert.equal(children, 2)
   } finally {
     const workerId = state.getSessionBinding(id)?.workerEpoch?.forkSessionId
     if (workerId) await retireWorker(ctx, workerId, 'test-finished', { handoff: false })

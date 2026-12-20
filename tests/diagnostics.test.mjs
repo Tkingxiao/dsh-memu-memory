@@ -40,6 +40,30 @@ test('the same fault inside the dedupe window bumps a counter instead of adding 
   assert.equal(counts.error, 1)
 })
 
+test('warn-sink rows merge across hours instead of filling the page with the same hash', t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const warn = () => diag.recordDiagnostic({ level: 'warn', scope: 'plugin', code: 'MEMU_WARNING', source: 'warn-sink',
+    message: 'activity log could not be read: ENOENT', hint: 'warn 来源：activity-log.js:86' })
+  const first = warn()
+  now += 3 * 60 * 60_000
+  const second = warn()
+  // 60 秒窗口一过就另起一条，会让诊断页排满「同一句 × N」；按天合并只累加 count。
+  assert.equal(second.id, first.id)
+  assert.equal(second.count, 2)
+  assert.equal(diag.listDiagnostics({}).total, 1)
+  assert.match(String(second.hint), /activity-log\.js:86/)
+})
+
+test('a plugin warning carries its call site so a redacted row stays locatable', () => {
+  const seen = []
+  paths.setWarnSink((message, caller) => seen.push({ message, caller }))
+  paths.warn('activity log could not be read: fixture')
+  assert.equal(seen.length, 1)
+  assert.match(seen[0].message, /fixture/)
+  assert.match(String(seen[0].caller), /\.[a-z]*js:\d+$/)
+})
+
 test('a different message with the same code stays a separate row', () => {
   diag.recordDiagnostic({ level: 'error', scope: 'vector', code: 'LOCAL_VECTOR_WORKER_EXITED', message: 'worker died: a' })
   diag.recordDiagnostic({ level: 'error', scope: 'vector', code: 'LOCAL_VECTOR_WORKER_EXITED', message: 'worker died: b' })

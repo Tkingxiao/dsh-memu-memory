@@ -27,6 +27,20 @@ test.beforeEach(() => {
   try { fs.rmSync(path.join(home, 'locks'), { recursive: true, force: true }) } catch {}
 })
 
+test('只有当前版本、最近 7 天的告警才算需要处理', () => {
+  const now = Date.parse('2026-12-20T00:00:00Z')
+  const rows = [
+    { at: '2026-12-19T00:00:00Z', versions: { plugin: '1.6.4' } },   // 今天，当前版本 → 要处理
+    { at: '2026-12-01T00:00:00Z', versions: { plugin: '1.6.4' } },   // 当前版本但太旧 → 不算
+    { at: '2026-12-19T00:00:00Z', versions: { plugin: '1.5.4' } },   // 旧版本的历史条目 → 不算
+    { at: '2026-12-19T00:00:00Z' },                                   // 没记版本 → 保守算上
+  ]
+  const kept = env.attentionErrorsOf(rows, { now, pluginVersion: '1.6.4' })
+  assert.equal(kept.length, 2)
+  assert.equal(kept.includes(rows[0]), true, '当前版本的近期告警应点亮红点')
+  assert.equal(kept.includes(rows[3]), true, '没记版本的条目要保守算上')
+})
+
 function lockFile(name, payload, ageMs = 0) {
   const dir = path.join(home, 'locks')
   fs.mkdirSync(dir, { recursive: true })
