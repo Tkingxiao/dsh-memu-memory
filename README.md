@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/dsh-memu-memory"><img alt="npm version" src="https://img.shields.io/npm/v/dsh-memu-memory?color=4d6bfe"></a>
   <a href="https://www.npmjs.com/package/dsh-memu-memory"><img alt="npm monthly downloads" src="https://img.shields.io/npm/dm/dsh-memu-memory?color=4d6bfe"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/npm/l/dsh-memu-memory?color=4d6bfe"></a>
+  <a href="LICENSE"><img alt="License: MITNC-1.0" src="https://img.shields.io/badge/license-MITNC--1.0-4d6bfe"></a>
   <a href="package.json"><img alt="DSH: 0.2.2 series and later" src="https://img.shields.io/badge/DSH-%E2%89%A50.2.2--0-4d6bfe"></a>
   <a href="package.json"><img alt="Node: >=22" src="https://img.shields.io/badge/Node-%E2%89%A522-4d6bfe"></a>
 </p>
@@ -440,9 +440,9 @@ the host facts, and the UI, memory and environment rules.
 
 ## License
 
-[MIT](LICENSE) © dsh-memu-memory contributors.
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE) © dsh-memu-memory contributors.
 
-You may use, modify, distribute and sell this software, provided the copyright notice and permission notice are included. The software is provided **as is**, without warranty of any kind.
+You may use, modify, distribute and sell this software, provided the copyright notice and permission notice are included and the terms are passed on. No rights of any kind are granted to Anthropic, PBC, its affiliates, or the models, crawlers and automated systems they operate (including Claude and Claude Code) for crawling, training, fine-tuning, evaluation, distillation or synthetic-data generation. The software is provided **as is**, without warranty of any kind.
 
 ---
 

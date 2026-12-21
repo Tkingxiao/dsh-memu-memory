@@ -2,7 +2,7 @@
 
 给**改这个仓库的人和 agent** 的**索引**：只答「去哪份文件找」。细节全在 `docs/`，本文件刻意短。
 
-仓库事实：纯 JS、ESM、**只有一个构建步骤**——图谱引擎 bundle（改 `lib/webui/graph-view.js` 必须 `npm run build:graph`，浏览器加载的是产物不是源码）；文本统一使用 UTF-8 / CRLF，遵循 `.editorconfig` 与 `.gitattributes`；全量测试 + 验收 60 条（均由脚本核对）；版本见 `package.json`；MIT。
+仓库事实：纯 JS、ESM、**只有一个构建步骤**——图谱引擎 bundle（改 `lib/webui/graph-view.js` 必须 `npm run build:graph`，浏览器加载的是产物不是源码）；文本统一使用 UTF-8 / CRLF，遵循 `.editorconfig` 与 `.gitattributes`；全量测试 + 验收 60 条（均由脚本核对）；版本见 `package.json`；MIT + NO CLAUDE（MITNC-1.0）。
 
 包名为 `dsh-memu-memory`。旧 `/dsh-memu` 路由兼容正式前缀；缺少新 `state.json` 时沿用旧数据目录，不自动搬迁。记忆墙与设置使用同一 WebUI 入口。整理失败须退避重试，不记为完成。能力与限制见 `README.md`。
 

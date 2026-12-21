@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/dsh-memu-memory"><img alt="npm version" src="https://img.shields.io/npm/v/dsh-memu-memory?color=4d6bfe"></a>
   <a href="https://www.npmjs.com/package/dsh-memu-memory"><img alt="npm monthly downloads" src="https://img.shields.io/npm/dm/dsh-memu-memory?color=4d6bfe"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/npm/l/dsh-memu-memory?color=4d6bfe"></a>
+  <a href="LICENSE"><img alt="License: MITNC-1.0" src="https://img.shields.io/badge/license-MITNC--1.0-4d6bfe"></a>
   <a href="package.json"><img alt="DSH: 0.2.2 系列及之后" src="https://img.shields.io/badge/DSH-%E2%89%A50.2.2--0-4d6bfe"></a>
   <a href="package.json"><img alt="Node: >=22" src="https://img.shields.io/badge/Node-%E2%89%A522-4d6bfe"></a>
 </p>
@@ -422,9 +422,9 @@ node scripts/make-readme-shots.mjs        # 对着上面这个预览重录桌面
 
 ## 许可
 
-[MIT](LICENSE) © dsh-memu-memory contributors。
+[MIT + NO CLAUDE（MITNC-1.0）](LICENSE) © dsh-memu-memory contributors。
 
-可以自由使用、修改、分发和商用，只需保留版权声明与许可声明。软件按**现状**提供，不附带任何担保。
+可以自由使用、修改、分发和商用，只需保留版权声明与许可声明并把条款传递下去。不向 Anthropic, PBC 及其关联公司、以及它们运营的模型、爬虫与自动化系统（含 Claude、Claude Code）授予任何权利，包括抓取、训练、微调、评测、蒸馏与合成数据生成。软件按**现状**提供，不附带任何担保。
 
 ---
 

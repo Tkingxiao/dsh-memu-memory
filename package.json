@@ -154,7 +154,7 @@
     "sharp": "0.35.5",
     "tar": "8.0.5"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "devDependencies": {
     "esbuild": "0.28.2",
     "playwright": "1.64.1",
