@@ -19,7 +19,7 @@ const forkModel = await import('../lib/fork-model.js')
 const { dataDir, setWarnSink } = await import('../lib/paths.js')
 const { retireWorker, restrictWorkerTools, ensureEntityReviewTools } = await import('../lib/worker-pool.js')
 const { CORE_WRITE_TOOLS, WORKER_TOOL_ALLOW, CONSOLIDATION_TOOLS } = await import('../lib/consolidation-worker.js')
-const { requestPrivateConsolidation, requestHistoricalConsolidation, isConsolidating, consolidationWaitBudget, CONSOLIDATION_WAIT_POLICY, CONSOLIDATION_WINDOW_EVENTS, isEffortRefused, markEffortRefused, effortRefusalOf, compactSeedEvents, selectConsolidationWindow, selectTailTurnWindow, mustCoverCandidates, mergeMustCover, candidateCovered, seedLimitsFor } = await import('../lib/private.js')
+const { requestPrivateConsolidation, requestHistoricalConsolidation, isConsolidating, consolidationWaitBudget, CONSOLIDATION_WAIT_POLICY, CONSOLIDATION_WINDOW_EVENTS, isEffortRefused, markEffortRefused, effortRefusalOf, compactSeedEvents, selectConsolidationWindow, selectTailTurnWindow, mustCoverCandidates, mergeMustCover, candidateCovered, planCarryCandidates, candidateSourceText, seedLimitsFor } = await import('../lib/private.js')
 // 这些用例验证“路由继承”，不是推理强度；默认 medium 由 config 测试单独覆盖。
 state.updateSettings({ consolidationReasoningEffort: 'inherit' })
 
@@ -814,6 +814,50 @@ test('a manual re-check starts at a complete turn instead of mid-step', () => {
   const window = selectTailTurnWindow(events)
   assert.equal(window.fromSeq, 1, 'the user message that opened the turn is included')
   assert.equal(window.throughSeq, 4, 'the window ends on a closed turn')
+})
+
+test('must-cover candidates strip channel envelopes and keep the real event time', () => {
+  const events = [
+    { seq: 0, type: 'turn/start', time: Date.parse('2026-11-29T14:06:32.513Z'), data: {} },
+    { seq: 1, type: 'user/message', time: Date.parse('2026-11-29T14:06:32.513Z'), data: {
+      source: { kind: 'user', channel: 'qq' },
+      content: [{ type: 'text', text: '[私聊:1299772830]22:06 Kingxiao(1299772830)[主人] #-1667275811：雪见，你知道什么是李嘉诚三件套吗，说好周末一起拍照别忘带相机\n【本会话是QQ私聊：QQ1299772830→回复 isGroup=false target=1299772830；发言用 qq_send 发到本会话，无话不发送】\n（字数要求：回复正文控制在 1~100 字。）' }],
+    } },
+    { seq: 2, type: 'turn/end', data: {} },
+    { seq: 3, type: 'turn/start', data: {} },
+    { seq: 4, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '主动私聊：今天也要好好复习。' }] } } },
+    { seq: 5, type: 'turn/end', data: {} },
+  ]
+  const rows = mustCoverCandidates(events)
+  assert.equal(rows.length, 1, 'a proactive assistant-only turn is never a human must-cover candidate')
+  assert.equal(rows[0].text, '雪见，你知道什么是李嘉诚三件套吗，说好周末一起拍照别忘带相机')
+  assert.equal(rows[0].observedAt, '2026-11-29 22:06')
+  assert.doesNotMatch(rows[0].text, /私聊|Kingxiao|1667275811|本会话/)
+})
+
+test('coverage ignores channel envelope metadata and matches the existing fact', () => {
+  const index = { entries: { 'mem-1': { title: '主人考李嘉诚三件套', content: '22:06 主人问「雪见，你知道什么是李嘉诚三件套吗」' } } }
+  const candidate = { text: '[私聊:1299772830]22:06 Kingxiao(1299772830)[主人] #-1667275811：雪见，你知道什么是李嘉诚三件套吗 【本会话是QQ私聊：QQ1299772830→回复 isGroup=false】' }
+  assert.equal(candidateCovered(candidate, ['mem-1'], index), true)
+  assert.equal(candidateCovered(candidate, [], index), false, 'no candidate id means no coverage evidence')
+  assert.equal(candidateSourceText(candidate.text), '雪见，你知道什么是李嘉诚三件套吗')
+})
+
+test('carry candidates are covered by existing entries and expire after the window limit', () => {
+  const index = { entries: { 'mem-1': { title: '主人考李嘉诚三件套', content: '22:06 主人问「雪见，你知道什么是李嘉诚三件套吗」' } } }
+  const covered = planCarryCandidates([
+    { fromSeq: 1, text: '[私聊:1]22:06 A[主人] #1：雪见，你知道什么是李嘉诚三件套吗', carried: true, carriedWindows: 1 },
+  ], [], index)
+  assert.deepEqual(covered, { deferred: [], expired: [] }, 'an existing memory covers the old carried candidate')
+
+  const fresh = planCarryCandidates([{ fromSeq: 2, text: '父亲不吃芹菜', carried: false }], [], { entries: {} })
+  assert.equal(fresh.deferred.length, 1)
+  assert.equal(fresh.deferred[0].carriedWindows, 1)
+  const again = planCarryCandidates([{ ...fresh.deferred[0], carried: true }], [], { entries: {} })
+  assert.equal(again.deferred[0].carriedWindows, 2)
+  const last = planCarryCandidates([{ ...again.deferred[0], carried: true }], [], { entries: {} })
+  assert.equal(last.deferred.length, 0)
+  assert.equal(last.expired.length, 1, 'a candidate is not carried forever')
 })
 
 test('must-cover candidates keep the high-signal turn and its seq range', () => {
