@@ -1,5 +1,18 @@
 # 更新日志 / Changelog
 
+## [1.6.2] - 2026-12-22
+
+### 修复：实体碎片自检与维护被禁用文件夹 / 集成托管库阻断
+
+- 症状：启动自检或手动运行 `scripts/entity-dedupe.mjs` 时，`STATE_ENTITY_SCAN_FAILED` 与 `ENV_ENTITY_FRAGMENTS` 持续写入诊断；`scanned` 恒为 0，并被标记为 `ENTITY_REPAIR_DEFERRED`。
+- 根因：`planAllRepairs` 遍历了所有未归档库，对已在「设置 → 文件夹」关闭私有记忆的历史库会抛 `private memory is disabled for this folder`；集成托管库（如 dsh-fish 库）在离线/启动自检没有会话 binding 时会撞上 `MEMORY_INTEGRATION_FORBIDDEN`。
+- 修复：规划阶段跳过 `useLibrary === false` 的文件夹库并记为 `skipped`；实体碎片规划/修复和启动孤儿实体清扫改走内部维护作用域，可读取本机受管集成库，不再依赖会话 grant。RPC 与会话侧授权边界保持不变。
+- 诊断记录同步补齐：`environment` 作用域、`STATE_ENTITY_SCAN_FAILED` / `ENTITY_REPAIR_DEFERRED` / `ENV_*` 故障码与提示在重启后保留；结构化计数进入诊断详情；每库扫描失败带库引用与原始错误分类；启动自动修复失败也会落诊断；诊断去重合并会更新 hint/repair/source 等字段，未登记 scope 写入时统一归一。
+
+### 测试
+
+- 新增禁用文件夹库、集成托管库扫描/修复、启动孤儿清扫、逐库失败诊断、诊断重启持久化与去重合并回归测试。
+
 ## [1.6.1] - 2026-12-20
 
 ### 未选对话默认关闭记忆；新会话弹窗适配手机窄屏

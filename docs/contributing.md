@@ -206,6 +206,11 @@ npm run check                        # node --check + i18n 键对齐 + package.j
 - [ ] 新文案同时进了 `zh` / `en`？
 - [ ] `README.md` 能力/限制段同步了？「会坏在哪」补进了 §3 对应段？
 
+**发布与版本**
+- [ ] 版本号严格紧跟已有 git tag：最新 tag 是 `vX.Y.Z` 时，下一个发布只能是 `X.Y.(Z+1)`，禁止跳号。
+- [ ] 一个发布只对应一个 tag 与一条 CHANGELOG 条目；绝不把多个提交拆成多个版本连续发布，也不擅自补写未发布版本的历史条目。
+- [ ] `package.json` / `package-lock.json` / `README.md` / `README.zh.md` / `CHANGELOG.md` 版本号一致后再打 tag 并推送（本机代理 `http://127.0.0.1:7890`）。
+
 ### 新增设置
 
 三处注册缺一不可：`DEFAULT_SETTINGS` / `updateSettings`（range·enum·类型校验）/ `lib/rpc.js` 的 `setSettings` **与** `resetSettings`。相关参数示例：`openLoopRemindDays`（7，`[1,365]`）、`freshnessHint`（默认开）、`freshnessDays`（30，`[1,3650]`）、`salientWake`（`off`/`schedule`，默认 off）、`salientWakeHour`（`HH:mm`）、`salientWakeTimeZone`（空=跟随系统，非空必须有效 IANA）。另有 `curatorReviewMode`（`auto`/`review-all`，默认 auto）——全局提炼审核模式；conflict 恒人审。

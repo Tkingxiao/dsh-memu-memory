@@ -224,6 +224,73 @@ test('large entity planning remains visibly deferred in both the check and confi
   } finally { state.archiveLibrary(libraryId) }
 })
 
+test('an unreadable entity store records a per-library diagnostic with code, hint and context', async () => {
+  const state = await import('../lib/state.js')
+  const libraryId = state.createLibrary({ name: 'envcheck-corrupt-scan', cwd: path.join(home, 'corrupt-scan') }).id
+  fs.writeFileSync(path.join(paths.indexDir(), `${libraryId}.entities.json`), '{ not json')
+  try {
+    diag.clearDiagnostics()
+    const finding = env.runEnvironmentCheck().items.find(row => row.id === 'entity-fragments')
+    assert.equal(finding.code, 'STATE_ENTITY_SCAN_FAILED')
+    assert.match(finding.detail, /entity store|实体档案/)
+    const entry = diag.listDiagnostics().items.find(row => row.code === 'STATE_ENTITY_SCAN_FAILED')
+    assert.ok(entry, 'the per-library scan failure is recorded')
+    assert.match(entry.message, /^实体碎片检查失败：ref:/)
+    assert.match(entry.context.libraryId, /^ref:/)
+    assert.match(entry.hint, /entity-dedupe|档案/)
+    assert.ok(entry.error, 'the original error classification is preserved')
+  } finally {
+    state.archiveLibrary(libraryId)
+  }
+})
+
+test('folder-disabled libraries are skipped instead of failing the entity scan', async () => {
+  const state = await import('../lib/state.js')
+  const graph = await import('../lib/graph.js')
+  const cwd = path.join(home, 'disabled-folder')
+  const libraryId = state.createLibrary({ name: 'envcheck-disabled', cwd }).id
+  for (const name of ['南宫晚', '宫晚晴']) graph.createEntity({ libraryId, name, kind: 'person', status: 'confirmed' })
+  state.setWorkspacePolicy(cwd, { useLibrary: false })
+  try {
+    diag.clearDiagnostics()
+    const finding = env.runEnvironmentCheck().items.find(row => row.id === 'entity-fragments')
+    assert.equal(finding.ok, true, 'a disabled folder is not a scan failure')
+    assert.doesNotMatch(finding.title, /失败/)
+    assert.match(finding.detail, /^ref:[a-f0-9]{16}（folder-private-disabled）$/)
+    assert.ok(!diag.listDiagnostics().items.some(row => row.code === 'STATE_ENTITY_SCAN_FAILED'))
+  } finally {
+    state.setWorkspacePolicy(cwd, { useLibrary: true })
+    state.archiveLibrary(libraryId)
+  }
+})
+
+test('integration-managed libraries are scanned and repaired by internal maintenance without a grant', async () => {
+  const state = await import('../lib/state.js')
+  const graph = await import('../lib/graph.js')
+  const cwd = path.join(home, 'integration-folder')
+  const libraryId = state.createLibrary({ name: 'envcheck-integration', cwd }).id
+  for (const name of ['南宫晚', '宫晚晴']) graph.createEntity({ libraryId, name, kind: 'person', status: 'confirmed' })
+  state.savePrivateIndex(libraryId, { entries: {
+    'mem-int-1': { title: '南宫晚晴的午后', content: '南宫晚晴坐在窗边讲这件事。', status: 'active', visibility: 'shared', layer: 'long_term' },
+  } })
+  state.updateState((value) => {
+    value.libraries[libraryId].memoryIntegration = { consumerId: 'fish', ownerId: 'owner-1' }
+    return value
+  })
+  try {
+    diag.clearDiagnostics()
+    const finding = env.runEnvironmentCheck().items.find(row => row.id === 'entity-fragments')
+    assert.equal(finding.code, undefined, 'no STATE_ENTITY_SCAN_FAILED for an integration-managed library')
+    assert.ok(!diag.listDiagnostics().items.some(row => row.code === 'STATE_ENTITY_SCAN_FAILED'))
+    assert.equal(finding.repair, 'merge-entity-fragments')
+    const outcome = await env.repairEnvironment({ actions: ['merge-entity-fragments'], confirmed: true })
+    assert.equal(outcome.results[0].ok, true, JSON.stringify(outcome.results[0]))
+    assert.match(outcome.results[0].detail, /合并 1 组/)
+  } finally {
+    state.archiveLibrary(libraryId)
+  }
+})
+
 // ---------------------------------------------------------------- 运行时目录发现
 
 test('the managed runtime root is discovered where the service actually installs it', async () => {

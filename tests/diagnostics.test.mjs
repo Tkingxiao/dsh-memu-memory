@@ -369,6 +369,41 @@ test('a version or hash change inside an artifact is an identity change', () => 
   assert.deepEqual(vp.manifestDrift(recorded, current).identityChanged, ['runtime'])
 })
 
+test('environment diagnostics keep their scope, structured counts and safe hints across restart', () => {
+  const entry = diag.recordDiagnostic({
+    level: 'warn', scope: 'environment', code: 'ENV_ENTITY_FRAGMENTS',
+    message: '实体碎片规划未完成，不能判定为干净：已进入规划 0 个实体',
+    detail: { code: 'ENTITY_REPAIR_DEFERRED', partial: true, deferred: true, totalEntities: 3, totalEntitiesExact: true, scanned: 0, entityLimit: 256 },
+    hint: '请到「图管理」按批核对候选', source: 'startup-check',
+  })
+  assert.equal(entry.detail.totalEntities, 3)
+  const script = `const d = await import(${JSON.stringify(pathToFileURL(path.resolve('lib/diagnostics.js')).href)}); console.log(JSON.stringify(d.listDiagnostics({})))`
+  const restarted = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, DSH_MEMU_HOME: home, DSH_MEMU_MEMORY_HOME: home }, encoding: 'utf8',
+  }))
+  const row = restarted.items.find(item => item.code === 'ENV_ENTITY_FRAGMENTS')
+  assert.ok(row, 'environment rows survive restart')
+  assert.equal(row.scope, 'environment')
+  assert.equal(row.detail.code, 'ENTITY_REPAIR_DEFERRED')
+  assert.equal(row.detail.partial, true)
+  assert.equal(row.detail.totalEntities, 3)
+  assert.equal(row.detail.scanned, 0)
+  assert.match(row.hint, /environment check/i)
+})
+
+test('warn-sink call sites survive a restart while arbitrary legacy hints stay withheld', () => {
+  diag.recordDiagnostic({ level: 'warn', scope: 'plugin', code: 'MEMU_WARNING', source: 'warn-sink',
+    message: 'activity log could not be read: ENOENT', hint: 'warn 来源：activity-log.js:86' })
+  diag.recordDiagnostic({ level: 'warn', scope: 'plugin', code: 'LEGACY_HINT', message: 'legacy hint fixture', hint: 'original-dialogue-value' })
+  const script = `const d = await import(${JSON.stringify(pathToFileURL(path.resolve('lib/diagnostics.js')).href)}); console.log(JSON.stringify(d.listDiagnostics({})))`
+  const restarted = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, DSH_MEMU_HOME: home, DSH_MEMU_MEMORY_HOME: home }, encoding: 'utf8',
+  }))
+  assert.match(restarted.items.find(item => item.code === 'MEMU_WARNING').hint, /activity-log\.js:86/)
+  assert.equal(restarted.items.find(item => item.code === 'LEGACY_HINT').hint, null)
+  assert.ok(!JSON.stringify(restarted).includes('original-dialogue-value'))
+})
+
 test('rows on disk survive a restart, so the page is not empty after a reload', () => {
   // 读盘不得无条件丢掉第一行，否则会出现"落盘了但重启后永远看不见"。
   diag.recordDiagnostic({ level: 'error', scope: 'vector', code: 'PERSISTED_ROW', message: 'survive me' })

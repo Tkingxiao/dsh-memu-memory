@@ -181,6 +181,33 @@ test('one corrupt entity store fails alone and never blocks the sweep', () => {
   assert.throws(() => graph.pruneOrphanEntities(badBinding.libraryId), /entity store/)
 })
 
+test('the startup sweep reaches disabled-folder and integration-managed libraries without authorization failures', () => {
+  const disabled = state.createLibrary({ name: 'sweep-disabled', cwd: path.join(home, 'ws-sweep-disabled') })
+  state.setWorkspacePolicy(disabled.scopeKey, { useLibrary: false })
+  const integrated = state.createLibrary({ name: 'sweep-integration', cwd: path.join(home, 'ws-sweep-integration') })
+  state.updateState(value => {
+    value.libraries[integrated.id].memoryIntegration = { consumerId: 'fish', ownerId: 'owner-sweep' }
+    return value
+  })
+  const targets = [disabled.id, integrated.id]
+  for (const id of targets) {
+    fs.writeFileSync(path.join(indexDir(), `${id}.entities.json`), JSON.stringify({ version: 1, entities: {
+      'ent-orphan': { id: 'ent-orphan', name: 'Orphan', kind: 'thing', aliases: [] },
+    }, relationships: {} }))
+  }
+  try {
+    const result = graph.pruneOrphanEntitiesAll()
+    for (const id of targets) {
+      assert.ok(!result.failed.some(row => row.libraryId === id), `sweep must not fail for ${id}: ${JSON.stringify(result.failed)}`)
+      const store = JSON.parse(fs.readFileSync(path.join(indexDir(), `${id}.entities.json`), 'utf8'))
+      assert.equal(store.entities['ent-orphan'], undefined)
+    }
+  } finally {
+    state.setWorkspacePolicy(disabled.scopeKey, { useLibrary: true })
+    for (const id of targets) state.archiveLibrary(id)
+  }
+})
+
 test('getGraph hides orphan entities by default and reveals them on includeOrphans', () => {
   const lonely = graph.createEntity({ libraryId, name: 'Lonely' })
   const yun = Object.values(readStore().entities).find(entity => entity.name === 'Yun')

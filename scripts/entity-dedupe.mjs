@@ -64,6 +64,7 @@ async function main() {
     for (const line of repair.summarizePlan({ groups: entry.groups })) console.log('  · ' + line)
     for (const line of repair.summarizePlan({ groups: entry.ambiguous })) console.log('  ? ' + line + '  ← 需人工确认')
   }
+  for (const entry of plan.skipped || []) console.log(`  - [${entry.libraryId}] 已跳过：文件夹已关闭私有记忆`)
   for (const failure of plan.failures) console.log(`  ! [${failure.libraryId}] 规划失败：${failure.error}`)
 
   if (plan.partial || plan.deferred || plan.failures.length) {
