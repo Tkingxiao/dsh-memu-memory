@@ -31,16 +31,13 @@
 | `0.3.0-rc.1` | `bb6cdc3826` | 真机 | exact | 2026-12-14 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 按 tag 核对源码，在 npm 同版 CLI 与 app-boot、Node 24.22.3 的隔离环境完成 §3.5 四件套。确认 11 个工具均为 `host: independent`、两轮一次 guide、召回命中预置 ID、快照读取、seed 校验及 fork/worker 模拟回合结算。设置、侧栏、新会话弹窗、独立 WebUI 和认证 RPC 通过，无凭据返回 401、外域 Origin 返回 403。未测实际 SSH、桌面壳、真实模型整理写入、全局整理和日期投递。 |
 | `0.3.0-rc.2` | `5cbf6b8d61` | 真机 | exact | 2026-12-15 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 上一基准。使用 Node 24.22.3 分别启动源码重建版和 npm 发布版。隔离验证加载、旧设置迁移、认证 RPC（200/401/403）、设置、侧栏、新会话、独立 WebUI 和 headless。源码版以真实 DeepSeek 对合成对话验证两轮一次 guide、指定记忆 ID、团队工具裁剪、fork 和 worker 写入及游标推进。模拟缺工具与续写，保留待处理范围。未连接真实 Antigravity、SSH、桌面壳或手机系统。 |
 | `0.3.0-rc.3` | `d87fa15ef2` | 真机 | exact | 2026-12-17 | `rpcGuard=admit;schedule=global;activation=flat;coldLog=session-query` | 当前基准。核对 tag `dsh-v0.3.0-rc.3`（`181d6850ad`）与源码 checkout HEAD `d87fa15ef2`（HEAD 之后仅 app-cast 改动）；先在源码树用 Node 24.22.3 / pnpm 执行 `pnpm run build:lib` 重建 host/client（旧 rc.2 预构建产物已被排除：它会让 CLI 报 rc.3 但 Web 页仍自报 rc.2-5cbf6b8）。隔离宿主流烟测 10/10：dump-config 含插件行、headless+mock 两轮（工具表含 11 个 memu_*、guide 只投一次、anchor 含绑定记忆、证据 2 条、turn/end completed）、Web 认证 303/cookie、设置 RPC、独立 WebUI 挂载与页内 RPC、共享壳客户端加载、共享设置页 `MemU 记忆` 实际渲染。增强探针 9/9、协作服务探针 5/5、seed 检查 PASS。右侧栏 guide 条目补齐内联 `GlyphStack` 图标并加客户端回归。未重跑真实 DeepSeek 整理语义质量、实际 SSH、桌面壳、手机系统和真实 Antigravity。 |
+| `0.3.0-rc.4` | `9e7a095561` | 真机 | exact | 2026-12-24 | `rpcGuard=admit;schedule=none;activation=flat;coldLog=unknown` | 宿主源码 commit `9e7a0955611d0ce6ad198b8b750cbb90ee1d120b`，Node 24.22.3 / pnpm 11.28.5 重建 `build:lib` 后，在隔离 home + mock LLM profile 完成 13 项 smoke：dump-config、headless 双轮、11 个工具、guide、证据、Web 认证/RPC、共享壳与设置页通过。profile 未装可选 schedule，`schedule=none` 为预期降级；未测桌面壳、SSH、真实模型整理质量。 |
+| `0.4.0-alpha.1` | `e018ed8b99` | 真机 | exact | 2026-12-25 | `rpcGuard=admit;schedule=none;activation=flat;coldLog=unknown` | 完整 SHA `e018ed8b99eca2bef24dcd5299146e4e9ab002c4`（tag `dsh-v0.4.0-alpha.1`），Node 24.22.3。源码树先 `pnpm run build:lib`，再 `pnpm run build:web`；只跑前者会留下旧 Web 壳，与 0.4 客户端模块混用时报 `remote.*` 未定义。隔离 profile smoke 14/14：dump-config；headless 两轮 `turn/end=completed`、每轮 11 个 `memu_*`、guide 只投一次、锚点命中绑定记忆、证据落盘；Web 认证/RPC；独立 WebUI；共享壳无 page error；共享设置页渲染 `MemU 记忆`；主壳旧运行时提示在未进入 WebUI 时出现，保留记忆且二次确认删除；`getState.hostSurface` 为 `admit/flat/unknown`。该 profile 未加载可选 schedule，故 `schedule=none`。契约修复覆盖 `sessionData.create + agents.createFromData`（无旧 `mode`）、现代 Peer 仅 `principal.kind=owner` 可访问精确插件路由、发布后 Agent 用 `agent.cancel()` 而非创建 signal 取消、`schedule.catalog()` 优先、客户端 bundle `id`/侧栏正文 key。未测桌面壳、SSH、真实模型整理语义质量与实际日期投递。 |
 
 **这张表怎么读**：指纹只覆盖列出的探测项。指纹相同也要核对 §13.3 中的工具编译字段等契约。
 指纹是**默认安装**下的结果：同一构建若缺少 `dsh-plugin-schedule` 一类插件，探测会如实变成 `schedule=none`，这属于环境差异，不是构建差异。
 
-**未入账观测（无 commit / 无完整指纹，不进 §13.1）**：用户导出的脱敏诊断报告里出现过
-`runtime.host.version = 0.3.0-rc.4`，同批报告的宿主探测为
-`rpcGuard=admit;schedule=none;activation=flat;coldLog=unknown`。`schedule=none` 表示该安装没有
-schedule 能力，显著日期唤醒与周期任务走降级路径（`tests/salient-wake.test.mjs` 覆盖「降级只警告一次」）。
-因为没有 commit 与完整指纹，这条只作为环境事实保留，**不能**据此把 rc.4 升级为构建核对结论；
-要入账请按 `docs/host-adaptation.md` §3.5 在隔离宿主跑完四件套并补齐 `git rev-parse --short <tag>^{commit}`。
+**rc.4 补充**：隔离 profile 未加载可选 schedule 时，`schedule=none` 是预期能力降级；显著日期唤醒与周期任务会跳过，且 `tests/salient-wake.test.mjs` 覆盖「降级只警告一次」。
 `0.2.2-rc.5` 与 `0.2.3-alpha.1` 只差一个 `rpcGuard`，但那正是「RPC 有没有越权守卫」的差别。
 
 ## 13.2 宿主面事实矩阵
@@ -57,8 +54,9 @@ schedule 能力，显著日期唤醒与周期任务走降级路径（`tests/sali
 | `tools` | `defineTool` + `ctx.tools.register` | 方法存在性 | `lib/tools.js:compileTool` | 注册不上就少几个工具，不崩 | 向 `defineTool` 同时声明 `host` 和 `environment` 为 `independent`，各代编译器保留认识的字段 |
 | `preStep` | `agent/pre-step` payload | `payload.agent` 形状，不读版本号 | `lib/inject.js:registerInjection` | 取不到 session 就跳过注入并留 `lastRecallError` | 全构建一致（0.2.2 起多带 `modelSelection`，本插件不读） |
 | `userMessage` | `createUserMessage` | 函数存在性 | `lib/inject.js:registerInjection` | 没有就无法注入，走 fail-open + warn | 全构建一致 |
-| `sessions` | `sessionQuery` 的 list/read/observe | 方法存在性；观察对象提供 data.readEvents 时按固定 cursor 异步读取 | `lib/consolidation-snapshot.js:readObservationEvents` + `lib/rpc.js:authorizeWithCapability` | 缺方法才保留 events 读取；异步读失败保留错误并释放租约，不伪造空日志 | 现代 observation.data / 受支持构建的 events |
-| `workspace` | `workspaceRegistry` + `domain/changed` | 服务与方法存在性 | `lib/rpc.js` + `lib/cycle.js:runLibraryHousekeeping` | 拿不到注册表 = 不归档（1.3.14 的在用判据兜住） | 全构建一致 |
+| `sessions` | `sessionQuery` 的 list/read/observe | 方法存在性；观察对象提供 data.readEvents 时按固定 cursor 异步读取 | `lib/consolidation-snapshot.js:readObservationEvents` + `lib/application/authorization.js:authorizeWithCapability` | 缺方法才保留 events 读取；异步读失败保留错误并释放租约，不伪造空日志 | 现代 observation.data / 受支持构建的 events |
+| `workspace` | `workspaceRegistry` + `domain/changed` | 服务与方法存在性 | `lib/host/compat.js:workspaceDirectories` + `lib/rpc.js` + `lib/cycle.js:runLibraryHousekeeping` | 拿不到注册表 = 不归档（1.3.14 的在用判据兜住） | ws.path ≤0.3.x / environments ≥0.4.0-alpha.1 |
+| `agentData` | `agents.createFromData(data, options)` 参数契约 | 统一 `AgentFactory.start` 的 registry 暴露 `agents.start`；0.3 registry 只有 `resume`，没有 `start` | `lib/host/compat.js:createConsolidationAgent` 的 `unifiedStart` | 无 `start` = 旧协议必传 `mode:'create'`；有 `start` = 新协议省略 `mode`。不能用两代都有的 `resume` 分界，也不做失败重试 | `mode:'create'` ≤0.3.x / `mode` 省略 ≥0.4.0-alpha.1 |
 | `attachment` | `attachments.readImage` | 方法存在性 | `lib/media.js:readImage` | 缺 = 图片不入库，正文照常 | 全构建一致 |
 
 ## 13.3 破坏性变更账本
@@ -75,6 +73,11 @@ schedule 能力，显著日期唤醒与周期任务走降级路径（`tests/sali
 | `decision.messages` 只在首次尝试追加 | 全构建（`agent-loop/src/agent.ts` 的 `firstAttempt`） | — | 压缩后重试不再重放 decision 消息 | — | 插件按「紧跟人类消息之后」落点，不依赖重放 | 以为规则消息每步都在，实际只在首轮 | `tests/injection-chain.test.mjs` |
 | 观察租约的异步 SessionData 入口 | 本轮目标核对，非首次引入声明 | — | `observation.data.readEvents(0,cursor+1)`；ArraySessionData 构造绑定 service | 观察 events 与未绑定 service 的检查脚本 | `readObservationEvents` 按能力读取；脚本传真实 SessionDataService 并读取状态 | 未来 events 移除后快照为空；漏传 service 仍可能构造成功而误报 PASS | `tests/consolidation-snapshot.test.mjs`、`tests/consolidation-fork.test.mjs`；种子脚本 |
 | PiAiAdapter 要求解析后的 piProvider | 本轮目标核对，非首次引入声明 | — | `piAiProviders.register(route, profile)` 解析模型目录与默认值 | 手工未解析 profile 传给 PiAiAdapter | 优先公开 registry，旧 adapter 只在缺服务时启用 | 自定义整理模型目录为空，整理无法启动 | `tests/fork-model.test.mjs` |
+| `agents.create` 仅启动空会话 | `0.4.0-alpha.1` (`e018ed8b99`) | `0.3.0-rc.3` (`d87fa15ef2`) | `agents.create()` 对 `isSeeded` / `seed` / `inheritedEventCount` 抛 `AGENT_INVALID_OPTIONS`；种子 fork 改走 `sessionData.create()` + `agents.createFromData()` | `agents.create({ meta: { isSeeded: true }, inheritedEventCount, seed })` | `lib/host-compat.js:createConsolidationAgent` 按能力探测优先走 `sessionData.create` + `agents.createFromData`，无该接口时回退 `agents.create` | 所有后台整理 fork 在创建阶段直接失败 | `tests/dsh-040-compat.test.mjs` |
+| `createFromData` 删除公共 `mode` | `0.4.0-alpha.1` (`e018ed8b99`) | `0.3.0-rc.4` (`9e7a095561`) | 新数据由 registry 固定 startup；统一 `AgentFactory.start` 暴露 `agents.start` | 0.3 的 `mode` 必填，`create` 写 inherited seed marker 并广播 startup；漏传会误作 resume | `unifiedStart = typeof agents.start === 'function'`；新协议省略，旧协议传 `mode:'create'`，不重试 | 0.3 整理 fork 丢 inherited marker，创建被误报为 resume | `tests/host-compat.test.mjs`、`tests/dsh-040-compat.test.mjs` |
+| `Workspace` 实体移除 `ws.path` | `0.4.0-alpha.1` (`e018ed8b99`) | `0.3.0-rc.3` (`d87fa15ef2`) | `ws.defaultEnvironmentId` 经 `registry.environments.mainDirectory()` 与 `get().resources` 解析目录 | `ws.path` 直读字符串路径 | `lib/host-compat.js:workspaceDirectories` / `workspaceMainDirectory` 兼容两代结构 | 文件夹视图全部坍缩为 `__default__`，会话过滤与库归档扫描丢失目录 | `tests/dsh-040-compat.test.mjs` |
+| 创建 signal 发布后脱离 Agent | `0.4.0-alpha.1` (`e018ed8b99`) | `0.3.0-rc.3` (`d87fa15ef2`) | 创建 `signal` 只取消取得/初始化；发布后的 Agent 用 `agent.cancel(cause)` 停止当前活动，再 `whenIdle()` / `dispose()` | 调用方把创建 signal 当生命周期取消控制器 | `lib/host/compat.js:cancelAgent` 能力探测；有 `cancel` 时调用，旧宿主继续 abort 回退 | 持久整理 worker 的硬停、授权变化与退役会空等 5 秒，后台仍在写工具调用 | `tests/host-compat.test.mjs`、`tests/worker-epoch-service.test.mjs` |
+| 精确 Web 路由不继承 `/api` 的 owner-only 检查 | `0.4.0-alpha.1` (`e018ed8b99`) | `0.3.0-rc.3` (`d87fa15ef2`) | `auth:'required'` 只要求任意存活 Peer；身份在 `peer.principal.kind`，精确插件路由需自行要求 `owner` | 旧 Peer 字段 `isOwner` / `role`，或只看是否有 peer | `lib/rpc.js:peerRejection` 同时检查 handler peer 与 `connection.admit()` 返回的 peer；保留 401/403/503 | 非 owner 的共享/访客连接可读取或修改本地记忆 | `tests/webui-auth.test.mjs` |
 
 **稳定接口事实矩阵**：
 

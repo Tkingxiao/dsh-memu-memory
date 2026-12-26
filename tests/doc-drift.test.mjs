@@ -14,7 +14,8 @@ const gate = await import(pathToFileURL(GATE).href)
 
 test('host ranges admit retained prereleases with npm and host gate semantics and match the lock', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  const lock = JSON.parse(fs.readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'))
+  const lockPath = new URL('../package-lock.json', import.meta.url)
+  const lock = fs.existsSync(lockPath) ? JSON.parse(fs.readFileSync(lockPath, 'utf8')) : null
   const ranges = [manifest.engines.dsh, ...Object.entries(manifest.peerDependencies)
     .filter(([name]) => name.startsWith('@deepseek-ai/dsh-')).map(([, range]) => range)]
   for (const range of ranges) {
@@ -29,11 +30,13 @@ test('host ranges admit retained prereleases with npm and host gate semantics an
   for (const version of ['0.3.0-alpha.1', '0.3.0-rc.1']) {
     assert.ok(manifest.dsh.compatibility.dshReleases.includes(version), `Missing verified DSH build ${version}`)
   }
-  assert.equal(lock.version, manifest.version)
-  assert.equal(lock.packages[''].version, manifest.version)
-  assert.deepEqual(lock.packages[''].engines, manifest.engines)
-  assert.deepEqual(lock.packages[''].peerDependencies, manifest.peerDependencies)
-  assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies)
+  if (lock) {
+    assert.equal(lock.version, manifest.version)
+    assert.equal(lock.packages[''].version, manifest.version)
+    assert.deepEqual(lock.packages[''].engines, manifest.engines)
+    assert.deepEqual(lock.packages[''].peerDependencies, manifest.peerDependencies)
+    assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies)
+  }
 })
 
 const tempRoots = []
@@ -114,6 +117,32 @@ const detailText = (result) => (result.details || []).join('\n')
 
 test('extractDispatchMethods counts only top-level cases of dispatch()', () => {
   assert.deepEqual(gate.extractDispatchMethods(RPC_FIXTURE), ['alpha', 'beta', 'gamma'])
+})
+
+test('route module scanner counts only exported handler methods at object depth', () => {
+  const source = [
+    'const routes = {',
+    '  async alpha(ctx, payload) {',
+    '    const nested = {',
+    '    async ignored(ctx, payload) { return 1 },',
+    '    }',
+    '  },',
+    '  async beta(ctx, payload) { return 2 },',
+    '}',
+  ].join('\n')
+  assert.deepEqual(gate.extractRouteModuleMethods(source), ['alpha', 'beta'])
+})
+
+test('collectRpcMethods reads split route modules and rejects duplicate endpoints', () => {
+  const root = tempDir()
+  write(root, 'lib/application/routes/alpha-routes.js',
+    'const routes = {\n  async first(ctx, payload) { return 1 },\n}\n')
+  write(root, 'lib/application/routes/beta-routes.js',
+    'const routes = {\n  async second(ctx, payload) { return 2 },\n}\n')
+  assert.deepEqual(gate.collectRpcMethods(root), ['first', 'second'])
+  write(root, 'lib/application/routes/beta-routes.js',
+    'const routes = {\n  async first(ctx, payload) { return 2 },\n}\n')
+  assert.throws(() => gate.collectRpcMethods(root), /duplicate RPC route first/)
 })
 
 test('doc discovery covers README*.md, AGENTS.md and docs/*.md only', () => {

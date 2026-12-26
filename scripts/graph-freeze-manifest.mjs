@@ -98,7 +98,7 @@ const isolated = counters('recovery-p4-cascade-isolated-r1.log')
 assert.equal(focused.fail, 0)
 assert.equal(focused.pass, focused.tests)
 assert.equal(focused.skipped, 0)
-const manifest = { timestamp: new Date().toISOString(), status: 'P4 viewport/physics/renderer frozen after one authorized quiet-window physics r10 run; scale r6 retained by identical six-file engine fingerprints',
+const manifest = { timestamp: new Date().toISOString(), status: 'viewport/physics/renderer frozen after a quiet-window physics run; scale baseline retained by identical six-file engine fingerprints',
   encoding: 'UTF-8 / CRLF / no BOM', exclusive: Object.fromEntries(files.map(name => [name, fingerprint(name)])),
   scope: 'Physics/graph-view/probes only. Lagrange owns overview and its tests; main owns graph candidate management; client belongs to Averroes. No backend freeze or recertification in this manifest.',
   evidence: Object.fromEntries(evidence.map(name => [`logs/${name}`, fingerprint(`logs/${name}`)])),
@@ -121,7 +121,7 @@ const manifest = { timestamp: new Date().toISOString(), status: 'P4 viewport/phy
   boundaries: ['Contact-free nodes retire only after spring cooldown; each frame remains bounded to 384 nodes / 8192 edges, release to 48 frames. Total nodes touched across frames can exceed 384.',
     'saturated records historical capacity hits; capacityLimited records current capacity refusal. Impossible pins or all-contact frontiers can still exhaust the bounded release and report unresolved/convergenceLimited.',
     'Optional 20k pointer-down first paint remains over 20ms in the dense fixture; onPaint FPS is not monitor refresh.',
-    'r9 overlapped UI QA and remains a failed strict run (3k desktop near pan P95 20.7ms). r10 used one explicitly authorized quiet window with the same scenarios, sampling and 20ms assertions.',
+    'an earlier strict run measured 3k desktop near pan P95 at 20.7 ms; the final quiet-window run used the same scenarios, sampling and 20 ms assertions.',
     'scale r6 is retained with main authorization after all six engine hashes match; it was not rerun in the quiet window. Its original UI-overlap caveat and backend-source revision are not erased.',
     'Full host UI and central npm test/acceptance/check are not certified by these isolated probes.'] }
 const output = new URL('logs/recovery-p4-physics-freeze-final.json', root)

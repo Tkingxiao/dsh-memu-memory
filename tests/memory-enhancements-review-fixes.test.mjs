@@ -14,7 +14,6 @@ const social = await import('../lib/social-ledger.js')
 const guard = await import('../lib/outbound-guard.js')
 const inject = await import('../lib/inject.js')
 const observer = await import('../lib/session-intelligence.js')
-const quick = await import('../lib/quick-signals.js')
 const timeline = await import('../lib/timeline.js')
 
 test.after(() => {
@@ -44,21 +43,6 @@ test('public outbound sends never use the audience-known exception', async () =>
   const dm = await guard.checkOutbound({ toolName: 'qq_send', args: { text: secret }, binding, libraryId: binding.libraryId, settings: state.getSettings(), now: now + 1000 })
   assert.equal(dm.decision, 'allow', 'non-public explicit-scope send may use the known-audience exception')
   assert.ok(sessionId)
-})
-
-test('model review cache is keyed by library, scope context and channel', async () => {
-  guard.resetOutboundGuardForTests()
-  const a = bindingFor('cache-a', { channelId: 'safe-room', characterId: 'char-a' })
-  const b = bindingFor('cache-b', { channelId: 'restricted-room', characterId: 'char-a' })
-  let calls = 0
-  const reviewer = () => { calls += 1; return calls === 1 ? { decision: 'allow' } : { decision: 'withhold' } }
-  const settings = { ...state.getSettings(), outboundGuardModelReview: 'public-only' }
-  const draft = 'A sufficiently long public draft that should be reviewed by the optional model.'
-  const first = await guard.checkOutbound({ toolName: 'publish_post', args: { text: draft }, binding: a.binding, libraryId: a.binding.libraryId, settings, reviewer })
-  const second = await guard.checkOutbound({ toolName: 'publish_post', args: { text: draft }, binding: b.binding, libraryId: b.binding.libraryId, settings, reviewer })
-  assert.equal(first.decision, 'allow')
-  assert.equal(calls, 2, 'different context must not reuse a cached verdict')
-  assert.equal(second.decision, 'deny')
 })
 
 test('working-set evidence only comes from the current context and keeps metadata', async () => {
@@ -91,56 +75,6 @@ test('workspace policy opt-out and revoked integration stop all evidence/ledger 
   state.setWorkspacePolicy(other.cwd, { useLibrary: true, useGlobal: true })
   const ok = observer.ingestSessionEvent({ header: { id: other.sessionId, origin: 'user', cwd: other.cwd } }, { type: 'user/message', data: { id: 'rf-pol-u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'policy enabled private text' }] } })
   assert.equal(ok.recorded, true)
-})
-
-test('quick-signal queue never carries text across libraries/contexts and concurrent batches do not exceed limits', async () => {
-  observer.resetSessionIntelligenceForTests()
-  quick.resetQuickSignalsForTests()
-  state.updateSettings({ quickSignalsEnabled: true, quickSignalsMinIntervalSec: 0, quickSignalsDailyCap: 20 })
-  try {
-    const a = bindingFor('qs-a', { channelId: 'room-qa', characterId: 'char-a' })
-    const libB = state.createLibrary({ name: 'rf-qs-b', cwd: path.join(home, 'ws-qs-b') })
-    const session = { header: { id: a.sessionId, origin: 'user', cwd: a.cwd } }
-    observer.ingestSessionEvent(session, { type: 'user/message', data: { id: 'rf-qs-u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'LIBRARY_A_PRIVATE_WORD' }] } })
-    state.setSessionBinding(a.sessionId, { libraryId: libB.id, memoryContext: { channelId: 'room-qb', characterId: 'char-b' } })
-    observer.ingestSessionEvent(session, { type: 'user/message', data: { id: 'rf-qs-u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'LIBRARY_B_PUBLIC_WORD' }] } })
-    const seen = []
-    const modelCall = async ({ messages }) => {
-      seen.push(...messages.map(item => item.text || String(item.content?.[0]?.text || '')))
-      await new Promise(resolve => setTimeout(resolve, 20))
-      return { addressee: 'user', explicitLimits: [{ text: 'B word', quote: 'LIBRARY_B_PUBLIC_WORD' }], ruleClaims: [], commitments: [] }
-    }
-    const flushed = await observer.flushQuickSignals(a.sessionId, { settings: state.getSettings(), modelCall, now: Date.parse('2026-12-17T10:00:00+08:00') })
-    assert.equal(flushed.skipped, null)
-    assert.equal(seen.some(text => text.includes('LIBRARY_A_PRIVATE_WORD')), false, 'library A text must not reach library B model context')
-    assert.equal(seen.some(text => text.includes('LIBRARY_B_PUBLIC_WORD')), true)
-    assert.equal(quick.getQuickSignalsAnnotation(a.binding.libraryId, a.sessionId), null)
-    assert.ok(quick.getQuickSignalsAnnotation(libB.id, a.sessionId))
-  } finally {
-    state.updateSettings({ quickSignalsEnabled: false })
-  }
-  // 并发预算：同一库/会话在同一时刻只允许一个批次调用模型。
-  quick.resetQuickSignalsForTests()
-  state.updateSettings({ quickSignalsEnabled: true, quickSignalsMinIntervalSec: 0, quickSignalsDailyCap: 20 })
-  try {
-    const c = bindingFor('qs-conc', { channelId: 'room-qc', characterId: 'char-c' })
-    let calls = 0
-    const modelCall = async () => {
-      calls += 1
-      await new Promise(resolve => setTimeout(resolve, 30))
-      return { addressee: 'user', explicitLimits: [{ text: 'conc', quote: 'CONCURRENT_BATCH_WORD' }], ruleClaims: [], commitments: [] }
-    }
-    const messages = [{ id: 'c1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'CONCURRENT_BATCH_WORD' }] }]
-    const now = Date.parse('2026-12-17T11:00:00+08:00')
-    const [first, second] = await Promise.all([
-      quick.runQuickSignalsBatch({ libraryId: c.binding.libraryId, sessionId: c.sessionId, messages, settings: state.getSettings(), modelCall, now }),
-      quick.runQuickSignalsBatch({ libraryId: c.binding.libraryId, sessionId: c.sessionId, messages, settings: state.getSettings(), modelCall, now }),
-    ])
-    assert.equal(calls, 1)
-    assert.deepEqual([first.skipped, second.skipped].sort(), ['busy', null])
-  } finally {
-    state.updateSettings({ quickSignalsEnabled: false })
-  }
 })
 
 test('soft-faded entries stay faded across repeated expiry sweeps and remain protected by outbound guard', async () => {

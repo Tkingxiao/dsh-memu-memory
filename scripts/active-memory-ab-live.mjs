@@ -501,8 +501,9 @@ export async function runLiveAb(options = {}) {
       }
       if (calls >= maxCalls) throw new UsageError('call budget exhausted at ' + maxCalls + '; raise --max-calls if this is intended')
       calls += 1
-      // 生产 fork 的第一条消息 = 整理提示词 + 本地工具契约 + 任务书（lib/private.js），
-      // 转录来自种子会话。这里把三者拼起来，转录以文本形式附在后面——这是唯一
+      // 生产 fork 的第一条消息 = 整理提示词 + 本地工具契约 + 任务书
+      // （application/consolidation-execution-service.js 组装），转录来自种子会话。
+      // 这里把三者拼起来，转录以文本形式附在后面——这是唯一
       // 与生产不同的地方，写在报告 caveats 里。
       const messages = [
         { role: 'system', content: item.guideText },

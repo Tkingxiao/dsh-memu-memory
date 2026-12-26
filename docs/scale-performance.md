@@ -1,14 +1,14 @@
 # 规模性能、只读索引与派生缓存
 
-## P1 契约与范围
+## 契约与范围
 
 `readPrivateIndex(libraryId)` / `readGlobalIndex()` 返回进程内共享的深冻结视图。常规缓存命中只做文件 stat 与取视图，不克隆正文；禁止修改或直接保存视图。纯读调用方只克隆最终返回的少量结果，使公开 list/recall/提醒结果仍可由消费者修改。`loadPrivateIndex` / `loadGlobalIndex` 继续提供独立可变快照，写入基线保持原始文件内容，用锁内逐条 CAS 合并独立条目修改、拒绝同条目并发冲突。旧 visibility 的升级仅发生于视图；单纯读取不会重写真实库，后续普通写入才持久化升级。
 
 设置环境变量 `DSH_MEMU_INDEX_COW=0` 后重启，可退回双克隆基线与独立可变读取快照；不迁移或删除数据。默认开启的改动不放宽可见性、context/knownBy、disclosure、有效日期或维护资格门。
 
-已迁移 `lib/memory.js` 内召回源读取、跨库读取、结果校验、索引列表与精确读取、补偿前后状态对照、到期承诺/开放事项/cue 候选。写入、复核、归档、删除/恢复、import 及访问/注入记账保留可变快照。低频管理预览、写入前检查及其他模块消费者仍走兼容 API。`rpc.js:browseWall` 与现有 `graph.js:getGraph` 没有在本阶段改写；它们仍可克隆或扫描整库，不能据热只读指标推断面板已常数化。
+已迁移 `lib/memory.js` 内召回源读取、跨库读取、结果校验、索引列表与精确读取、补偿前后状态对照、到期承诺/开放事项/cue 候选。写入、复核、归档、删除/恢复、import 及访问/注入记账保留可变快照。列表/记忆墙使用带 revision 的分页投影，`getGraph` 使用 `graph-overview` 分页与授权模型；它们仍可能扫描/克隆整库的数据，不能据热只读指标推断所有面板已常数化。
 
-后续P2/P3/P4已接入只读分页、图谱概览和rt，以上“本阶段”仅指历史P1。当前超过2048条的大库源端BM25回退/影子oracle逐文档计算完整授权N/df/totalLen，只保留本次查询与证据词候选，不再物化第二份全库corpus。公式、分词、日期加成、原始tie顺序不变；这是有界内存回退，不是低延迟索引替代品。`tests/rt-index-integration.test.mjs`核对独立buildCorpus/BM25数值及off/shadow/on实际ID/日期/evidence一致。默认shadow仍有完整源端扫描成本，不能把on模式热读延迟宣传为默认shadow延迟。
+大库（`files.length > 512`）由 `memu_entries_fts` 预筛候选，并与当前可见语料的倒排取并集；最终 BM25 仍按可见子集计算，不直接用全表 FTS5 `bm25()` 参与排序，隐藏/归档/跨上下文条目不能改变可见条目的得分或挤占候选名额。超过 2048 条时源端 BM25 仍按完整授权集合计算 N/df/totalLen，但只保留本次查询与证据词候选，不再物化第二份全库 corpus；这是有界内存回退，不是低延迟索引替代品。公式、分词、日期加成与原始 tie 顺序保持不变，回归见 `tests/sqlite-store.test.mjs` 与 `tests/recall-corpus-eligibility.test.mjs`。
 
 ## 修订、衰减与资格
 
@@ -27,18 +27,14 @@
 | index | 256 MiB | 64 | 300 s |
 | lexicalCorpus | 96 MiB | 32 | 60 s |
 | recall | 16 MiB | 256 | 120 s |
-| rtIndex snapshots | 96 MiB | 16 | 60 s |
-| rtIndex term blocks | 8 MiB | 512 | 60 s |
-| rtQueryViews | 32 MiB | 32 | 60 s |
 | indexPages | 24 MiB | 32 | 60 s |
 | backupRetentionDigests | 2 MiB | 4096 | 120 s |
 | graphOverview | 48 MiB | 32 | 120 s |
 | graphAdjacency metadata | 16 MiB | 32 | 120 s |
-| lexiconRecall selections | 8 MiB | 64 | 60 s |
-| lexiconRtControllers | 256 KiB | 32 | 300 s |
-| lexiconRtQueue | 128 KiB | 32 | 120 s |
+| lexiconIndex | 64 MiB | 32 | 300 s |
+| lexiconConcept | 8 MiB | 64 | 60 s |
 
-`getState.recallCache.caches` 与 `recallCacheStats().caches` 仅暴露数值缓存统计；`getState.rtIndex` 另有构建、回退和影子比对计数，不含键、库 id、标题或正文。估算包含 Map/Set 和 TypedArray；`bytes` 不是 V8 精确堆大小，更不是进程 RSS。当前表中派生缓存容量合计 346.375 MiB，另计真源 index 256 MiB 和词典真源快照 64 MiB；词典与记忆共用底座snapshot/term预算，不重复增加一套96/8 MiB。图邻接元数据独立16MiB预算，磁盘双槽合计至多256MiB、最多16个身份，不保留整张边表或正文。另有一个小型在途词典构建任务估算。写入快照、JSON 解析、调用方强引用和 GC 峰值不在保留缓存容量中，不能直接据此认定实际派生层常驻内存已达标。下文 P1 历史测量仍保留其当时的 128/32 MiB 配置。
+`getState.recallCache.caches` 与 `recallCacheStats().caches` 只暴露数值缓存统计，不含键、库 id、标题或正文；词典诊断来自 `lexiconRecallDiagnostics()`。估算包含 Map/Set 和 TypedArray；`bytes` 不是 V8 精确堆大小，更不是进程 RSS。上表各项是独立有界预算，合计估算上限 530 MiB，其中 `index` 256 MiB、`lexiconIndex` 64 MiB；`graphOverview` 与 `recallRelations` 共用 48 MiB，不重复计一套。图邻接元数据之外还有磁盘双槽（最多 16 个身份、合计至多 256 MiB），它不属于内存预算。另有一个小型在途词典构建任务。写入快照、JSON 解析、调用方强引用和 GC 峰值不在保留缓存容量中，不能直接据此认定实际常驻内存已达标。下文历史测量保留当时的 128/32 MiB 配置，不代表当前默认值。
 
 **单项超限降级**：大于 maxBytes 的索引/corpus/结果不进入相应缓存，oversized 自增；仍按原路径正确返回。本次调用不丢事实，也不将已有大索引拆分。后续索引读取可能重新 parse/hash/freeze，不能称为热命中；词法 corpus 同理重新构建。容量/TTL 驱逐可观测，缓存不会为了“大库热读”暗中突破预算。本轮 100k fixture 未触发超限，不能据此保证任意 100k 正文或附件规模都能保留；超限分支由有界缓存单元测试验证，真实超大索引反复冷载尚未单独压测。
 
@@ -54,9 +50,9 @@ npm run bench:scale -- --sizes 20000,100000 --samples 3 --operations coldLoad,ho
 
 冷加载最多 3 个独立子进程，计时包括首次读盘、parse、规范化和缓存接纳，排除模块导入。其他操作先预热，记录 P50/P95/min/max；remember 不预热，每次插入新记忆，计入真实去重、全量 JSON 持久化、sidecar 与活动记录，不以 saveIndex 或 mock 延迟替代。召回清结果缓存、保留预热 corpus；列表 page=40、现有图谱 limit=200。宿主服务采用仓库测试 loader 桩，其余存储/记忆/RPC 处理链真实执行。
 
-每次保留 JSON + Markdown + 命令日志，记录 Node/平台/seed/时间/源文件 SHA256/索引回退开关/缓存指标与 RSS。`--operations` 以逗号指定操作，未选项明确记为 unavailable/not measured；尚未实现的 getGraphOverview 始终 unavailable。本阶段尚无其性能结果。RSS 是测量末值，peakRss 是进程累计峰值，没有强制 GC，不能当作长期驻留量。3 或 7 个样本只提供本机工程比较，不是统计 SLA。
+每次保留 JSON + Markdown + 命令日志，记录 Node/平台/seed/时间/源文件 SHA256/索引回退开关/缓存指标与 RSS。`--operations` 以逗号指定操作，未选项明确记为 unavailable/not measured；`getGraphOverview` 在注入的 graph 接口提供该方法时测量，否则标记 unavailable。RSS 是测量末值，peakRss 是进程累计峰值，没有强制 GC，不能当作长期驻留量。3 或 7 个样本只提供本机工程比较，不是统计 SLA。
 
-## P1 历史证据（Node 24.15.0 / Windows）
+## 历史测量（Node 24.15.0 / Windows）
 
 优化前完整 1k/5k 基线：`logs/p1-baseline.json`、`.md` 与 `logs/p1-baseline-run2.log`，退出码 0。优化后同规格：`logs/p1-optimized.json`、`.md` 与 `.log`，退出码 0。7 样本、冷读 3 样本，单位 ms，单元格 P50 / P95：
 
@@ -126,4 +122,4 @@ node --import ./tests/loader-register.mjs scripts/scale-bench.mjs --sizes 1000,5
 
 5k 的上述中位耗时分别减少约 92%、55%、25%。侧栏样本是在源索引及目录预热后的 RPC，不包含浏览器渲染、宿主启动、首次加载/迁移或网络传输；报告内 `firstCallMs` 同样不代表进程冷启动首屏。归档/删除不预热，每次操作不同条目，断言真实状态落盘，删除结果必须带安全备份。归档测的是 `archiveMemory`；记忆墙纯状态编辑的向量调用次数与资格门另由 `tests/managed-memory.test.mjs` 验证，不把它冒充同一条计时路径。
 
-此次使用词法后端与仓库宿主 loader 桩；存储、索引、RPC、备份和删除链真实执行，没有测真实 MemU/Python 向量 forget、provider、Linux 或真实宿主首屏。新备份复制量、历史备份数、缓存到期、磁盘速度、全量 JSON 写入以及外部向量删除都会影响实际耗时；7 个样本是工程比较，不是 SLA，也不是所有写操作的常数时间保证。
+此次使用词法后端与仓库宿主 loader 桩；存储、索引、RPC、备份和删除链真实执行，没有测真实受管向量的提交/删除、远程 embedding provider、Linux 或真实宿主首屏。新备份复制量、历史备份数、缓存到期、磁盘速度、全量 JSON 写入以及外部向量删除都会影响实际耗时；7 个样本是工程比较，不是 SLA，也不是所有写操作的常数时间保证。

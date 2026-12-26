@@ -1,6 +1,6 @@
 # 环境与命令 — dsh-memu-memory
 
-搭环境、跑命令、装引擎时读这一份。
+搭环境、跑命令或排查内置引擎时读这一份。
 
 ## 9. 环境与命令
 
@@ -28,7 +28,7 @@ execFile(process.execPath, ["--check", "lib/x.js"], { cwd, env });
 npm run replay
 ```
 
-`scripts/replay.mjs`：不走测试框架，按生产代码路径端到端重放七条链路（事实级去重工具层、PTC 整理成功/失败、整理提醒与日志页数据、侧边栏提醒块真实渲染、向量计数账本+戳、MemU 记忆页分组/多选/查看跳转）。只有 MemU 引擎子进程换成内存桩，其余全是真实模块；退出码 0 = 全部检查点通过。改动整理/去重/向量计数/提醒任一链路后跑一次，比单测更接近「用户点下去会发生什么」。
+`scripts/replay.mjs`：不走测试框架，按生产代码路径端到端重放七条链路（事实级去重工具层、PTC 整理成功/失败、整理提醒与日志页数据、侧边栏提醒块真实渲染、向量计数账本+戳、MemU 记忆页分组/多选/查看跳转）。只有 `lib/memu.js` 的引擎边界使用内存桩，其余全是真实模块；退出码 0 = 全部检查点通过。它验证插件侧组合链路，不代表真实向量推理或宿主请求已通过验证。
 
 ### 9.1.2 自动关联迁移（v3）
 
@@ -45,40 +45,45 @@ node scripts/rebuild-auto-links.mjs --include-archived    # 连归档库一起�
 
 `~/.dsh/profiles/<profile>/package.json` 里 `"dsh-memu-memory": "link:<absolute-plugin-directory>"` 并加入 `dsh.profile.bundles`。是符号链接 → 改源码即刻生效（无 bundle 缓存）。`lstat` 验证是否 symlink（§3.10）。
 
-### 9.3 引擎安装
+### 9.3 内置引擎与旧运行时清理
 
-**Python 解析顺序**：① `engine/current.json` 指向的 venv ② `DSH_MEMU_PYTHON` ③ `py -3.13` / `-3.12` / `-3.11` ④ DSH 自带 Python⑤ `python3` / `python` ⑥ `py -3.14`（最后，wheel 可能滞后）。
+当前引擎固定为 Node 内置 `node:sqlite` + FTS5（`ENGINE_VERSION = builtin-sqlite-fts5`），由
+`lib/builtin-engine.js` 在内存库中创建 FTS5 表并查询自检。没有安装步骤、下载镜像、venv 或 Python
+子进程；`package.json` 要求 Node `>=22.13.0`。`setupEngine` / `reinstall-engine` 只重新执行探测，
+失败时看已登记诊断和 `node --version`，不要把旧 Python 安装链重新接回来。
 
-**镜像顺序**：用户配置 → `https://pypi.tuna.tsinghua.edu.cn/simple` → `https://mirrors.aliyun.com/pypi/simple/` → `https://pypi.org/simple`。MemU 引擎页的「引擎下载源」选 `official` 时，内置三项反转为 pypi.org 优先；用户配置仍在前。自动安装、Python 包索引、引擎下载源与自定义镜像统一放在 MemU 引擎页，不在记忆设置页。报错先看这三处：镜像顺序、venv 里是否残留 pip、`downloads/` 失败后是否被清。
+旧数据目录中的 `engine/<旧版本>`（含 `venv` 或形似版本号）、`engine/runtime/uv` 与
+`engine/runtime/python` 只作为遗留文件识别：
 
-**引擎下载源（2026-12）**：`uv` 二进制与受管 CPython 不只是 GitHub 一条路。源顺序由 `lib/engine-sources.js` 按 `engineSource`（设置页「引擎下载源」）/ `DSH_MEMU_ENGINE_SOURCE` 生成：`auto` / `mirror` / `custom` 是「自定义 → USTC `github-release/astral-sh/*` → GitHub」；`official` 是「自定义 → GitHub → USTC」。平台按 `process.platform/arch` 自动选资产：`win32-x64/arm64`（msvc zip）、`darwin-x64/arm64`、`linux-x64/arm64`（glibc），Linux musl 走 `-musl` 构建——探测顺序 `DSH_MEMU_LIBC` → glibc 运行时报告 → `/etc/alpine-release`。不支持的架构（linux-riscv64 等）以及没有 DSH 宿主和受管运行时包的 iOS 在下载前直接报错，并提示 `DSH_MEMU_PYTHON`。
+- 插件加载后由 DSH 主界面 `MainGate` / `LegacyRuntimeGate` 提示；WebUI 引擎页只保留手动入口，
+  不自动弹窗。升级与启动路径绝不自动删除这些目录，也不触碰 `downloads/` 内的当前向量运行时或
+  记忆索引。
+- `lib/legacy-runtime.js` 只接受 `engine/` 下真实目录，不跟随符号链接或 junction。清理必须先取得
+  一次性预览 token（5 分钟 TTL，服务端最多保存 32 个），再显式二次确认；取消或关闭提示不调用删除，
+  也不会把关闭动作记成永久保留。
+- `listEngineVersions` 会把旧目录标为 `legacy-python`，但 `switchEngineVersion` 只接受内置版本。
+  旧目录应通过上述带确认的清理入口或明确的手动 prune 处理，不能在故障恢复脚本里顺手删除。
+- 整库删除、集成迁移、证据/向量/孤儿日志保留期清理、备份创建与恢复也会校验受管子目录的真实路径。
+  `index/`、`lexicon/`、`attachments/`、`evidence/`、`libraries/` 或 `backups/` 若被符号链接/junction
+  重定向到数据根外，相关操作会拒绝，不会读取、覆盖或删除链接目标。
 
-**两种校验策略**：默认开启「允许镜像提供最新版本」（`engineAllowUnpinned: true`），滚动镜像可提供它自己的最新 tag（USTC 只保留最新一版），uv 用镜像同目录的 `sha256.sum` 校验；受管 CPython 跟随镜像的 3.12.x 最新版（uv 版本不是 pin 时不让旧元数据去装新/旧错配的 Python）。缺少该字段的旧配置继承开启默认值，已有显式 `false` 保留；`DSH_MEMU_ALLOW_UNPINNED=0/1` 优先于设置。在 MemU 引擎页关闭该开关才使用纯 `pinned` 策略，只装 `UV_VERSION=0.13.6` / `MANAGED_PYTHON=3.12.14`，固定 uv 用代码钉死的 sha256 校验，镜像没有该版本就尝试下一源；恢复默认会重新开启。MemU 引擎包仍只装声明版本。落盘：pinned uv 在 `engine/runtime/uv-<version>/`，unpinned 在 `engine/runtime/uv/`；CPython 在 `engine/runtime/python/`。
+备份/恢复仍以 JSON 真相源、词典、证据、维护账本与向量/状态数据库为对象。涉及写入数据的修复动作
+必须由诊断页确认；不要手动删除仍被活进程持有的 `*.lock`。
 
-**相关环境变量**：`DSH_MEMU_UV_MIRROR`、`DSH_MEMU_CPYTHON_MIRROR` 是自定义基地址（请求 `<base>/<version>/<file>`，文件需与 GitHub release 同名同内容；CPython 那个会作为 uv 的 `UV_PYTHON_INSTALL_MIRROR`）；`DSH_MEMU_ALLOW_UNPINNED`、`DSH_MEMU_LIBC`；`DSH_MEMU_PYTHON` 仍可直指 3.11+ 带 pip 的解释器，完全跳过 uv 下载。失败信息会逐源列出 `HTTP 404` / `fetch failed (ECONNRESET)` 这类真实 cause，不再只有一句 `fetch failed`。
+### 9.4 内置引擎事实
 
-每个CPython来源都显式覆盖 `UV_PYTHON_INSTALL_MIRROR`，包括官方回退，防止继承进程中失效的旧镜像；某个来源的安装或查找命令抛异常时也继续尝试其余来源。自定义基地址不能带账号密码、query或fragment，非法URL在保存/解析时拒绝且不回显其中内容。`DSH_MEMU_LIBC` 使用传入的环境对象探测。合成用例验证这些分支，不代表已完成所有平台的真实安装。
-
-**Lean venv**：`python -m venv --without-pip <venv>` + 基础 Python 的 `pip --python <venv python> install -r requirements.lock`，带 `--no-cache-dir`、`--only-binary=:all:`、`--disable-pip-version-check`。成功删 `downloads/`；失败删失败版本目录与 downloads。
-
-**成功判定 `ready`**：依赖装好 + `import memu` 成功 + `memu --help` 含必需命令 + 空库 `list-files --json` 成功 + 记录版本/镜像/日志路径。embedding 检索要 API key，**不作为安装成功条件**。
-
-**升级 / 切换 / 回滚**：新版装新目录，smoke 过才切换；**切换前对真实库做只读 smoke** 并**先备份**（必须含 `state.json` + `index/*.json`，只备 sqlite 等于没备）、写 `manifest.json`；schema 版本变化 UI 明示「X → Y」并二次确认，**降级默认拒绝**；失败删失败目录 + `current.json` 回写 + `history.json` 记 `attempts:[{at, ok:false, error}]`；成功留最近 3 版（`pruneEngineVersions({ keep = 3 })`，硬编码、不是设置项），prune **永不删** current 与 recommended、持锁跳过。`memu.js` 每次重读 `current.json`，**切换无需重启 DSH**。
-
-### 9.4 MemU CLI 事实（2026-10-27）
-
-- `memu-cli` 是 **PyPI 上的 Python 包，不是 npm 包**；锁定 `0.11.0b3`。
-- 发布版 `memu --help` 只有 `retrieve, search, list-files, commit`；源码里的 `memorize prepare/commit` **尚未发布**，**不要依赖 `memorize`**——当可选能力（启动探测 `memu memorize --help`，成功才注册入口，失败隐藏不报错）。
-- 必需命令 `retrieve` / `list-files` / `commit`；必需 flag `--json` / `--db` / `--provider` / `--embed-model` / `--api-key` / `--base-url`。**所有 CLI 字符串只在 `lib/memu.js`**。
-- 本地向量模式下插件**常驻一个解释器**（`lib/memu.js` 的 resident engine）：启动时 `import memu.cli` 一次，随后 `retrieve` / `list-files` / `commit` 通过 JSON 行协议调用同一个 `main(argv)`，省掉每条命令约 2 s 的导入链；每条命令结束显式 `database.close()`，空闲期不占 sqlite 句柄。远端 API 路由复用同一个常驻进程（每条命令单独传 base URL/key/model/db 的 env）；插件卸载或引擎安装/切换前关闭常驻进程，异常退出时下一条命令冷启动（见 `docs/troubleshooting.md` §3.26）。
-
-```bash
-python -m memu retrieve "query" --json --db <db>
-python -m memu list-files --json --db <db>
-python -m memu commit payload.json --json --db <db>
-```
-
-`commit` payload：`{ recall_files: [{ name, track: memory, description, content }], resource: [], user: {} }`。
+- 探针：`probeBuiltinSqlite({ force })` 验证 `node:sqlite` 可打开、FTS5 可建可查；成功结果按进程
+  缓存，强制探测会重跑。返回 `sqliteVersion`、`fts5` 与错误原因。
+- 状态与切换：`engineStatus()` 返回 `ready`/`error` 和当前内置版本；`switchEngineVersion` 只接受
+  `builtin-sqlite-fts5`；`fetchAvailableVersions` 不发网络请求，只返回内置版本。强制
+  `ensureEngine` 会把损坏的旧 `engine/current.json` / `state.json` 改名为 `*.repaired-*` 隔离，
+  不删除旧版本目录。
+- SQLite 镜像：`<dataDir>/memu-unified.sqlite3` 由 `lib/sqlite-store.js` 维护，JSON 文件继续
+  保留为真源；旧向量库的 `memu_recall_files` 缺少 `UNIQUE(name)` 时按需补索引。含历史重复名时，
+  读取只取 `updated_at DESC, id DESC` 的最新行；下一次写入同名记录会在事务内清理被取代的重复行及
+  segments（见 `docs/plugin-upgrade-compat.md`）。
+- `lib/memu.js` 已是纯 Node 的嵌入/存储适配层：本地向量走受管 ONNX worker，远程向量走 OpenAI
+  兼容 HTTP `/embeddings`。不再有 `memu-cli`、Python 解释器或常驻 CLI 进程。
 
 ### 9.5 受管本地向量模型与运行时
 
@@ -121,7 +126,7 @@ node scripts/local-vector-verify.mjs --download --id all-minilm-l6-v2-int8   # �
 node scripts/local-vector-verify.mjs --download --id qwen3-embedding-0.6b-int8 --target <dataDir>/downloads/embeddings
 ```
 
-`--target` 指到插件数据目录就等于设置页的「下载并校验」；该脚本从不写 active profile，切换仍然只能走设置页的「切换并重建」。
+`--target` 指到插件数据目录就等于设置页的「下载并校验」；该脚本从不写 active profile。到设置页选择已核验模型会自动触发重建；重建按钮用于失败重试或手动强制当前模型。
 
 ### 9.6 注入链路验证
 

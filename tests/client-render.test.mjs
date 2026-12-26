@@ -248,25 +248,21 @@ test('engine installation settings live on the engine page with rolling mirrors 
   walkNodes((await renderPage(settings.component, props, 0)).tree, node => {
     if (node.props?.['aria-label']) controls.push(node)
   })
-  for (const label of ['memoryMode', 'autoInstall', 'pipIndexes', 'engineSource', 'engineUvMirror', 'enginePythonMirror', 'engineAllowUnpinned']) {
-    assert.equal(controls.filter(node => node.props['aria-label'] === label).length, 1, label)
-    assert.ok(!treeText((await renderPage(settings.component, props, 2)).tree).includes(label), `${label} must not remain on memory settings`)
+  assert.equal(controls.filter(node => node.props['aria-label'] === 'memoryMode').length, 0, 'memoryMode is a legacy migration key, not a control')
+  assert.ok(!treeText((await renderPage(settings.component, props, 2)).tree).includes('memoryMode'), 'memoryMode must not remain on memory settings')
+  for (const removed of ['autoInstall', 'pipIndexes', 'engineSource', 'engineUvMirror', 'enginePythonMirror', 'engineAllowUnpinned']) {
+    assert.equal(controls.filter(node => node.props['aria-label'] === removed).length, 0, `${removed} should be removed from engine page`)
   }
-  const toggle = controls.find(node => node.props['aria-label'] === 'engineAllowUnpinned')
-  assert.equal(toggle.props['aria-checked'], true, 'missing settings use the enabled default')
-  toggle.props.onClick()
-  const updated = []
-  walkNodes((await renderPage(settings.component, props, 0)).tree, node => {
-    if (node.props?.['aria-label'] === 'engineAllowUnpinned') updated.push(node)
-  })
-  assert.equal(updated[0].props['aria-checked'], false, 'the engine-page toggle still supports opting out')
-  updated[0].props.onClick()
   await new Promise(resolve => setTimeout(resolve, 300))
 })
 
 test('session, integration and policy settings stay in separate sibling sections', async (t) => {
   const { nodes } = await renderVectorSettings(t, {}, {}, 2)
   const sections = nodes.filter(node => node.type?.name === 'Section')
+  assert.equal(nodes.some(node => node.props?.className === 'dshm-settings-advanced'), false,
+    'engineering settings must render directly in the settings page without a collapsible wrapper')
+  assert.equal(nodes.some(node => node.props?.className === 'dshm-settings-advanced-summary'), false,
+    'engineering settings must not expose a collapse control')
   const groups = [
     ['settingsGroupSession', ['newSessionPrompt', 'newSessionDefault', 'sidebarSettings']],
     ['settingsGroupIntegration', ['inboundToolNames']],
@@ -841,6 +837,11 @@ test('sidebar entity reminder opens the selected library memory page and can be 
       walkNodes(tree, node => { if (node.type === 'button') found.push(node) })
       return found
     }
+    const reminders = []
+    walkNodes(tree, node => { if (node.type === 'section' && node.props?.role === 'status') reminders.push(node) })
+    assert.equal(reminders.length, 1)
+    assert.equal(reminders[0].props.style.borderLeftWidth, 4, 'the reminder keeps the 1.6.3 warning stripe')
+    assert.ok(reminders[0].props.style.border.includes('1px solid'), 'the reminder keeps the 1.6.3 warning border')
     const review = rpcCalls.find(row => row.endpoint === 'listEntityMergeReviews')
     assert.deepEqual(review.payload, { libraryId: 'lib-1', sessionId: 'probe-session', limit: 1, reviewState: 'human' })
     assert.ok(treeText(tree).includes('entityReviewSidebarTitle'), 'the unresolved-candidate reminder is visible')
@@ -1844,7 +1845,60 @@ test('switch waits for two clicks, reports in-flight work, and keeps a failed op
   assert.ok(failed.nodes.some(node => node.props?.role === 'alert' && treeText(node).includes('verified managed runtime')))
   assert.match(treeText(failed.tree), /old-model/)
   assert.match(treeText(failed.tree), /managedVectorRequested/)
-  assert.equal(view.rpcCalls.filter(call => call.endpoint === 'switchLocalVectorProfile').length, 1)
+  const switches = view.rpcCalls.filter(call => call.endpoint === 'switchLocalVectorProfile')
+  assert.equal(switches.length, 1)
+  assert.equal(switches[0].payload.id, 'fixture-installed')
+  assert.equal(switches[0].payload.force, false, 'a different requested model rebuilds without forcing the active space')
+})
+
+test('an active installed model exposes force rebuild without a requested profile', async (t) => {
+  const view = await renderVectorSettings(t, {
+    settings: { memoryBackend: 'api', vectorSource: 'local' },
+    localVector: {
+      ...VECTOR_CATALOG_FIXTURE,
+      runtime: { status: 'installed', ready: true, path: 'runtime' },
+      vector: { active: { catalogId: 'fixture-installed', generation: 1 }, requested: null, pending: null },
+    },
+  }, { switchLocalVectorProfile: () => ({ ok: true }) })
+  const button = current => current.nodes.find(node => node.type === 'button' && node.props.title === 'managedVectorSwitch')
+  assert.ok(button(view), 'the current active model must remain rebuildable')
+  assert.equal(button(view).props.disabled, false, 'a legacy requested=active marker must not grey out the rebuild action')
+  await button(view).props.onClick()
+  const armed = await view.rerender()
+  await button(armed).props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const switches = view.rpcCalls.filter(call => call.endpoint === 'switchLocalVectorProfile')
+  assert.equal(switches.length, 1)
+  assert.equal(switches[0].payload.id, 'fixture-installed')
+  assert.equal(switches[0].payload.force, true)
+})
+
+test('pending vector writes automatically rebuild the active model without another click', async (t) => {
+  const view = await renderVectorSettings(t, {
+    settings: { memoryBackend: 'api', vectorSource: 'local' },
+    localVector: {
+      ...VECTOR_CATALOG_FIXTURE,
+      runtime: { status: 'installed', ready: true, path: 'runtime' },
+      vector: {
+        active: { catalogId: 'fixture-installed', fingerprint: 'active-fingerprint', generation: 3 },
+        requested: null,
+        pending: null,
+        pendingWrites: 2,
+        missingLibraries: [],
+      },
+    },
+  }, { switchLocalVectorProfile: () => ({ ok: true }) })
+  const rendered = await view.rerender()
+  const autoEffect = rendered.effects.at(-1)
+  assert.ok(autoEffect, 'the managed vector panel must schedule automatic repair')
+  autoEffect.fn()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const switches = view.rpcCalls.filter(call => call.endpoint === 'switchLocalVectorProfile')
+  assert.equal(switches.length, 1, 'repair starts automatically instead of waiting for a manual button click')
+  assert.equal(switches[0].payload.id, 'fixture-installed')
+  assert.equal(switches[0].payload.force, true)
+  assert.equal(switches[0].payload.confirmed, true)
 })
 
 test('pending manifests show verification and size reasons; persisted migration failures remain visible', async (t) => {
@@ -1902,20 +1956,21 @@ test('API vector settings render provider fields and hide the managed local cata
     localVector: VECTOR_CATALOG_FIXTURE,
   })
   const text = treeText(tree)
-  for (const visible of ['vectorSourceApi', 'provider', 'model', 'baseUrl', 'apiKey', 'summaryModel']) {
+  for (const visible of ['vectorSourceApi', 'provider', 'model', 'baseUrl', 'apiKey']) {
     assert.ok(text.includes(visible), visible + ' did not render')
   }
+  assert.ok(!text.includes('summaryModel'), 'retired summaryModel controls must not render')
   assert.ok(nodes.some((node) => node.type === 'select' && node.props.value === 'jina'))
   assert.ok(nodes.some((node) => node.type === 'input' && node.props.value === 'fixture-api-model'))
   assert.ok(nodes.some((node) => node.type === 'input' && node.props.value === 'https://example.invalid/v1'))
-  assert.equal(nodes.filter((node) => node.type === 'input' && node.props.type === 'password').length, 2)
+  assert.equal(nodes.filter((node) => node.type === 'input' && node.props.type === 'password').length, 1)
   assert.ok(!text.includes('Fixture Download Model'))
   assert.ok(!text.includes('managedVectorDownload'))
   assert.ok(!nodes.some((node) => node.type === 'progress'))
 })
 
 // 日志行的三档视觉状态。真实读数里整理超时记的是 level=warn + ok=false
-//（lib/private.js 的超时路径），所以「只看 level==='error'」会把它显示成正常行——
+//（application/consolidation-execution-service.js 的超时路径），所以「只看 level==='error'」会把它显示成正常行——
 // 用户看到的就是「失败长得好普通」。这条钉的是行为：哪一行该红、哪一行该橙、
 // 哪一行什么都不该标。
 test('failed and degraded activity rows are visually distinguished from normal rows', async () => {

@@ -4,6 +4,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { chromium } from 'playwright'
+import { resolveBrowserLaunchOptions } from './browser-launch.mjs'
 
 // Real shared UI/RPC, synthetic identities and no model/network side effects.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-review-browser-'))
@@ -65,7 +66,7 @@ try {
   server = http.createServer((req, res) => { void handler(req, res).catch(error => { console.error(error); res.writeHead(500); res.end('fixture failure') }) })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}/dsh-memu-memory/ui`
-  browser = await chromium.launch({ headless: true, channel: 'msedge' })
+  browser = await chromium.launch(resolveBrowserLaunchOptions({ channelEnv: 'UI_BROWSER_CHANNEL', defaultWindowsChannel: 'msedge' }))
   for (const [locale, width] of [['zh-CN', 1440], ['zh-CN', 390], ['en-US', 1440], ['en-US', 320], ['zh-CN', 1600]]) {
     const context = await browser.newContext({ viewport: { width, height: 1000 }, locale, reducedMotion: 'reduce' })
     const page = await context.newPage()
@@ -112,7 +113,8 @@ try {
     assert.ok((await candidates.last().textContent()).includes('Project Notes'))
     if (locale === 'zh-CN' && width === 1440) {
       await select.selectOption(emptyBooks[0].id)
-      await page.waitForFunction(() => document.querySelector('.dshm-entity-review-content')?.getAttribute('aria-busy') === 'false')
+      await page.waitForFunction(() => document.querySelector('.dshm-entity-review-content')?.getAttribute('aria-busy') === 'false'
+        && document.querySelectorAll('.dshm-entity-review-card').length === 0)
       const section = select.locator('xpath=ancestor::section[1]')
       const before = await section.boundingBox()
       let release
@@ -121,7 +123,7 @@ try {
       await select.selectOption(emptyBooks[1].id)
       await page.waitForFunction(() => document.querySelector('.dshm-entity-review-content')?.getAttribute('aria-busy') === 'true')
       const during = await section.boundingBox()
-      assert.ok(Math.abs(before.height - during.height) <= 1, 'empty library switches preserve the panel height')
+      assert.ok(Math.abs(before.height - during.height) <= 1, `empty library switches preserve the panel height (before=${before.height}, during=${during.height})`)
       release()
       await page.waitForFunction(() => document.querySelector('.dshm-entity-review-content')?.getAttribute('aria-busy') === 'false')
       await page.unroute('**/listEntityMergeReviews')

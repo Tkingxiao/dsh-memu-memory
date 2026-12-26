@@ -7,6 +7,7 @@ import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import sharp from 'sharp'
 import { chromium } from 'playwright'
+import { resolveBrowserLaunchOptions } from './browser-launch.mjs'
 
 // Exercise shipped UI/RPC and real image bytes in a disposable library.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-media-browser-'))
@@ -72,7 +73,7 @@ try {
   }) })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}/dsh-memu-memory/ui?libraryId=${libraryId}`
-  browser = await chromium.launch({ headless: true, channel })
+  browser = await chromium.launch(resolveBrowserLaunchOptions({ channelEnv: 'UI_BROWSER_CHANNEL', defaultWindowsChannel: channel }))
   for (const [locale, width, theme, reducedMotion] of [
     ['zh-CN', 1440, 'light', 'no-preference'], ['zh-CN', 390, 'light', 'no-preference'],
     ['en-US', 1440, 'dark', 'no-preference'], ['en-US', 390, 'dark', 'reduce'],

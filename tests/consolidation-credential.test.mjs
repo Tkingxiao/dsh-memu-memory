@@ -113,7 +113,7 @@ function host({
   return ctx
 }
 
-// C 包第 6 条：写前重验父授权、凭证只认对账过的结果。
+// 写前重验父授权，凭证只认对账过的结果。
 
 test('a verified receipt becomes the completion credential and advances the checked cursor', async () => {
   const sessionId = 'cred-ok'

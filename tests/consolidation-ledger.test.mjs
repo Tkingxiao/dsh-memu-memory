@@ -33,7 +33,7 @@ function snapshot(through = 20, from = 0) {
   return { hash: 'hash-' + through + '-' + from, fromSeq: from, throughSeq: through, eventCount: through - from + 1, source: 'lease-live' }
 }
 
-// C 包第 5 条：checked/pending/inflight 三个边界分开记，一个失败不能把三个一起推错。
+// checked/pending/inflight 三个边界分开记，一个失败不能把三个一起推错。
 
 test('a job holds a lease and a second job is refused while it is live', () => {
   const sessionId = 'led-lease'
@@ -376,7 +376,7 @@ test('auto receipt synthesizes a verified receipt from the library diff', () => 
 })
 
 test('decideCompletion never settles a silent worker on its own', () => {
-  // 结算空正文的规则已经上移到 private.js 的调用点：那里知道「worker 一个字没说、库里也没
+  // 结算空正文的规则已经上移到 application/consolidation-execution-service.js 的调用点：那里知道「worker 一个字没说、库里也没
   // 多出条目」这一种情形（见 tests/consolidation-fork.test.mjs 与 tests/cycle.test.mjs）。
   // 模块层只保留一个方向的保证：没有回执就不给凭证。
   const silent = receipt.decideCompletion({ text: '', wrote: 0 })

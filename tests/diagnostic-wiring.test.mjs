@@ -55,6 +55,7 @@ test('RPC handler failures retain correlation and call sites without exporting t
   assert.match(entry.correlationId, /^ref:[a-f0-9]{16}$/)
   assert.match(entry.error.stack, /rpc\.js:\d+:\d+/)
   assert.match(entry.context.sessionId, /^ref:/)
+  assert.match(entry.versions.pluginBuild, /^[a-f0-9]{16}$/)
   const report = collectDiagnosticReport()
   assert.equal(report.components.rpc.status, 'degraded')
   const later = collectDiagnosticReport({ now: Date.now() + 25 * 3_600_000 })

@@ -956,6 +956,51 @@ test('browseWall all-libraries view: absent capability allows, present callback 
   }
 })
 
+test('non-string libraryId is forbidden and session browseWall cannot enumerate other libraries', async () => {
+  const libB = state.createLibrary({ name: 'auth-wall-b', cwd: path.join(home, 'auth-wall-b') })
+  state.updatePrivateIndex(libB.id, (index) => {
+    index.entries['mem-wall-b-secret'] = {
+      title: 'B secret', content: 'TOPSECRET-B', status: 'active', layer: 'long_term',
+      visibility: 'shared', disclosure: 'can_tell', source: 'user_said',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    }
+  })
+  state.updateGlobalIndex((index) => {
+    index.entries['mem-wall-global-secret'] = {
+      title: 'global secret', content: 'GLOBAL-WALL-SECRET', status: 'active', layer: 'long_term',
+      visibility: 'shared', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    }
+  })
+  state.flushState()
+  try {
+    for (const prefix of prefixes) {
+      auth.callbackMode = 'present'
+      auth.libraryDecision = true
+      auth.libraryCalls = 0
+      for (const [endpoint, extra] of [['getMemory', { id: 'mem-wall-b-secret' }], ['addMemory', { content: 'cross write' }]]) {
+        const denied = await send(prefix.route, prefix.base + '/' + endpoint, {
+          method: 'POST', body: envelope(endpoint, { libraryId: [libB.id], sessionId, ...extra }),
+        })
+        assert.equal(denied.res.status, 403, `${prefix.name} ${endpoint}: non-string libraryId must be rejected`)
+        assert.equal(auth.libraryCalls, 0, `${prefix.name} ${endpoint}: session credential never falls back to the host callback`)
+      }
+      const wall = await send(prefix.route, prefix.base + '/browseWall', {
+        method: 'POST', body: envelope('browseWall', { sessionId }),
+      })
+      assert.equal(wall.res.status, 200)
+      const value = JSON.parse(wall.res.text).result.value
+      assert.ok(value.items.length >= 1)
+      assert.ok(value.items.every(item => item.libraryId === library.id), `${prefix.name}: session wall stays on its bound library`)
+      assert.equal(JSON.stringify(value).includes('TOPSECRET-B'), false)
+      assert.equal(JSON.stringify(value).includes('GLOBAL-WALL-SECRET'), false)
+      assert.equal(auth.libraryCalls, 0)
+    }
+  } finally {
+    state.updateGlobalIndex((index) => { delete index.entries['mem-wall-global-secret'] })
+    state.flushState()
+  }
+})
+
 // standalone fetch 包装器：403 信封透传 error.message，而不是只报状态码
 // 以保留服务端提供的拒绝原因。
 test('standalone rpc wrapper surfaces the server error message instead of the status code', () => {
@@ -1013,6 +1058,14 @@ test('a host that only exposes connection.admit stays guarded', async () => {
   assert.deepEqual(refused.reads, [])
   assert.deepEqual(refused.writes, [])
 
+  const unavailable = await fire({ rejection: 503 })
+  assert.equal(unavailable.status, 503, 'admit preserves an authentication infrastructure failure')
+  assert.equal(unavailable.text.includes('body read'), false)
+
+  const viewer = await fire({ peer: { principal: { kind: 'share-viewer' } } })
+  assert.equal(viewer.status, 403, 'a non-owner peer cannot use the memory plugin RPC')
+  assert.equal(viewer.text.includes('body read'), false)
+
   const admitted = await fire({ peer: {} })
   assert.ok(admitted.status !== 403 && admitted.status !== 401, 'an admitted peer passes the guard')
   assert.equal(admitted.admitCalls, 1)
@@ -1041,4 +1094,18 @@ test('modern WebServer admission is reused without authenticating an admitted pe
     assert.equal(res.status, 200)
     assert.equal(JSON.parse(res.text).result.ok, true)
   }
+
+  const deniedRes = makeResponse()
+  const deniedReq = {
+    method: 'POST',
+    url: '/dsh-memu-memory/getSettingsState',
+    headers: {},
+    async *[Symbol.asyncIterator]() {
+      throw new Error('the body was read before owner admission')
+    },
+  }
+  await routes[0].handler(deniedReq, deniedRes, { principal: { kind: 'share-viewer' } })
+  await deniedRes.done
+  assert.equal(deniedRes.status, 403)
+  assert.equal(deniedRes.text, 'forbidden')
 })

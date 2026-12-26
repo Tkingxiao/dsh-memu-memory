@@ -205,3 +205,27 @@ test('an expired delete stash cannot be restored, is swept and never enters a ba
     'permanently deleted bodies must not leak into a backup',
   )
 })
+
+test('a session in another branch cannot restore a deleted body it cannot see', async () => {
+  const { indexDir, writeJson } = await import('../lib/paths.js')
+  const lib = state.createLibrary({ name: 'restore-scope', cwd: path.join(home, 'ws', 'restore-scope') })
+  for (const [id, branch] of [['restore-west', 'west'], ['restore-east', 'east']]) {
+    state.ensureSession(id, { cwd: lib.scopeKey, libraryId: lib.id })
+    state.setSessionBinding(id, { useLibrary: true })
+    await dispatch({}, 'setMemoryContext', { sessionId: id, context: { branchId: branch } })
+  }
+  const stashPath = path.join(indexDir(), `${lib.id}.deleted.json`)
+  const entry = { title: 'west secret', content: 'WEST-BODY', status: 'archived', layer: 'long_term', context: { branchId: 'west' } }
+  writeJson(stashPath, { items: { 'mem-west-gone': { deletedAt: new Date().toISOString(), entry } } })
+
+  await assert.rejects(
+    () => dispatch({}, 'deleteMemory', { libraryId: lib.id, id: 'mem-west-gone', restore: true, sessionId: 'restore-east' }),
+    /not visible/,
+  )
+  assert.equal(state.loadPrivateIndex(lib.id).entries['mem-west-gone'], undefined, 'rejected restore must not reinsert the body')
+  assert.equal(JSON.parse(fs.readFileSync(stashPath, 'utf8')).items['mem-west-gone'].entry.content, 'WEST-BODY', 'stash must stay intact')
+
+  const restored = await dispatch({}, 'deleteMemory', { libraryId: lib.id, id: 'mem-west-gone', restore: true, sessionId: 'restore-west' })
+  assert.equal(restored.entry.content, 'WEST-BODY')
+  assert.equal(state.loadPrivateIndex(lib.id).entries['mem-west-gone'].content, 'WEST-BODY')
+})

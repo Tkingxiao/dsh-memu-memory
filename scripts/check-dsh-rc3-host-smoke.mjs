@@ -10,6 +10,7 @@ import net from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { resolveBrowserLaunchOptions } from './browser-launch.mjs'
 import { startMockLlm } from './mock-llm.mjs'
 import { locateSessionLog, readSessionEvents } from './drive-session.mjs'
 
@@ -20,7 +21,10 @@ const hostBin = path.resolve(option('--host-bin', ''))
 if (!option('--host-bin', '')) throw new Error('--host-bin is required')
 assert.ok(fs.existsSync(hostBin), 'host bin missing: ' + hostBin)
 const sourceRoot = path.resolve(path.dirname(hostBin), '../../..')
-const hostCwd = path.resolve(option('--host-cwd', fs.existsSync(path.join(sourceRoot, 'apps/cli/lib/bin.js')) ? sourceRoot : process.cwd()))
+const pkgRoot = path.resolve(path.dirname(hostBin), '..')
+const isMonorepo = fs.existsSync(path.join(sourceRoot, 'apps/cli/lib/bin.js'))
+const hostPackagePath = isMonorepo ? path.join(sourceRoot, 'package.json') : path.join(pkgRoot, 'package.json')
+const hostCwd = path.resolve(option('--host-cwd', isMonorepo ? sourceRoot : fs.existsSync(hostPackagePath) ? pkgRoot : process.cwd()))
 const run = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-rc3-smoke-'))
 const home = path.join(run, 'home')
 const data = path.join(home, 'memu')
@@ -40,6 +44,7 @@ process.env.DSH_MEMU_HOME = data
 process.env.DSH_MEMU_MEMORY_HOME = data
 const state = await import('../lib/state.js')
 const memory = await import('../lib/memory.js')
+const graph = await import('../lib/graph.js')
 const packageVersion = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).version
 let mock, child, browser, failure = null, stage = 'prepare'
 
@@ -138,7 +143,8 @@ const freePort = async () => {
 try {
   const hostVersion = launch('host-version', ['--version'])
   assert.equal(hostVersion.status, 0, hostVersion.stderr)
-  assert.equal(hostVersion.stdout.trim(), '0.3.0-rc.3')
+  const hostPackage = JSON.parse(fs.readFileSync(hostPackagePath, 'utf8'))
+  assert.equal(hostVersion.stdout.trim(), hostPackage.version)
   check('host-cli-version', { version: hostVersion.stdout.trim(), node: process.version })
 
   mock = await startMockLlm({ port: 0, log: path.join(run, 'mock.jsonl'), reply: 'Isolated rc.3 host reply.' })
@@ -177,6 +183,19 @@ try {
         layer: 'must_remember', pinReason: 'rc3 isolated host smoke validation', pinSource: 'user_explicit',
       })
       memoryId = written.id
+      await memory.privateRemember({ exec, title: '紫色石英项链', content: '紫色石英项链放在书桌抽屉里。' })
+      graph.createEntity({ exec, libraryId: lib.id, name: '林眠', kind: 'person', aliases: ['阿眠'], status: 'confirmed' })
+      const gated = await memory.privateRecall({ exec, query: 'v9.9.9 项链', relevanceThreshold: 0 })
+      assert.equal(gated.abstained, true, 'explicit low-confidence recall must abstain in the real host')
+      assert.equal(gated.files.length, 0)
+      assert.ok(gated.confidence && gated.trace.confidence)
+      const automatic = await memory.privateRecall({ exec, query: 'v9.9.9 项链', purpose: 'automatic', relevanceThreshold: 0 })
+      assert.equal(automatic.abstained, false, 'automatic recall never abstains')
+      const alias = await memory.privateRecall({ exec, query: '阿眠去了哪里', relevanceThreshold: 0 })
+      assert.equal(alias.trace.request.intent, 'entity')
+      assert.ok(alias.trace.rerank.anchors >= 1, 'confirmed entity alias feeds rerank anchors')
+      assert.ok(alias.confidence)
+      check('rp-recall-enhancements-live', { abstained: gated.abstainReason, anchors: alias.trace.rerank.anchors })
       state.flushState()
     }
     assert.ok(sessionId, 'headless session id missing')
@@ -265,14 +284,42 @@ try {
   assert.equal(rpcBody.result?.ok, true, JSON.stringify(rpcBody.result?.error))
   check('web-auth-and-settings-rpc', { status: rpcResponse.status })
 
+  const profileResponse = await fetch(`${origin}/dsh-memu-memory/applyRpProfile`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method: 'applyRpProfile', payload: {} }),
+    signal: AbortSignal.timeout(15000),
+  })
+  const profileBody = await profileResponse.json()
+  assert.equal(profileResponse.status, 200)
+  assert.equal(profileBody.result?.ok, true, JSON.stringify(profileBody.result?.error))
+  assert.equal(profileBody.result?.value?.privateTopK, 4)
+  assert.equal(profileBody.result?.value?.turnTokens, 360)
+  assert.equal(profileBody.result?.value?.domainIsolation, true)
+  assert.equal(profileBody.result?.value?.rerankMode, 'bounded')
+  check('web-rp-profile-rpc')
+
+  const hostStateResponse = await fetch(`${origin}/dsh-memu-memory/getState`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method: 'getState', payload: {} }),
+    signal: AbortSignal.timeout(15000),
+  })
+  const hostStateBody = await hostStateResponse.json()
+  assert.equal(hostStateResponse.status, 200)
+  assert.equal(hostStateBody.result?.ok, true, JSON.stringify(hostStateBody.result?.error))
+  const hostSurface = hostStateBody.result?.value?.hostSurface
+  assert.ok(hostSurface, 'getState exposes the public host capability fingerprint')
+  assert.equal(hostSurface.rpcGuard, 'admit')
+  assert.equal(hostSurface.schedule, 'none', 'this isolated profile does not load the optional schedule capability')
+  check('host-runtime-surface', hostSurface)
+
   stage = 'browser'
-  browser = await chromium.launch({ headless: true, channel: process.env.UI_BROWSER_CHANNEL || 'msedge' })
+  browser = await chromium.launch(resolveBrowserLaunchOptions({ channelEnv: 'UI_BROWSER_CHANNEL', defaultWindowsChannel: 'msedge' }))
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 } })
   await context.addCookies(cookie.split('; ').map(part => ({ name: part.slice(0, part.indexOf('=')), value: part.slice(part.indexOf('=') + 1), url: origin })))
   const page = await context.newPage()
   const pageErrors = []
   const consoleErrors = []
-  page.on('pageerror', error => pageErrors.push(error.message))
+  page.on('pageerror', error => pageErrors.push(error?.stack || error?.message || String(error)))
   page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 500)) })
   await page.goto(`${origin}/dsh-memu-memory/ui#/settings/settings`, { waitUntil: 'domcontentloaded' })
   try {
@@ -291,6 +338,16 @@ try {
   })
   assert.equal(inPage.status, 200)
   assert.equal(inPage.body.result?.ok, true)
+  const settingsText = await page.locator('body').innerText().catch(() => '')
+  assert.match(settingsText, /召回增强（RP）/, 'standalone settings must render the recall enhancement group')
+  assert.match(settingsText, /应用 RP 推荐配置/, 'standalone settings must render the RP profile button')
+  const fieldButtons = await page.locator('label.dshm-field button').count()
+  assert.equal(fieldButtons, 0, 'buttons inside settings fields must not extend their click target across the whole row')
+  const rpButton = page.getByRole('button', { name: /应用 RP 推荐配置/ }).first()
+  const rpBox = await rpButton.boundingBox()
+  const rpField = page.locator('.dshm-field:has-text("RP 推荐配置")').first()
+  const rpFieldBox = await rpField.boundingBox()
+  assert.ok(rpBox && rpFieldBox && rpBox.width < rpFieldBox.width * 0.85, 'RP profile button hit area must stay on the button, not the whole row')
   check('plugin-ui-mounted-and-rpc', { pageErrors: pageErrors.length })
 
   // Shared host shell: the client plugin must boot into the host page, not only the standalone UI.
@@ -298,7 +355,7 @@ try {
   const shellErrors = []
   const shellConsoleErrors = []
   const shellFailedResponses = []
-  shell.on('pageerror', error => shellErrors.push(error.message))
+  shell.on('pageerror', error => shellErrors.push(error?.stack || error?.message || String(error)))
   shell.on('console', message => { if (message.type() === 'error') shellConsoleErrors.push(message.text().slice(0, 500)) })
   shell.on('response', response => { if (response.status() >= 400 && response.url().includes('/dsh-memu-memory/')) shellFailedResponses.push(`${response.status()} ${response.url()}`) })
   await shell.goto(`${origin}/`, { waitUntil: 'domcontentloaded' })
@@ -313,6 +370,109 @@ try {
   // The shared shell must reach the host UI without client module loader errors.
   assert.equal(shellErrors.length, 0, shellErrors.slice(0, 3).join(' | '))
   check('shared-shell-client-loaded', { title: shellInfo.title, hasBoot: shellInfo.hasBoot })
+
+  // Main-shell legacy runtime prompt: fires without visiting WebUI, Keep is
+  // remembered for the same candidate set, and deletion needs two confirmations.
+  // Seed the upgrade leftovers, then reload the main shell as it would after a
+  // plugin update and host restart.
+  const legacyEngineDir = path.join(data, 'engine', '0.9.0')
+  const legacyUvDir = path.join(data, 'engine', 'runtime', 'uv')
+  const liveVectorDir = path.join(data, 'downloads', 'runtime', 'g1', 'node_modules', 'onnxruntime-node')
+  const memorySentinel = path.join(data, 'index', 'legacy-cleanup-sentinel.json')
+  fs.mkdirSync(path.join(legacyEngineDir, 'venv'), { recursive: true })
+  fs.writeFileSync(path.join(legacyEngineDir, 'venv', 'python.exe'), 'legacy')
+  fs.mkdirSync(legacyUvDir, { recursive: true })
+  fs.writeFileSync(path.join(legacyUvDir, 'uv.exe'), 'legacy')
+  fs.mkdirSync(liveVectorDir, { recursive: true })
+  fs.writeFileSync(path.join(liveVectorDir, 'package.json'), '{}')
+  fs.mkdirSync(path.dirname(memorySentinel), { recursive: true })
+  fs.writeFileSync(memorySentinel, '{}')
+  await shell.reload({ waitUntil: 'domcontentloaded' })
+  await shell.locator('style[data-dsh-memu-memory="ui"]').waitFor({ state: 'attached', timeout: 45000 })
+
+  const dismissSessionPromptOnly = async () => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const sessionModal = shell.locator('[data-dsh-memu-memory-gate] .dshm-new-session')
+      if (!await sessionModal.count() || !await sessionModal.isVisible().catch(() => false)) return
+      const later = sessionModal.getByRole('button', { name: /^(稍后|Later)$/ }).first()
+      if (await later.count()) await later.click().catch(() => {})
+      await sessionModal.waitFor({ state: 'detached', timeout: 3000 }).catch(() => {})
+      await shell.waitForTimeout(200)
+    }
+  }
+  const legacyMainModal = () => shell.locator('[data-dsh-memu-memory-gate] .dshm-legacy-runtime-modal')
+  await dismissSessionPromptOnly()
+  await legacyMainModal().waitFor({ state: 'visible', timeout: 10000 })
+  await shell.screenshot({ path: path.join(repo, 'logs', 'host-main-legacy-runtime-prompt.png'), animations: 'disabled' })
+  await legacyMainModal().getByRole('button', { name: '保留', exact: true }).click()
+  await legacyMainModal().waitFor({ state: 'detached', timeout: 5000 })
+  assert.equal(fs.existsSync(legacyEngineDir), true, 'main-shell Keep leaves legacy engine intact')
+  assert.equal(fs.existsSync(legacyUvDir), true, 'main-shell Keep leaves uv intact')
+
+  await shell.reload({ waitUntil: 'domcontentloaded' })
+  await shell.locator('style[data-dsh-memu-memory="ui"]').waitFor({ state: 'attached', timeout: 45000 })
+  await dismissSessionPromptOnly()
+  await shell.waitForTimeout(1500)
+  assert.equal(await legacyMainModal().count(), 0, 'Keep suppresses repeat auto-prompt for unchanged candidates')
+
+  await shell.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('dsh-memu-memory:legacy-runtime-kept:')) localStorage.removeItem(key)
+    }
+  })
+  await shell.reload({ waitUntil: 'domcontentloaded' })
+  await shell.locator('style[data-dsh-memu-memory="ui"]').waitFor({ state: 'attached', timeout: 45000 })
+  await dismissSessionPromptOnly()
+  await legacyMainModal().waitFor({ state: 'visible', timeout: 10000 })
+  await legacyMainModal().getByRole('button', { name: '删除', exact: true }).click()
+  await legacyMainModal().getByRole('button', { name: '再次确认删除这些旧文件', exact: true }).waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(fs.existsSync(legacyEngineDir), true, 'first main-shell Delete only previews')
+  assert.equal(fs.existsSync(legacyUvDir), true, 'first main-shell Delete does not remove uv')
+  await shell.screenshot({ path: path.join(repo, 'logs', 'host-main-legacy-runtime-confirm.png'), animations: 'disabled' })
+  await legacyMainModal().getByRole('button', { name: '再次确认删除这些旧文件', exact: true }).click()
+  await legacyMainModal().waitFor({ state: 'detached', timeout: 8000 })
+  assert.equal(fs.existsSync(legacyEngineDir), false, 'second confirmation deletes legacy engine')
+  assert.equal(fs.existsSync(legacyUvDir), false, 'second confirmation deletes legacy uv')
+  assert.equal(fs.existsSync(path.join(liveVectorDir, 'package.json')), true, 'active vector runtime preserved')
+  assert.equal(fs.existsSync(memorySentinel), true, 'memory index files preserved')
+  check('main-shell-legacy-runtime-cleanup', { autoPromptWithoutWebUi: true, keepPersisted: true, twoConfirmDelete: true })
+
+  // Wait for the async new-session gate modal and dismiss both host and plugin overlays.
+  await shell.locator('[data-dsh-memu-memory-gate] [role="dialog"]').waitFor({ state: 'visible', timeout: 4000 }).catch(() => {})
+  const dismissShellModals = async () => {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const gate = shell.locator('[data-dsh-memu-memory-gate] [role="dialog"]')
+      if (await gate.count() && await gate.first().isVisible().catch(() => false)) {
+        const laterBtn = gate.getByRole('button', { name: /^(稍后|Later)$/ }).first()
+        if (await laterBtn.count()) await laterBtn.click().catch(() => {})
+        else await shell.keyboard.press('Escape').catch(() => {})
+        await gate.waitFor({ state: 'detached', timeout: 3000 }).catch(() => {})
+        await shell.waitForTimeout(150)
+        continue
+      }
+      const hostOverlayBtn = shell.locator('[role="presentation"] button, [role="dialog"] button').filter({ hasText: /知道了|跳过|开始使用|稍后再说|关闭|完成|暂不|稍后|取消|继续|Continue|Later|Close|Skip|Cancel/i }).first()
+      if (await hostOverlayBtn.count() && await hostOverlayBtn.isVisible().catch(() => false)) {
+        await hostOverlayBtn.click().catch(() => {})
+        await shell.waitForTimeout(200)
+        continue
+      }
+      const ariaOverlayBtn = shell.locator('[role="presentation"] button[aria-label], [role="dialog"] button[aria-label], [role="presentation"] button[title], [role="dialog"] button[title]').first()
+      if (await ariaOverlayBtn.count() && await ariaOverlayBtn.isVisible().catch(() => false)) {
+        await ariaOverlayBtn.click().catch(() => {})
+        await shell.waitForTimeout(200)
+        continue
+      }
+      const hasMask = await shell.locator('[role="presentation"] [aria-hidden="true"], .dshm-modal-overlay, [role="presentation"]').first().isVisible().catch(() => false)
+      if (hasMask) {
+        await shell.mouse.click(8, 8).catch(() => {})
+        await shell.keyboard.press('Escape').catch(() => {})
+        await shell.waitForTimeout(200)
+        continue
+      }
+      break
+    }
+  }
+  await dismissShellModals()
   await shell.getByText('更多', { exact: true }).last().click()
   await shell.getByText('设置', { exact: true }).last().click()
   const memuSettingsTab = shell.getByText('MemU 记忆', { exact: true }).last()

@@ -9,7 +9,6 @@ process.env.DSH_MEMU_HOME = home
 process.env.MEMU_CONFIG = path.join(home, 'config.env')
 
 const config = await import('../lib/memu-config.js')
-const remote = await import('../lib/remote-summary.js')
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
@@ -113,47 +112,4 @@ test('summary config is stored and read without leaking its key', () => {
   assert.equal(summary.hasKey, true)
   assert.equal(summary.ready, true)
   assert.ok(!JSON.stringify(summary).includes('summary-secret'))
-})
-
-test('remote summary parses model-written memories from chat completions', async () => {
-  config.saveMemuConfig({
-    summaryModel: 'deepseek-chat',
-    summaryBaseUrl: 'https://api.deepseek.com/v1',
-    summaryApiKey: 'summary-secret',
-  })
-  const originalFetch = globalThis.fetch
-  let seen = null
-  globalThis.fetch = async (url, init) => {
-    seen = { url, init, body: JSON.parse(init.body) }
-    return {
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({
-        choices: [{
-          message: {
-            content: JSON.stringify({
-              memories: [
-                { title: '香菜', content: '他记得我不吃香菜。', tags: ['food'], open_loop: true, confidence: 0.7 },
-                { title: '', content: '', tags: [] },
-              ],
-            }),
-          },
-        }],
-      }),
-    }
-  }
-  try {
-    const memories = await remote.summarizeRemote({
-      transcript: '用户说他不吃香菜', libraryName: '测试库', domain: 'general',
-    })
-    assert.equal(seen.url, 'https://api.deepseek.com/v1/chat/completions')
-    assert.equal(seen.init.headers.authorization, 'Bearer summary-secret')
-    assert.equal(seen.body.model, 'deepseek-chat')
-    assert.equal(memories.length, 1)
-    assert.equal(memories[0].title, '香菜')
-    assert.equal(memories[0].openLoop, true)
-    assert.equal(memories[0].confidence, 0.7)
-  } finally {
-    globalThis.fetch = originalFetch
-  }
 })

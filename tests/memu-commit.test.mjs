@@ -45,10 +45,27 @@ test('commit splits recall_files into bounded batches and merges array and numbe
   assert.equal(commitBatches({ recall_files: files(2) }).length, 1)
 })
 
-test('a single batch keeps the existing non-JSON warning result', async () => {
-  const run = async () => ({ stdout: 'not json', stderr: '', code: 0 })
-  const result = await commit({ payload: { recall_files: files(1), resource: [], user: {} }, route: 'remote-api', run })
-  assert.match(result.parseWarning, /non-JSON/)
+test('a single batch throws on non-JSON or soft-failure commit results', async () => {
+  const runNonJson = async () => ({ stdout: 'not json', stderr: '', code: 0 })
+  await assert.rejects(
+    commit({ payload: { recall_files: files(1), resource: [], user: {} }, route: 'remote-api', run: runNonJson }),
+    /non-JSON/,
+  )
+  const runSoftFail = async () => ({ stdout: JSON.stringify({ ok: false, error: 'embed failed' }), stderr: '', code: 0 })
+  await assert.rejects(
+    commit({ payload: { recall_files: files(1), resource: [], user: {} }, route: 'remote-api', run: runSoftFail }),
+    /failed/,
+  )
+})
+
+test('commit normalizes plugin habit track to MemU memory track', async () => {
+  let seen = null
+  const run = async (argv) => {
+    seen = JSON.parse(fs.readFileSync(argv[1], 'utf8'))
+    return { stdout: JSON.stringify({ recall_files: [], resources: [], count: 1 }), stderr: '', code: 0 }
+  }
+  await commit({ payload: { recall_files: [{ name: 'h1', track: 'habit', description: 't', content: 'c' }] }, route: 'remote-api', run })
+  assert.equal(seen.recall_files[0].track, 'memory')
 })
 
 test('configured embedding batch size defaults to 10 and honors a positive process override', () => {

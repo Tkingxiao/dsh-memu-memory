@@ -496,6 +496,8 @@ test('深校验结论按文件指纹缓存，但磁盘被改过就必须重新�
   assert.equal(manager.getStatus(entry.id, { deep: true }).verified, true, 'first deep check passes')
 
   // 同尺寸改写：readInstall 的 size 检查照样通过，只有 sha256 能看出差别。
+  // 等待跨过 Linux 粗粒度内核时钟 tick（如 ARM64 CONFIG_HZ=250 的 4ms 粒度），避免创建、首检与改写落在同一 jiffy。
+  await new Promise(resolve => setTimeout(resolve, 20))
   const target = path.join(root, entry.id, 'onnx', 'tiny.onnx')
   const original = fs.readFileSync(target)
   const flipped = Buffer.from(original)
@@ -504,6 +506,7 @@ test('深校验结论按文件指纹缓存，但磁盘被改过就必须重新�
   assert.equal(fs.statSync(target).size, original.length, 'same-size tamper on purpose')
   assert.equal(manager.getStatus(entry.id, { deep: true }).verified, false, 'the cached verdict must not hide a changed file')
 
+  await new Promise(resolve => setTimeout(resolve, 20))
   fs.writeFileSync(target, original)
   assert.equal(manager.getStatus(entry.id, { deep: true }).verified, true, 'restoring the bytes restores the verdict')
 })

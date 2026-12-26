@@ -1,5 +1,5 @@
 // The activation line is the only place that answers "is memory actually on" without
-// a debugger, and the silent-recall bug (P0-1) would have been visible from it. It was
+// a debugger, and the silent-recall bug would have been visible from it. It was
 // written by hand into a doc as an acceptance step nobody could run, because the host
 // keeps no log on disk. So the line is asserted here instead: apply() runs against a
 // fake context and the message has to match the live settings, not a stale copy.
@@ -13,7 +13,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-activation-'
 process.env.DSH_MEMU_HOME = home
 
 const plugin = await import('../lib/index.js')
-const { ENGINE_VERSION } = await import('../lib/engine.js')
+const { ENGINE_VERSION } = await import('../lib/builtin-engine.js')
 const { getSettings, getMemoryBackend } = await import('../lib/state.js')
 
 test.after(() => {

@@ -35,7 +35,7 @@ export function apply(ctx, config) {
   const report = value => fs.writeFileSync(config.report, JSON.stringify(value, null, 2))
   const fail = error => report({ ok: false, error: String(error?.stack || error) })
   const watchdog = setTimeout(() => fail(new Error('fork preset live probe timed out')), 240000)
-  ctx.inject(['agents', 'agentPresets'], scope => {
+  ctx.inject(['agents', 'agentPresets', 'sessionQuery'], scope => {
     scope.effect(() => {
       queueMicrotask(async () => {
         try {
@@ -76,6 +76,7 @@ export function apply(ctx, config) {
           })
           const binding = state.ensureSession(target.sessionId, { cwd: target.cwd, agentPreset: config.preset })
           state.setSessionBinding(target.sessionId, {
+            useLibrary: true,
             libraryId: binding.libraryId,
             memoryContext: { channelId: 'fork-preset-room', characterId: 'fork-preset', speakerId: 'fork-preset' },
           })
@@ -105,11 +106,18 @@ export function apply(ctx, config) {
           if (missingMemory.length) throw new Error('the fork request lost its write tools: ' + missingMemory.join(','))
           note('fork-tool-surface', { tools: forkHeader.tools, hostEntries })
 
-          const systemText = captured.system.filter(row => row.sessionId === result.childId).map(row => row.text).join('\n')
-          if (!/You are a coding agent powered by/.test(systemText)) {
-            throw new Error('the fork system prompt lost the parent persona; length ' + systemText.length)
+          const parentEvents = (await scope.get('sessionQuery')?.readSession?.(target.sessionId))?.events || []
+          const parentSystemText = parentEvents.filter(event => event?.type === 'system/message').map(messageText).join('\n')
+          let systemText = captured.system.filter(row => row.sessionId === result.childId).map(row => row.text).join('\n')
+          if (!systemText) {
+            const forkEvents = (await scope.get('sessionQuery')?.readSession?.(result.childId))?.events || []
+            systemText = forkEvents.filter(event => event?.type === 'system/message').map(messageText).join('\n')
           }
-          note('fork-persona-preserved', { systemChars: systemText.length })
+          const parentLead = parentSystemText.trim().split('\n')[0].trim().slice(0, 80)
+          if (!/You are a coding agent powered by/.test(systemText) && !(parentLead && systemText.includes(parentLead))) {
+            throw new Error('the fork system prompt lost the parent persona; length ' + systemText.length + ' head=' + JSON.stringify(systemText.slice(0, 120)) + ' parentHead=' + JSON.stringify(parentLead))
+          }
+          note('fork-persona-preserved', { systemChars: systemText.length, matchedParentLead: Boolean(parentLead && systemText.includes(parentLead)), head: systemText.trim().split('\n')[0].slice(0, 80) })
 
           const selection = captured.selections.filter(row => row.sessionId === result.childId).at(-1)
           if (!selection || !String(selection.agentPreset).startsWith('memu-fork-')) {

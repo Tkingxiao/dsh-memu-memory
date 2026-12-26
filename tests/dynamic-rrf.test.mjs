@@ -11,7 +11,7 @@ import {
 } from '../lib/curator-policy.js'
 import { buildCorpus, rankPairCandidates } from '../lib/text-retrieval.js'
 
-// —— 召回升级 P0-2：动态 RRF 权重 ——
+// —— 召回升级：动态 RRF 权重 ——
 // 权重数字单一来源 lib/curator-policy.js；开关 RRF_DYNAMIC 恒为 const，
 // ESM 不可运行时翻转，因此「开关关闭 = 静态路径」的等效性用两条证据覆盖：
 // (1) computeRRFWeights 对普通查询精确返回静态表常量（动态路径退化为静态）；

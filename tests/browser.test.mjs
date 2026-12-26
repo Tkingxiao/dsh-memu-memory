@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { extractDispatchMethods, checkRpcMethodCount } from '../scripts/check-doc-drift.mjs'
+import { collectRpcMethods, checkRpcMethodCount } from '../scripts/check-doc-drift.mjs'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-browser-'))
 process.env.DSH_MEMU_HOME = home
@@ -27,8 +27,8 @@ function seed(libraryId, id, entry) {
 
 test('browser RPC calls resolve to the documented surface including the diagnostic report', () => {
   const root = path.resolve(import.meta.dirname, '..')
-  const methods = new Set(extractDispatchMethods(fs.readFileSync(path.join(root, 'lib', 'rpc.js'), 'utf8')))
-  assert.equal(methods.size, 114)
+  const methods = new Set(collectRpcMethods(root))
+  assert.equal(methods.size, 117)
   assert.ok(methods.has('setMemoryIntegration'))
   assert.ok(methods.has('getDiagnosticReport'))
   assert.ok(methods.has('resolveAnchorReview'))
@@ -178,34 +178,25 @@ test('initSession with createLibrary:false leaves no library behind', async () =
 })
 
 test('switching to a version that is not installed is refused', async () => {
-  const { switchEngineVersion, listEngineVersions } = await import('../lib/engine.js')
+  const { switchEngineVersion, listEngineVersions } = await import('../lib/builtin-engine.js')
   const out = await switchEngineVersion('9.9.9-nope')
   assert.equal(out.ok, false)
   assert.match(out.error, /not installed/)
-  // Nothing may claim to be in use when no runtime exists.
+  // Nothing may claim to be in use when no legacy runtime exists.
   assert.ok(listEngineVersions().every((v) => !v.current || v.installed))
 })
 
-test('an install without history.json is backfilled from current.json', async () => {
+test('legacy engine directories on disk appear in version history for pruning', async () => {
   const engineHome = path.join(home, 'engine')
-  const version = '9.9.9-backfill'
-  const venv = path.join(engineHome, version, 'venv')
-  fs.mkdirSync(venv, { recursive: true })
-  fs.writeFileSync(path.join(engineHome, 'current.json'), JSON.stringify({
-    version,
-    venv,
-    python: path.join(venv, 'Scripts', 'python.exe'),
-    commands: ['list-files'],
-    mirror: 'https://example.invalid/simple',
-    installedAt: '2026-01-02T03:04:05.000Z',
-  }), 'utf8')
-  const { listEngineVersions } = await import('../lib/engine.js')
-  const row = listEngineVersions().find((v) => v.version === version)
-  assert.ok(row, 'the installed version must appear in the history list')
-  assert.equal(row.installedAt, '2026-01-02T03:04:05.000Z')
-  assert.equal(row.mirror, 'https://example.invalid/simple')
-  const history = JSON.parse(fs.readFileSync(path.join(engineHome, 'history.json'), 'utf8'))
-  assert.equal(history[version].installedAt, '2026-01-02T03:04:05.000Z')
+  const version = '9.9.9-legacy'
+  fs.mkdirSync(path.join(engineHome, version, 'venv'), { recursive: true })
+  const { listEngineVersions, ENGINE_VERSION } = await import('../lib/builtin-engine.js')
+  const rows = listEngineVersions()
+  assert.ok(rows.some((v) => v.version === ENGINE_VERSION && v.current === true))
+  const row = rows.find((v) => v.version === version)
+  assert.ok(row, 'the legacy directory must appear in the history list')
+  assert.equal(row.current, false)
+  assert.equal(row.legacy, true)
 })
 
 test('updateMemory and archiveMemory route by libraryId', async () => {

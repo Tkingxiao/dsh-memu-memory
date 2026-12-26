@@ -4,6 +4,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { chromium } from 'playwright'
+import { resolveBrowserLaunchOptions } from './browser-launch.mjs'
 
 // Exercise shipped RPC and canvas against disposable data, including warm-cache archive.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memory-repair-ui-'))
@@ -27,7 +28,7 @@ try {
   }) })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}/dsh-memu-memory/ui?libraryId=${book.id}#/settings/graph`
-  browser = await chromium.launch({ headless: true, channel: process.env.UI_BROWSER_CHANNEL || 'msedge' })
+  browser = await chromium.launch(resolveBrowserLaunchOptions({ channelEnv: 'UI_BROWSER_CHANNEL', defaultWindowsChannel: 'msedge' }))
   for (const locale of ['zh-CN', 'en-US']) for (const width of [1440, 390]) {
     state.savePrivateIndex(book.id, { entries: {
       'mem-visible': { ...entry('Visible memory'), links: [{ to: 'mem-retired', kind: 'relation' }] },

@@ -510,3 +510,36 @@ test('recallRelations ignores entity-mention edges even at confidence 1.0 but ke
   assert.deepEqual(related.map(item => item.id), ['mem-b'], 'the mention edge never takes a top-2 seat')
   assert.equal(related[0].kind, 'conflict')
 })
+
+test('legacy top-level branch_id is honored by fact-key, mention and candidate grouping', () => {
+  // Field evidence: the same fact_key in two different top-level branches must not
+  // chain into one version family (the raw `context` field is empty on both rows).
+  const fieldSnap = index({
+    'mem-fa': entry('事实一', '正文一。', { fact_key: 'k1', branch_id: 'west', createdAt: at(1), updatedAt: at(1), version: 1 }),
+    'mem-fb': entry('事实二', '正文二。', { fact_key: 'k1', branch_id: 'east', createdAt: at(2), updatedAt: at(2), version: 2 }),
+  })
+  assert.deepEqual(decide.fieldEvidenceEdges(fieldSnap).filter(edge => edge.rule === 'fact-key'), [],
+    'a west and an east legacy row are different fact families')
+
+  // Mention edges: an entity scoped to west must not absorb an east-only mention,
+  // even though neither memory carries a nested `context.branchId`.
+  const entity = { id: 'ent-w', name: '小檀', kind: 'person', status: 'confirmed', context: { branchId: 'west' } }
+  const mentionSnap = index({
+    'mem-west': entry('小檀来了', '小檀进门坐下。', { branch_id: 'west' }),
+    'mem-east': entry('小檀也来了', '小檀也进门坐下。', { branch_id: 'east' }),
+  })
+  const mention = decide.decideAutoLinks({ index: mentionSnap, entities: [entity] }).filter(edge => edge.rule === 'entity-mention')
+  assert.deepEqual(mention.map(edge => edge.from), ['mem-west'], 'the east mention is outside the entity scope')
+
+  // Candidate pass: the two legacy rows must not be grouped or paired cross-branch.
+  const candSnap = index({
+    'mem-cw': entry('yuike west', 'yuike 的西部记录。'),
+    'mem-ce': entry('yuike east', 'yuike 的东部记录。'),
+  })
+  candSnap.entries['mem-cw'].branch_id = 'west'
+  candSnap.entries['mem-ce'].branch_id = 'east'
+  const suggestion = privateLinks.suggestPrivateLinks({ index: candSnap, ids: ['mem-cw'] })
+  assert.deepEqual(suggestion.autoLinks, [], 'no cross-branch auto link')
+  assert.deepEqual(suggestion.candidates, [], 'no cross-branch candidate')
+  assert.deepEqual(suggestion.entityHubs, [], 'no cross-branch entity hub')
+})

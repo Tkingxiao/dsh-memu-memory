@@ -2,8 +2,9 @@
 // Anti-drift gates for documented counts and tracked test files.
 //
 // Gate 1 - RPC method count:
-//   Count the top-level case labels inside the dispatch() function in lib/rpc.js.
-//   Other switch statements in that file must not contribute. Then require every
+//   Count one exported handler per lib/application/routes/*-routes.js module. If
+//   that layout is absent, fall back to top-level case labels inside dispatch() in
+//   lib/rpc.js (other switches in that file do not contribute). Then require every
 //   <!-- rpc-method-count: N --> marker in README*.md, AGENTS.md and docs/*.md
 //   to exist and carry that same measured value.
 //
@@ -26,6 +27,7 @@ import { fileURLToPath } from 'node:url'
 
 const DEFAULT_ROOT = path.resolve(import.meta.dirname, '..')
 const RPC_FILE = 'lib/rpc.js'
+const RPC_ROUTE_DIR = 'lib/application/routes'
 const MARKER_RE = /<!--\s*rpc-method-count\s*:\s*(\d+)\s*-->/g
 const REQUIRED_FILES = [
   'tests/loader-register.mjs',
@@ -38,10 +40,11 @@ const REQUIRED_FILES = [
 const outcome = (label, status, summary, details = []) => ({ label, status, summary, details })
 const firstLine = (value) => String(value || '').trim().split(/\r?\n/)[0] || ''
 
-// Extract only the top-level case labels of async function dispatch(...).
-// The scanner walks the function body with quote/comment awareness and records
-// case labels at depth 2: function body depth 1, dispatch switch body depth 2.
-// Nested switches inside a case body sit deeper and are ignored.
+// Legacy fallback: extract only the top-level case labels of async function
+// dispatch(...) from a monolithic lib/rpc.js. The scanner walks the function body
+// with quote/comment awareness and records case labels at depth 2: function body
+// depth 1, dispatch switch body depth 2. Nested switches inside a case body sit
+// deeper and are ignored.
 export function extractDispatchMethods(source) {
   const head = /\basync\s+function\s+dispatch\s*\(/.exec(source)
   if (!head) throw new Error('async function dispatch(...) not found in ' + RPC_FILE)
@@ -104,6 +107,43 @@ export function extractDispatchMethods(source) {
   return unique
 }
 
+// Route modules export plain async handler methods at object depth. The exact
+// two-space method shape is part of the module convention and keeps nested
+// async callbacks inside a handler from being counted as separate endpoints.
+export function extractRouteModuleMethods(source) {
+  const names = []
+  for (const line of String(source || '').split(/\r?\n/)) {
+    const match = /^  async ([A-Za-z_$][\w$]*)\(ctx, payload\) \{/.exec(line)
+    if (match) names.push(match[1])
+  }
+  return names
+}
+
+export function collectRpcMethods(root) {
+  const routeDir = path.join(root, RPC_ROUTE_DIR)
+  let files = []
+  try {
+    files = fs.readdirSync(routeDir).filter((name) => name.endsWith('-routes.js')).sort()
+  } catch {
+    files = []
+  }
+  if (files.length === 0) {
+    return extractDispatchMethods(fs.readFileSync(path.join(root, RPC_FILE), 'utf8'))
+  }
+  const methods = []
+  const seen = new Map()
+  for (const name of files) {
+    const source = fs.readFileSync(path.join(routeDir, name), 'utf8')
+    for (const method of extractRouteModuleMethods(source)) {
+      if (seen.has(method)) throw new Error(`duplicate RPC route ${method} in ${seen.get(method)} and ${name}`)
+      seen.set(method, name)
+      methods.push(method)
+    }
+  }
+  if (methods.length === 0) throw new Error('no RPC methods found in ' + RPC_ROUTE_DIR)
+  return methods
+}
+
 // Root README*.md, AGENTS.md and docs/*.md are the only docs allowed to carry
 // the marker. Keeping the list narrow means a stray marker in another doc
 // cannot silently satisfy the gate.
@@ -155,11 +195,11 @@ export function checkRpcMethodCount(root) {
   const label = 'rpc-method-count'
   let methods = []
   try {
-    methods = extractDispatchMethods(fs.readFileSync(path.join(root, RPC_FILE), 'utf8'))
+    methods = collectRpcMethods(root)
   } catch (error) {
     return outcome(label, 'fail', 'cannot measure the RPC dispatch surface', [
       String(error && error.message ? error.message : error),
-      'expected: parse ' + RPC_FILE + ' dispatch()',
+      'expected: parse ' + RPC_FILE + ' dispatch() or ' + RPC_ROUTE_DIR + '/*-routes.js',
     ])
   }
   const expected = methods.length
@@ -179,7 +219,7 @@ export function checkRpcMethodCount(root) {
   if (markers.length === 0) {
     return outcome(label, 'fail', 'no rpc-method-count marker found', [
       'marker: (none)',
-      'expected: ' + expected + ' methods (dispatch in ' + RPC_FILE + ')',
+      'expected: ' + expected + ' methods (dispatch in ' + RPC_FILE + ' or ' + RPC_ROUTE_DIR + ')',
       'scanned: ' + (docs.length > 0 ? docs.join(', ') : '(no docs)'),
       'add the marker with the measured RPC method count',
     ])
@@ -189,7 +229,7 @@ export function checkRpcMethodCount(root) {
     const docCount = new Set(markers.map((entry) => entry.file)).size
     return outcome(label, 'ok', markers.length + ' marker(s) in ' + docCount + ' doc(s) agree on ' + expected + ' RPC methods', [])
   }
-  const details = ['expected: ' + expected + ' methods (dispatch in ' + RPC_FILE + ')']
+  const details = ['expected: ' + expected + ' methods (dispatch in ' + RPC_FILE + ' or ' + RPC_ROUTE_DIR + ')']
   for (const entry of markers) {
     details.push(entry.file + ': marker ' + entry.value + (entry.value === expected ? ' (agrees)' : ' != expected ' + expected))
   }

@@ -232,9 +232,8 @@ test('an old Default/__default__ binding is renamed to the conversation folder',
   assert.equal(library.name, 'project-adopted')
 })
 
-test('a fresh install starts with the four conveniences enabled', () => {
+test('a fresh install starts with the three conveniences enabled', () => {
   const settings = state.getSettings()
-  assert.equal(settings.autoInstallEngine, true)
   assert.equal(settings.newSessionPromptDismissed, false)
   assert.equal(settings.habitsInjection, true)
   assert.equal(settings.sleepConsolidation, true)

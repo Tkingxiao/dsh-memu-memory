@@ -7,8 +7,6 @@ import path from 'node:path'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-domain-isolation-'))
 process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
-process.env.DSH_MEMU_RT_MIN_ENTRIES = '1'
-process.env.DSH_MEMU_RT_INDEX = 'on'
 
 const state = await import('../lib/state.js')
 const {
@@ -19,13 +17,9 @@ const inject = await import('../lib/inject.js')
 const worker = await import('../lib/private.js')
 const lexicon = await import('../lib/lexicon.js')
 const lexScope = await import('../lib/lexicon-scope.js')
-const rt = await import('../lib/rt-index-service.js')
-const lexRt = await import('../lib/lexicon-rt.js')
 state.updateSettings({ memoryBackend: 'agent', crossLibraryRecall: false })
 
 test.after(async () => {
-  await rt.closeRtIndexService()
-  await lexRt.closeLexiconRt()
   state.flushState()
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
 })
@@ -238,24 +232,17 @@ test('turning isolation off also restores primary-library injection and body rea
   } finally { state.updateSettings({ domainIsolation: true }) }
 })
 
-test('warm RT mixed recall agrees with RT-off recall across eligible libraries', async () => {
+test('mixed recall includes eligible rp and mixed memories while excluding coding memories', async () => {
   const rp = fixture('warm-rp')
   const mixed = fixture('warm-mixed', 'mixed')
   seed(rp.libraryId, 'mem-warm-rp', { domain: 'rp', title: 'WarmMixedBeacon moon', content: 'lunar story' })
   seed(rp.libraryId, 'mem-warm-coding', { domain: 'coding', title: 'WarmMixedBeacon code', content: 'hidden project' })
   seed(mixed.libraryId, 'mem-warm-mixed', { domain: 'mixed', title: 'WarmMixedBeacon ocean', content: 'harbour story' })
-  assert.equal(rt.rebuildRt(rp.libraryId).ok, true)
-  assert.equal(rt.rebuildRt(mixed.libraryId).ok, true)
   const args = { exec: mixed.exec, query: 'WarmMixedBeacon', topK: 30, relevanceThreshold: 0 }
-  const warm = await privateRecall(args)
-  process.env.DSH_MEMU_RT_INDEX = 'off'
-  try {
-    const cold = await privateRecall(args)
-    assert.ok(names(warm).includes('mem-warm-rp'))
-    assert.ok(names(warm).includes('mem-warm-mixed'))
-    assert.ok(!names(warm).includes('mem-warm-coding'))
-    assert.deepEqual(names(warm).sort(), names(cold).sort())
-  } finally { process.env.DSH_MEMU_RT_INDEX = 'on' }
+  const result = await privateRecall(args)
+  assert.ok(names(result).includes('mem-warm-rp'))
+  assert.ok(names(result).includes('mem-warm-mixed'))
+  assert.ok(!names(result).includes('mem-warm-coding'))
   const rpResult = await privateRecall({ ...args, exec: rp.exec })
   assert.ok(names(rpResult).includes('mem-warm-rp'))
   assert.ok(!names(rpResult).includes('mem-warm-coding'))
@@ -266,7 +253,6 @@ test('cached recall and list views follow isolation toggles without an index wri
   const f = fixture('toggle-cache')
   seed(f.libraryId, 'mem-toggle-rp', { domain: 'rp', title: 'ToggleScopeBeacon moon', content: 'silver tides' })
   seed(f.libraryId, 'mem-toggle-coding', { domain: 'coding', title: 'ToggleScopeBeacon shell', content: 'container scripts' })
-  assert.equal(rt.rebuildRt(f.libraryId).ok, true)
   const recall = { exec: f.exec, query: 'ToggleScopeBeacon', topK: 30, relevanceThreshold: 0 }
   const list = { exec: f.exec, libraryId: f.libraryId, preferIndex: true }
   for (const enabled of [true, false, true]) {
@@ -309,8 +295,6 @@ test('warm lexicon concept views follow isolation toggles without a dictionary w
     for (const enabled of [false, true, false, true]) {
       state.updateSettings({ domainIsolation: enabled })
       const read = () => lexScope.recallLexicon(f.binding, 'obsidian waterfall').hits.some(item => item.termId === term.termId)
-      assert.equal(read(), !enabled)
-      await lexRt.waitForLexiconRt()
       assert.equal(read(), !enabled)
     }
   } finally { state.updateSettings({ domainIsolation: true }) }

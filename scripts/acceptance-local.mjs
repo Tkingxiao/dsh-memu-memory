@@ -17,6 +17,7 @@ import path from 'node:path'
 import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { collectRpcMethods } from './check-doc-drift.mjs'
 
 const execFileAsync = promisify(execFile)
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -41,7 +42,7 @@ const state = await import('../lib/state.js')
 const memory = await import('../lib/memory.js')
 const inject = await import('../lib/inject.js')
 const prompts = await import('../lib/prompts.js')
-const engine = await import('../lib/engine.js')
+const engine = await import('../lib/builtin-engine.js')
 const budget = await import('../lib/budget.js')
 const snippet = await import('../lib/snippet.js')
 const paths = await import('../lib/paths.js')
@@ -94,20 +95,20 @@ function idsIn(text) {
 }
 async function runTestFile(file) {
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+  // 用默认 TAP 汇总核对 pass/fail/cancelled：spec 只数 ✔ 会把「全 skipped / 0 通过」误判成 PASS。
+  const tapArgs = ['--import', './tests/loader-register.mjs', '--test', '--test-reporter=tap', file]
   try {
-    const out = await execFileAsync(
-      process.execPath,
-      // spec is required for the check-mark count below: the default TAP
-      // reporter never prints ✔, so every count would read 0.
-      ['--import', './tests/loader-register.mjs', '--test-reporter=spec', '--test', file],
-      { cwd: ROOT, env, timeout: 240000 },
-    )
+    const out = await execFileAsync(process.execPath, tapArgs, { cwd: ROOT, env, timeout: 240000, maxBuffer: 64 * 1024 * 1024 })
     const text = String(out.stdout || '')
-    const passed = (text.match(/\u2714/g) || []).length
-    return passed + ' check marks in ' + file
+    const metric = (name) => { const m = new RegExp('^# ' + name + ' (\\d+)\\s*$', 'm').exec(text); return m ? Number(m[1]) : null }
+    const pass = metric('pass'), fail = metric('fail'), cancelled = metric('cancelled') || 0, skipped = metric('skipped') || 0
+    if (pass === null || fail !== 0 || cancelled !== 0 || pass <= 0) {
+      throw new Error(file + ' TAP summary not green (pass=' + pass + ', fail=' + fail + ', cancelled=' + cancelled + ', skipped=' + skipped + ')')
+    }
+    return pass + ' passed (' + pass + ' check marks) in ' + file
   } catch (error) {
-    const raw = String((error.stdout || '') + (error.stderr || ''))
-    const bad = raw.split('\n').filter((line) => line.includes('not ok') || line.includes('\u2716'))
+    const raw = String((error.stdout || '') + (error.stderr || '') + (error.message || ''))
+    const bad = raw.split('\n').filter((line) => line.includes('not ok') || line.includes('TAP summary not green'))
     throw new Error(file + ' is not green: ' + (bad.slice(0, 3).join(' | ') || raw.slice(-400)))
   }
 }
@@ -611,9 +612,9 @@ await auto('H-8', 'the statistics follow real activity and survive a damaged sid
 // ------------------------------------------------ engine, backups, docs (F, G)
 
 await auto('F-1', 'the engine can be listed, switched and pruned', async () => {
-  const units = await runTestFile('tests/engine.test.mjs')
+  const units = await runTestFile('tests/sqlite-store.test.mjs')
   const listing = await dispatch({}, 'listVersions', {})
-  assert.ok(Array.isArray(listing.versions || listing.items || []), 'the version list is an array even with no engine installed')
+  assert.ok(Array.isArray(listing.versions || listing.items || []), 'the version list is an array for the builtin engine')
   const pruned = engine.pruneEngineVersions({ keep: 3 })
   assert.ok(pruned && typeof pruned === 'object', 'prune answers instead of throwing on an empty install')
   return units + '; prune keep=3 survived an empty install'
@@ -640,7 +641,7 @@ await auto('F-2', 'a backup restore brings a deleted memory back', async () => {
 })
 
 await auto('F-3', 'only three engine versions are kept', async () => {
-  const src = fs.readFileSync(path.join(ROOT, 'lib', 'engine.js'), 'utf8')
+  const src = fs.readFileSync(path.join(ROOT, 'lib', 'builtin-engine.js'), 'utf8')
   assert.match(src, /export function pruneEngineVersions\(\{ keep = 3 \}/, 'the default really is three')
   assert.ok(!/engineKeepVersions/.test(fs.readFileSync(path.join(ROOT, 'lib', 'state.js'), 'utf8')),
     'and it is not a setting that pretends to exist')
@@ -735,8 +736,7 @@ await auto('G-1', 'the kept docs exist and nothing points at a retired one', asy
 })
 
 await auto('G-2', 'the client only calls RPC methods the server implements', async () => {
-  const rpc = fs.readFileSync(path.join(ROOT, 'lib', 'rpc.js'), 'utf8')
-  const methods = new Set([...rpc.matchAll(/case \x27([a-zA-Z]+)\x27:/g)].map((match) => match[1]))
+  const methods = new Set(collectRpcMethods(ROOT))
   assert.ok(methods.size >= 60, 'the RPC surface is ' + methods.size + ' methods, expected at least 60')
   const dangling = []
   for (const match of fs.readFileSync(path.join(ROOT, 'lib', 'client.js'), 'utf8').matchAll(/\bcall\(\s*[\x22\x27]([a-zA-Z]+)[\x22\x27]/g)) {
@@ -776,7 +776,7 @@ for (const [id, file, title] of [
   ['J-3', 'tests/media.test.mjs', 'images, authenticated thumbnails, quota, GC and streaming archives'],
   ['J-4', 'tests/context-scope.test.mjs', 'group speakers, story branches and character knowledge boundaries'],
   ['J-5', 'tests/multiprocess.test.mjs', 'independent process writes preserve every disjoint entry'],
-  ['J-6', 'tests/managed-runtime.test.mjs', 'pinned runtime checksums and contained Python fallback'],
+  ['J-6', 'tests/sqlite-store.test.mjs', 'builtin node:sqlite FTS5/vector store, WAL backup and smooth JSON migration'],
   ['J-7', 'tests/rename.test.mjs', 'package rename keeps existing data and explicit roots'],
   ['J-8', 'tests/inbound.test.mjs', 'long tool turns admit real human batches, images and logical recall without treating logs as speech'],
 ]) {
@@ -1018,23 +1018,21 @@ await auto('K-6', 'write guard rejects missing quotes/assistant echo and downgra
   return 'quote+echo rejected; tool taint downgraded'
 })
 
-await auto('K-7', 'derived summaries invalidate, fall back to prior versions and fence revisions', async () => {
+await auto('K-7', 'derived summaries fall back to prior valid versions without mutating input', async () => {
   const derived = await import('../lib/derived-evidence.js')
   const entries = { 'mem-a': { status: 'active', title: 'a' }, 'mem-b': { status: 'archived', title: 'b' } }
   const relationship = {
     fromId: 'e1', toId: 'e2', revision: 2, evidenceIds: ['mem-b'], state: { trust: 0.9 },
     history: [{ revision: 1, evidenceIds: ['mem-a'], state: { trust: 0.5 }, validFrom: '2026-11-01T00:00:00Z' }],
   }
-  const applied = derived.applyDerivedInvalidation(relationship, { entries })
-  assert.equal(applied.stale, true)
-  assert.equal(applied.fallback, true)
-  assert.equal(applied.injectable, true)
-  assert.equal(applied.activeRevision, 1)
-  assert.equal(applied.activeVersion.state.trust, 0.5)
+  const selected = derived.selectInjectableVersion(relationship, { entries })
+  assert.equal(selected.stale, true)
+  assert.equal(selected.fallback, true)
+  assert.equal(selected.injectable, true)
+  assert.equal(selected.activeRevision, 1)
+  assert.equal(selected.activeVersion.state.trust, 0.5)
   assert.equal(relationship.stale, undefined, 'input is never mutated')
-  assert.equal(derived.recomputeGuard(2, 3, 2).accept, true)
-  assert.equal(derived.recomputeGuard(2, 3, 1).reason, 'revision-mismatch')
-  return 'stale top fell back to valid v1; revision fence held'
+  return 'stale top fell back to valid v1'
 })
 
 await auto('K-8', 'attention weighting and opt-in soft fade preserve legacy behavior by default', async () => {
@@ -1055,44 +1053,21 @@ await auto('K-8', 'attention weighting and opt-in soft fade preserve legacy beha
   return 'attention bounded; soft fade default off keeps hard expiry'
 })
 
-await auto('K-9', 'quick signals stay opt-in, validate quotes and never create memories', async () => {
-  const quick = await import('../lib/quick-signals.js')
-  quick.resetQuickSignalsForTests()
-  const lib = makeLibrary('k9')
-  const sessionId = 'sess-k9'
-  state.updateSettings({ quickSignalsEnabled: true, quickSignalsMinIntervalSec: 0 })
-  try {
-    const messages = [{ id: 'q1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '以后不要在群里提蓝色钥匙。' }] }]
-    const now = Date.parse('2026-12-17T12:00:00+08:00')
-    const result = await quick.runQuickSignalsBatch({
-      libraryId: lib.id, sessionId, messages, settings: state.getSettings(), now,
-      modelCall: () => ({ addressee: 'user', explicitLimits: [{ text: '不要提', quote: '以后不要在群里提蓝色钥匙' }, { text: '伪造', quote: '不存在' }], ruleClaims: [], commitments: [] }),
-    })
-    assert.equal(result.skipped, null)
-    assert.equal(result.annotation.explicitLimits.length, 1)
-    assert.equal(quick.getQuickSignalsAnnotation(lib.id, sessionId).explicitLimits[0].quote, '以后不要在群里提蓝色钥匙')
-    assert.equal(Object.keys(state.loadPrivateIndex(lib.id).entries).length, 0, 'annotations never write memories')
-  } finally {
-    state.updateSettings({ quickSignalsEnabled: false })
-  }
-  return 'whitelist quote-grounded; sidecar only'
-})
-
 await auto('K-10', 'new settings are RPC-writable and timeline/evidence actions are exposed', async () => {
   const before = state.getSettings()
-  const saved = await dispatch({}, 'setSettings', { patch: { workingSetTokens: 240, outboundGuardModelReview: 'public-only', quickSignalsEnabled: false } })
+  const saved = await dispatch({}, 'setSettings', { patch: { workingSetTokens: 240, retentionSoftFade: true } })
   assert.equal(saved.workingSetTokens, 240)
-  assert.equal(saved.outboundGuardModelReview, 'public-only')
+  assert.equal(saved.retentionSoftFade, true)
   const reset = await dispatch({}, 'resetSettings', {})
   assert.equal(reset.workingSetTokens, before.workingSetTokens)
-  assert.equal(reset.outboundGuardModelReview, before.outboundGuardModelReview)
+  assert.equal(reset.retentionSoftFade, before.retentionSoftFade)
   const registered = new Map()
   registerTools({ tools: { register(tool) { registered.set(tool.name, tool) } }, logger: { warn() {} } })
   const recall = registered.get('memu_private_recall')
   assert.ok(recall.parameters.from && recall.parameters.includeEvidence && recall.parameters.action.enum.includes('timeline'))
   assert.ok(recall.parameters.action.enum.includes('evidence'))
   const client = fs.readFileSync(path.join(ROOT, 'lib', 'client.js'), 'utf8')
-  for (const key of ['evidenceEnabled', 'workingSetEnabled', 'socialLedgerEnabled', 'outboundGuardEnabled', 'retentionSoftFade', 'quickSignalsEnabled', 'continuityEnabled', 'referBackEnabled']) {
+  for (const key of ['evidenceEnabled', 'workingSetEnabled', 'socialLedgerEnabled', 'outboundGuardEnabled', 'retentionSoftFade', 'continuityEnabled', 'referBackEnabled']) {
     assert.ok(client.includes(`setSetting('${key}'`), 'settings UI missing ' + key)
   }
   return 'settings round-trip and timeline/evidence tool surface verified'
@@ -1101,6 +1076,12 @@ await auto('K-10', 'new settings are RPC-writable and timeline/evidence actions 
 
 const counts = { PASS: 0, FAIL: 0, MANUAL: 0 }
 for (const entry of results) counts[entry.verdict] += 1
+// 验收清单完整性门禁：id 唯一且自动化项总数恒为 59（删一个 auto 或重复 id 都不能静默 exit 0）。
+const uniqueIds = new Set(results.map((entry) => entry.id))
+if (results.length !== 59 || uniqueIds.size !== 59) {
+  console.error('acceptance checklist invariant failed: expected 59 unique items, got ' + results.length + ' (' + uniqueIds.size + ' unique)')
+  process.exitCode = 1
+}
 
 console.log('')
 console.log('===== local acceptance run =====')

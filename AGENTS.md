@@ -2,7 +2,7 @@
 
 给**改这个仓库的人和 agent** 的**索引**：只答「去哪份文件找」。细节全在 `docs/`，本文件刻意短。
 
-仓库事实：纯 JS、ESM、**只有一个构建步骤**——图谱引擎 bundle（改 `lib/webui/graph-view.js` 必须 `npm run build:graph`，浏览器加载的是产物不是源码）；文本统一使用 UTF-8 / CRLF，遵循 `.editorconfig` 与 `.gitattributes`；全量测试 + 验收 60 条（均由脚本核对）；版本见 `package.json`；MIT + NO CLAUDE（MITNC-1.0）。
+仓库事实：纯 JS、ESM、**两个单文件构建产物**——图谱引擎 bundle（改 `lib/webui/graph-view.js` 必须 `npm run build:graph`）与前端单闭包（改 `lib/client-src/` 必须 `npm run build:client` 生成 `lib/client.js`，宿主与测试加载的都是产物）；文本统一使用 UTF-8 / CRLF，遵循 `.editorconfig` 与 `.gitattributes`；全量测试 + 验收 59 条（均由脚本核对）；版本见 `package.json`；MIT + NO CLAUDE（MITNC-1.0）。
 
 包名为 `dsh-memu-memory`。旧 `/dsh-memu` 路由兼容正式前缀；缺少新 `state.json` 时沿用旧数据目录，不自动搬迁。记忆墙与设置使用同一 WebUI 入口。整理失败须退避重试，不记为完成。能力与限制见 `README.md`。
 
@@ -17,8 +17,8 @@
 3. **记忆规则与动态记忆都走 plugin 消息**：当前版本不再注册 system prompt 段；静态 guide 在回合首步以 `<memory-guide rules="…">` 投放（`rulesKey` 处理切域/改稿/压缩丢失），动态记忆走独立 plugin 消息，保护 KV cache 并让注入可折叠。
 4. **不每步注入**：普通回合首步注入，记忆块紧跟人类消息之后；长工具回合只在出现尚未处理的真实人类消息批次时追加一次，另有受控的「回合中途补充召回」（默认每回合 ≤2 次、独立子上限并服从同 turn 总额，见 `docs/memory-semantics.md` §8.4）。工具日志、心跳不算人类消息。
 5. **不自动删除记忆**：永久记忆移出 = 边缘化；删库必须显式确认；删会话默认只解绑。
-6. **Python 不装进系统解释器 / 用户 site-packages**，只装 `engine/<version>/venv`，且 venv 里不留 pip（`--without-pip` 建，再用基础 Python 的 `pip --python` 指进去装）。
-7. **不自动追最新 MemU**：只装声明版本，升级走新 venv + smoke + 切换 + 保留旧版。
+6. **内置引擎为 `node:sqlite`，不再安装或调用 Python 引擎**：向量计算走本地 ONNX worker（`onnxruntime-node`）或远程 HTTP `/embeddings`；禁止重新引入 Python venv / uv 自动安装链。
+7. **不自动删除旧环境文件**：遗留 Python venv / uv 只经引擎页旧环境卡片的预览 + 二次确认手动清理；升级与启动路径绝不自动删除，也绝不触碰当前向量运行时目录（`downloads/embeddings` 或 `vector-profile` 扫描到的运行时）。
 8. **不碰共享 `/api`**：RPC 只走 `/dsh-memu-memory` 前缀（`webServer.register` + 宿主入口守卫 `requestRejection`/`admit`，0.2.3-alpha.1 起只剩后者 → `docs/host-versions.md` §13.3）。
 9. **日志与提示词里不放 API key。**
 10. **注入失败 fail-open，但必须留可观测信号。** 吞掉异常是允许的，但**不许把真实故障一起吞**：fail-open 必配 `logger.warn` + binding 上的 `lastRecallError`（侧边栏可见），单测断言**召回到的 id**，不能只断言「消息插进去了」。**不能靠「没报错就是好了」。** 成因与守卫 → `docs/troubleshooting.md` §3.1。
@@ -27,6 +27,7 @@
 13. **整理 worker 工具面与租约口径（2026-11-15）**：link 两件挂回 worker 面，候选逐条裁决写进任务书（共享提示词正文不写工具名）；整理窗 500 事件、预算恒 600s；整理租约跟随预算+90s 而非固定 15 分钟；召回 no-database 静默降级不进 errors；childEnvironment 泛化剥离 *_API_KEY。向量代际缺库自动探测：索引非空但不在代际 → memu_status 显式提示 + 每代际自动 force 重建 ≤2 次（`maybeAutoRebuildVectorGeneration`，召回降级分支触发）。成因与守卫 → `docs/troubleshooting.md` §3.32。思考强度被模型拒学进拒绝表并自动降档（防 snapshot-failed 冻结数天）。成因与守卫 → `docs/troubleshooting.md` §3.33。
 fork cwd 残留死路径兜底 dataDir；保持宿主原权限，不自动覆盖为全权限。成因与守卫 → `docs/troubleshooting.md` §3.34。
 14. **发布版本号必须紧跟 git tag**：当前最新 tag 为 `vX.Y.Z` 时，下一个发布只能是 `X.Y.(Z+1)`，禁止跳号；一个发布对应一个 tag 与一条 CHANGELOG 条目，**绝不把多个提交拆成多个版本连续发布**，也不擅自补写未发布版本的历史条目。推送前核对 `package.json` / `package-lock.json` / `README` / `README.zh` / `CHANGELOG` 版本一致（→ `docs/contributing.md` §10）。
+15. **新旧插件升级兼容**：旧数据目录（无新 `state.json` 时沿用 `~/.dsh/dsh-memu`）与旧 `/dsh-memu` 路由继续兼容；旧 `state.json` 缺设置键按 `DEFAULT_SETTINGS` 合并，旧索引缺字段按中性默认值、绝不历史回填；`visibility: 'session'` 读取归一化为 `shared` 并幂等迁移，保留 `context` 边界；旧 lexicon pending、旧全局证据、旧关系快照、旧 `quoteSpan.textHash` 均中性兼容；向量 profile 仅身份不变时接受 metadata drift，身份变化必须重建；不得自动升级/删除旧 MemU venv；每次升级/改持久化字段必读并更新 `docs/plugin-upgrade-compat.md`，并跑 `tests/legacy-upgrade-compat.test.mjs` 与全量验证。
 ---
 
 ## 2. 三条路
@@ -36,6 +37,7 @@ fork cwd 残留死路径兜底 dataDir；保持宿主原权限，不自动覆盖
 | 现象不对、有报错 | `docs/troubleshooting.md`（先看症状速查表） |
 | 改现有行为 / 加新东西 / 提交前自检 | `docs/contributing.md` |
 | **DSH 发新版本、要适配新宿主** | `docs/host-adaptation.md`（检查流程 / 公开调用链 / 适配决策 / 隔离验证） |
+| **新旧插件升级 / 兼容旧数据** | `docs/plugin-upgrade-compat.md`（兼容矩阵 / 迁移边界 / 升级检查清单 / 回滚） |
 | **哪个宿主构建核对到哪一步 / 某个宿主面在各版本长什么样** | `docs/host-versions.md` §13（当前基准行 / 结构化事实矩阵 / 变更账本） |
 | **要把记忆搬到 MCP / 别的宿主** | `docs/mcp-porting.md`（工具面与存储层走 `dsh-memu-memory/port`；注入与 UI 搬不走） |
 | 忘了宿主 API 长什么样 | `docs/host-api.md`；三种 exec 形状在 `docs/troubleshooting.md` 附录 D |
@@ -73,11 +75,11 @@ WebUI 开着 GPU 占用高 / 时钟钉高档 → T3.28
 ```bash
 node --check lib/<改过的文件>.js     # 语法（源码是 ESM，别用 require 试）
 npm test                             # 全量；真实引擎用例默认跳过
-node scripts/acceptance-local.mjs    # 60/60
+node scripts/acceptance-local.mjs    # 59/59
 npm run check                        # node --check + i18n + package.json + 文档预算 + 图谱 bundle 漂移
 ```
 
-**图谱引擎是唯一的产物**：改 `lib/webui/graph-view.js` 后先 `npm run build:graph` 再验证——单测 import 源码、浏览器加载 bundle，不重打包就是「测试全绿、页面照旧」（→ `docs/troubleshooting.md` §3.27）。
+**浏览器加载的是两个生成产物**：改 `lib/webui/graph-view.js` 后先 `npm run build:graph`；改 `lib/client-src/` 后先 `npm run build:client`（`lib/client.js` 由脚本拼装，勿手改），再验证——单测 import 源码或读产物，不重构建就是「测试全绿、页面照旧」（→ `docs/troubleshooting.md` §3.27）。
 
 **结果口径**：以当次 `node --test` 的 tests / pass / fail / skipped 和进程退出码为准，区分明确跳过与断言失败。计时与日期断言须兼容整包并行和任意执行时刻；测试使用独立临时数据。提交前核对 `docs/contributing.md` §10。
 
@@ -92,13 +94,14 @@ npm run check                        # node --check + i18n + package.json + 文�
 | `docs/host-api.md` | §6.1 / 6.2 / 6.4–6.8：embedding、workspaceRegistry、历史会话与标题、fork/followup、定时器、RPC+slot+折叠、预设工具面真机证据边界 |
 | `docs/host-adaptation.md` | 可复用的宿主版本适配手册：宿主面清单、公开调用链、新版本检查流程、隔离验证方法与能力探测决策 |
 | `docs/host-versions.md` | §13 结构化事实矩阵：逐构建核对等级/指纹/未覆盖面、宿主面矩阵、破坏性变更、门禁与运行时指纹；不存放本机日志路径 |
+| `docs/architecture.md` | 当前 core/host 边界、旧入口兼容与未迁移批次；架构重构不可把阶段性边界写成全量完成 |
 | `docs/pending-work.md` | §14 推迟项台账：有效限制、未验证边界及其前置条件 |
 | `docs/scale-performance.md` | P1 只读索引、派生缓存/回退、规模脚本与 1k–100k 测量证据及未达标边界 |
 | `docs/token-budget.md` | 同 turn 共享注入预算、整请求 usage 与记忆块估算边界、worker 域内系数及验证 |
-| `docs/memory-enhancements.md` | 记忆能力优化（1.6.0）工作包状态、配置键、旁路存储与回滚说明 |
+| `docs/memory-enhancements.md` | 记忆能力增强（1.6.0）配置键、能力边界、旁路存储与回滚说明 |
 | `docs/client-conventions.md` | §7：两个壳一份实现、颜色 token、控件纪律、数据与刷新、文案与结构、图谱工作台（§7.6）、合成负载（§7.7） |
 | `docs/memory-semantics.md` | §8：三层、写入规则、全局记忆、注入（含预设会话首步 `<memory-guide>` 一次性投放）、提示词管理 |
-| `docs/env-and-commands.md` | §9：Windows 命令环境、CRLF 规范、本地 link、引擎安装与回滚、本地向量受管运行时的安装/状态命令（§9.5）、MemU CLI 事实 |
+| `docs/env-and-commands.md` | §9：Windows 命令环境、CRLF 规范、本地 link、内置引擎与旧运行时清理、本地向量受管运行时的安装/状态命令（§9.5） |
 
 **整理执行器（实验功能）**：设置 → 记忆维护 →「整理执行器」，`fork`（默认，每窗新 fork）/ `worker`（持久 worker，按 200k 字符 / 16 窗换新）。作用、差异与回滚 → `docs/memory-semantics.md` §8.18。
 

@@ -44,8 +44,8 @@ function seed(libraryId, id, entry) {
 
 test('collectToolSpecs hands out every hosted tool as plain data', () => {
   const specs = port.collectToolSpecs()
-  // 宿主实际挂的就是这 14 个（私有读写 + 词典 + 全局 + status）；这个数字变了
-  // 说明工具面本身变了，移植方需要重新核对，所以守住它。
+  // 宿主实际挂载的是 collectToolSpecs() 返回的完整工具集（私有读写 + 词典 + 全局 +
+  // status）；数量门槛变了说明工具面本身变了，移植方需要重新核对。
   assert.ok(specs.length >= 14, `expected the full tool set, got ${specs.length}`)
   const names = new Set(specs.map((spec) => spec.name))
   for (const required of ['memu_private_recall', 'memu_private_remember', 'memu_private_list', 'memu_status']) {

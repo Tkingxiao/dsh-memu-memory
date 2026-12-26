@@ -4,6 +4,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { chromium } from 'playwright'
+import { resolveBrowserLaunchOptions } from './browser-launch.mjs'
 
 // Real client and RPC, disposable memory home; never attaches to a running DSH.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-scope-diagnostics-ui-'))
@@ -67,7 +68,7 @@ try {
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${server.address().port}`
-  browser = await chromium.launch({ headless: true, channel: process.env.UI_BROWSER_CHANNEL || 'msedge' })
+  browser = await chromium.launch(resolveBrowserLaunchOptions({ channelEnv: 'UI_BROWSER_CHANNEL', defaultWindowsChannel: 'msedge' }))
   for (const mode of ['enabled', 'conversation', 'folder']) {
     const sessionId = `private-review-${mode}`
     const cwd = path.join(home, sessionId)
@@ -210,6 +211,14 @@ try {
       await page.goto(`${origin}/dsh-memu-memory/ui?theme=${theme}#/settings/settings`)
       await page.locator('#boot').waitFor({ state: 'hidden' })
       await page.evaluate(value => { document.documentElement.dataset.theme = value }, theme)
+      assert.equal(await page.locator('details.dshm-settings-advanced').count(), 0)
+      const directCards = page.locator('.dshm-page > section.dshm-card')
+      assert.ok(await directCards.count() >= 6, 'memory settings should render its sections directly')
+      const cardGaps = await directCards.evaluateAll(cards => cards.slice(1)
+        .map((card, index) => card.offsetTop - (cards[index].offsetTop + cards[index].offsetHeight)))
+      assert.ok(cardGaps.every(gap => gap >= 8), `settings cards must not touch: ${cardGaps.join(', ')}`)
+      assert.ok(Math.max(...cardGaps) - Math.min(...cardGaps) <= 2,
+        `settings card spacing must match: ${cardGaps.join(', ')}`)
       const titles = locale === 'zh-CN'
         ? ['会话与界面', '集成', '内部策略（只读）']
         : ['Session & interface', 'Integration', 'Internal policy (read-only)']
@@ -221,13 +230,13 @@ try {
       const boxes = await Promise.all(cards.map(card => card.boundingBox()))
       assert.ok(boxes.every(box => Math.abs(box.x - boxes[0].x) < 1 && Math.abs(box.width - boxes[0].width) < 1))
       assert.ok(boxes[1].y >= boxes[0].y + boxes[0].height && boxes[2].y >= boxes[1].y + boxes[1].height)
-      assert.equal(await cards[0].locator('.dshm-settings-grid > label').count(), 3)
+      assert.equal(await cards[0].locator('.dshm-settings-grid > .dshm-field').count(), 3)
       assert.equal(await cards[1].getByRole('textbox').count(), 1)
       assert.equal(await cards[2].locator('output').count(), 2)
       const policy = page.locator('section.dshm-card').filter({ has: page.getByRole('heading', { name: locale === 'zh-CN' ? '自动整理频率' : 'Automatic consolidation timing', exact: true }) })
       assert.equal(await policy.getByRole('spinbutton').count(), 4)
       assert.equal(await cards[2].locator('input,select,button').count(), 0)
-      const overflow = await page.locator('.dshm-settings-grid > label').evaluateAll(rows => rows.filter(row => row.scrollWidth > row.clientWidth + 1).map(row => row.innerText))
+      const overflow = await page.locator('.dshm-settings-grid > .dshm-field').evaluateAll(rows => rows.filter(row => row.scrollWidth > row.clientWidth + 1).map(row => row.innerText))
       assert.deepEqual(overflow, [], 'setting labels and controls must fit their rows')
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
       await cards[0].evaluate(card => { card.scrollIntoView({ block: 'start', behavior: 'instant' }); window.scrollBy(0, -104) })

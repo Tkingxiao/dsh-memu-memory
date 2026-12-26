@@ -258,3 +258,33 @@ test('orphan apply rechecks registry read-failure state after planning and repor
     state.loadState()
   }
 })
+
+test('orphan turn-log cleanup refuses a linked sessions root', () => {
+  oldTurnLog('linked-orphan')
+  const sessions = path.join(home, 'sessions')
+  const saved = path.join(home, 'sessions-saved-for-link-test')
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-turnlog-outside-'))
+  const external = path.join(outside, 'linked-orphan.turnlog.jsonl')
+  fs.writeFileSync(external, '{}\n', 'utf8')
+  const old = new Date(NOW - 200 * DAY)
+  fs.utimesSync(external, old, old)
+  fs.renameSync(sessions, saved)
+  let linked = false
+  try {
+    fs.symlinkSync(outside, sessions, process.platform === 'win32' ? 'junction' : 'dir')
+    linked = true
+    const plan = turnLog.listOrphanTurnLogs([], { now: NOW, olderThanDays: 90 })
+    assert.equal(plan.unsafeRoot, true)
+    assert.deepEqual(plan.candidates, [])
+    const candidate = { name: 'linked-orphan.turnlog.jsonl', size: fs.statSync(external).size, mtimeMs: fs.statSync(external).mtimeMs }
+    assert.deepEqual(turnLog.deleteOrphanTurnLog(candidate, [], { now: NOW, olderThanDays: 90 }), { ok: false, reason: 'unsafe-path' })
+    const gc = turnLog.gcTurnLogs([{ sessionId: 'linked-orphan', lastTurnAt: old.toISOString(), lastSleepSeq: 3 }], { now: NOW })
+    assert.deepEqual(gc.deleted, [])
+    assert.ok(gc.kept.some(item => item.reason === 'unsafe-sessions-root'))
+    assert.equal(fs.existsSync(external), true)
+  } finally {
+    if (linked) { try { fs.unlinkSync(sessions) } catch {} }
+    fs.renameSync(saved, sessions)
+    fs.rmSync(outside, { recursive: true, force: true })
+  }
+})

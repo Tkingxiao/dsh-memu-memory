@@ -196,7 +196,7 @@ test('pre-step inserts a plugin message right after the user message', async () 
   }
   const decision = { kind: 'enter', messages: [user] }
   // The host Agent shape has no `.agent` of its own; a stub that adds one would
-  // hide the very bug this test guards (P0-1).
+  // hide the very bug this test guards.
   const agent = { session: { header: { id: 'inject-step', cwd, agentPreset: 'coding', origin: 'user' } } }
   const out = await inject.injectForStep({ agent, decision, turn: 1, step: 1, signal: { aborted: false } })
   assert.equal(out.messages.length, 2)

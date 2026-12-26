@@ -26,7 +26,7 @@ globalThis.__curatorClusterTest = {
 const memuSource = 'const bridge = globalThis.__curatorClusterTest;'
   + 'export const commit = (args) => bridge.commit(args), forget = (args) => bridge.forget(args),'
   + 'retrieve = (args) => bridge.retrieve(args), listFiles = (args) => bridge.listFiles(args),'
-  + 'closeMemuResident = () => 0, prewarmMemuResident = async () => false;'
+  + 'closeMemuResident = () => 0, prewarmMemuResident = async () => false, memoryCommitPayload = (files) => ({ recall_files: (files || []).map(f => ({ name: f.name, track: "memory", description: String(f.description ?? "").slice(0, 180), content: String(f.content ?? "") })), resource: [], user: {} });'
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === './memu.js') return { url: 'data:text/javascript,' + encodeURIComponent(memuSource), shortCircuit: true }
@@ -220,7 +220,7 @@ test('>12 clusters are truncated by avg_score desc', () => {
   assert.equal(clusters.length, 12)
   const avgs = clusters.map((c) => c.avg_score)
   assert.deepEqual([...avgs].sort((a, b) => b - a), avgs, 'output stays avg_score-descending')
-  // P0-1 分数漂移：pair-1 与 pair-11（仅数字位数不同的变体）在 V2 的 unigram
+  // 分数漂移：pair-1 与 pair-11（仅数字位数不同的变体）在 V2 的 unigram
   // 层下 tokenJaccard 升高，跨对分数过 0.82 合法并簇（charDice 主导的真相似，
   // 不是噪声）→「15 对收成 12 簇、avg 降序截断」的意图不变；op 断言放宽为
   // 「link 或更好」。

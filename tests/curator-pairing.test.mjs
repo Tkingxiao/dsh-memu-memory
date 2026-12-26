@@ -23,7 +23,7 @@ test('tokenize: latin runs of >=2 chars keep ._ - joins, single chars drop', () 
   assert.deepEqual(tokenize('per-turn retry'), ['per-turn', 'retry'])
 })
 
-// P0-1 双轨切换（TOKENIZER_V2=true 默认）：CJK 从「只出 bigram」升级为
+// 双轨切换（TOKENIZER_V2=true 默认）：CJK 从「只出 bigram」升级为
 // unigram+bigram+trigram 三层，4 字 run 另收完整串——断言按新口径更新，
 // 「孤立单字保留、跨标点 run 独立」的意图不变。
 test('tokenize: CJK runs become layered n-grams (V2), isolated chars stay single', () => {
@@ -267,7 +267,7 @@ test('rankPairCandidates: deterministic — same input, same output', () => {
   assert.deepEqual(run1, run2)
 })
 
-// —— §4.3 边界带（P0-1 回归修复的守卫）：代理切分 → pairScore 真尺终选 ——
+// —— §4.3 边界带：代理切分 → pairScore 真尺终选 ——
 //
 // 手算秩结构（并列共享名次，fixture 不再靠 id tiebreak 制造分差）：
 //   cand-a: 与 proposal 文本全同、appliesTo 不相交 → bm1, di1, en2

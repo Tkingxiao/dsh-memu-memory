@@ -25,9 +25,9 @@ test.after(() => {
 const NEW_SETTING_KEYS = [
   'evidenceEnabled', 'evidenceRetentionDays', 'evidenceMaxTextChars', 'evidenceMaxSegmentMB',
   'workingSetEnabled', 'workingSetTokens', 'socialLedgerEnabled', 'socialLedgerRetentionDays',
-  'outboundGuardEnabled', 'outboundGuardCodeGuard', 'outboundGuardModelReview', 'outboundGuardThreshold',
-  'outboundGuardPublicFailClosed', 'outboundGuardTools', 'outboundGuardEvidence', 'retentionSoftFade', 'quickSignalsEnabled',
-  'quickSignalsDailyCap', 'quickSignalsMinIntervalSec', 'quickSignalsModel', 'continuityEnabled', 'referBackEnabled',
+  'outboundGuardEnabled', 'outboundGuardCodeGuard', 'outboundGuardThreshold',
+  'outboundGuardTools', 'outboundGuardEvidence', 'retentionSoftFade',
+  'continuityEnabled', 'referBackEnabled',
 ]
 
 function setupLegacy(tag) {
@@ -70,7 +70,6 @@ test('legacy state.json without new settings and old index entries load with neu
   const settings = state.getSettings()
   assert.equal(settings.turnTokens, 900)
   assert.equal(settings.privateTopK, 7)
-  assert.equal(settings.quickSignalsEnabled, false)
   assert.equal(settings.retentionSoftFade, false)
   assert.equal(settings.referBackEnabled, false)
   assert.equal(settings.outboundGuardEvidence, false)
@@ -90,6 +89,38 @@ test('legacy state.json without new settings and old index entries load with neu
   assert.equal(updated.entry.attentionWeight, undefined)
 })
 
+test('legacy entries without new retrieval metadata and old settings still rank under current recall', async () => {
+  const { lib, sessionId, binding, exec } = setupLegacy('retrieval')
+  const stateFile = path.join(home, 'state.json')
+  const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+  for (const key of ['adaptiveVectorPolicy', 'rerankMode', 'rerankCandidateK', 'vectorCandidateK', 'explicitConfidenceGate', 'confidenceThreshold']) delete raw.settings[key]
+  fs.writeFileSync(stateFile, JSON.stringify(raw, null, 2))
+  const indexFile = path.join(home, 'index', lib.id + '.json')
+  fs.mkdirSync(path.dirname(indexFile), { recursive: true })
+  const oldEntry = (title, content) => ({
+    layer: 'long_term', title, content, status: 'active', source: 'user_said', speaker_id: 'user',
+    domain: memory.domainOf(binding), createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  })
+  fs.writeFileSync(indexFile, JSON.stringify({
+    version: 1,
+    entries: {
+      'mem-legacy-deploy': oldEntry('旧版部署窗口', '旧版部署窗口在周五晚上十点，旧条目没有 tags、fact_key 和 context。'),
+      'mem-legacy-other': oldEntry('旧版值班安排', '旧版值班安排由老王负责，和部署无关。'),
+    },
+  }))
+  state.clearCaches()
+  const settings = state.getSettings()
+  assert.equal(settings.rerankMode, 'bounded')
+  assert.equal(settings.adaptiveVectorPolicy, true)
+  assert.equal(settings.vectorCandidateK, 24)
+  const result = await memory.privateRecall({ exec, query: '旧世界这边，部署窗口是什么时候？', topK: 5, relevanceThreshold: 0, purpose: 'explicit' })
+  assert.equal(result.files[0]?.name, 'mem-legacy-deploy')
+  const summary = await memory.privateRecall({ exec, query: '部署这组记忆，你还记得哪些？', topK: 5, relevanceThreshold: 0, purpose: 'explicit' })
+  assert.ok(Array.isArray(summary.files), 'topic-summary rerank must handle legacy entries without tags/fact_key')
+  assert.deepEqual(summary.errors || [], [])
+  assert.ok(sessionId)
+})
+
 test('legacy global entries with quote-only evidence stay valid and recallable', async () => {
   const { exec, lib } = setupLegacy('global')
   const id = 'gmem-legacy-old-1'
@@ -102,8 +133,9 @@ test('legacy global entries with quote-only evidence stay valid and recallable',
     }
     return fresh
   })
-  const validity = derived.checkDerivedValidity({ derived: state.loadGlobalIndex().entries[id], entries: state.loadGlobalIndex().entries })
-  assert.equal(validity.valid, true, 'old quote-only evidence is neutral, not stale')
+  const validity = derived.selectInjectableVersion(state.loadGlobalIndex().entries[id], { entries: state.loadGlobalIndex().entries })
+  assert.equal(validity.injectable, true, 'old quote-only evidence is neutral, not stale')
+  assert.equal(validity.stale, false)
   const recalled = await memory.globalRecall({ exec, query: '旧版全局摘要', topK: 5 })
   assert.ok((recalled.files || []).some(file => file.name === id || file.entry?.title === '旧版全局摘要'))
   assert.ok(lib.id)
@@ -162,4 +194,37 @@ test('with evidence active after upgrade, legacy hex textHash pointers stay neut
     quoteSpan: { quote: '新的证据层开始记录' },
   })
   assert.equal(grounded.entry.status, 'active')
+})
+
+test('legacy state.json with removed setting keys loads cleanly and ignores unknown keys', () => {
+  const stateFile = path.join(home, 'state.json')
+  const raw = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+  raw.settings = {
+    ...raw.settings,
+    rtIndexMode: 'shadow',
+    outboundGuardModelReview: 'public-only',
+    outboundGuardPublicFailClosed: true,
+    quickSignalsEnabled: true,
+    quickSignalsDailyCap: 200,
+    quickSignalsMinIntervalSec: 20,
+    quickSignalsModel: 'deepseek/deepseek-chat',
+    allowWorkerAssertion: true,
+    autoInstallEngine: false,
+    pipIndexes: ['https://pypi.org/simple'],
+    engineSource: 'official',
+    engineUvMirror: 'https://mirror.example/uv',
+    enginePythonMirror: 'https://mirror.example/python',
+    engineAllowUnpinned: false,
+  }
+  fs.writeFileSync(stateFile, JSON.stringify(raw, null, 2))
+  state.clearCaches()
+  const loaded = state.getSettings()
+  for (const removed of [
+    'rtIndexMode', 'outboundGuardModelReview', 'outboundGuardPublicFailClosed',
+    'quickSignalsEnabled', 'quickSignalsDailyCap', 'quickSignalsMinIntervalSec',
+    'quickSignalsModel', 'allowWorkerAssertion',
+    'autoInstallEngine', 'pipIndexes', 'engineSource', 'engineUvMirror', 'enginePythonMirror', 'engineAllowUnpinned',
+  ]) {
+    assert.equal(Object.hasOwn(loaded, removed), false, `${removed} must be silently ignored`)
+  }
 })

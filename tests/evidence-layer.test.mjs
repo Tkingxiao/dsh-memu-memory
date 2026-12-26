@@ -905,3 +905,30 @@ test('证据文件全部位于 DSH_MEMU_HOME/evidence/<lib> 下，私有权限�
   assert.equal(evidence.getEvidence(lib, result.record.ev).eventId, 'p1')
   assert.ok(path.resolve(evidenceDir(lib), 'manifest.json').startsWith(path.resolve(home, 'evidence') + path.sep))
 })
+
+test('pruneEvidence refuses a linked evidence root and never touches the external target', () => {
+  const evidenceRoot = path.join(home, 'evidence')
+  const savedRoot = path.join(home, 'evidence-saved-for-link-test')
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-evidence-outside-'))
+  fs.mkdirSync(path.join(outside, 'lib-linked'), { recursive: true })
+  const externalSegment = path.join(outside, 'lib-linked', '2025-01.jsonl')
+  fs.writeFileSync(externalSegment, '{}\n', 'utf8')
+  fs.renameSync(evidenceRoot, savedRoot)
+  let linked = false
+  try {
+    fs.symlinkSync(outside, evidenceRoot, process.platform === 'win32' ? 'junction' : 'dir')
+    linked = true
+    const result = evidence.pruneEvidence({
+      libraryId: 'lib-linked',
+      retentionDays: 30,
+      now: Date.parse('2027-01-01T00:00:00.000Z'),
+    })
+    assert.deepEqual(result.removed, [])
+    assert.ok(result.errors.length > 0)
+    assert.equal(fs.existsSync(externalSegment), true)
+  } finally {
+    if (linked) { try { fs.unlinkSync(evidenceRoot) } catch {} }
+    fs.renameSync(savedRoot, evidenceRoot)
+    fs.rmSync(outside, { recursive: true, force: true })
+  }
+})

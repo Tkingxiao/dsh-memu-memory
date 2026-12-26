@@ -4,8 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-// lib/rpc.js 的 setSettings 是 allowlist：没登记的 key 会被静默丢掉，设置页就成了死控件
-// （写了、点了保存、什么也没发生）。resetSettings 另有一份 key 表，两处都得跟着新设置走。
+// setSettings 在 lib/application/routes/session-routes.js 里按 allowlist 过滤：没登记的
+// key 会被静默丢掉，设置页就成了死控件（写了、点了保存、什么也没发生）。resetSettings
+// 另有一份 key 表，两处都得跟着新设置走。
 // 工单 C/D/E 各加了设置项，这条测试就是盯这个失败模式的。
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-settings-plumbing-'))
@@ -65,16 +66,10 @@ const SAMPLE = {
   socialLedgerRetentionDays: 30,
   outboundGuardEnabled: false,
   outboundGuardCodeGuard: false,
-  outboundGuardModelReview: 'public-only',
   outboundGuardThreshold: 0.8,
-  outboundGuardPublicFailClosed: false,
   outboundGuardTools: ['custom_send'],
   outboundGuardEvidence: true,
   retentionSoftFade: true,
-  quickSignalsEnabled: true,
-  quickSignalsDailyCap: 50,
-  quickSignalsMinIntervalSec: 10,
-  quickSignalsModel: 'provider/model',
   continuityEnabled: false,
   referBackEnabled: true,
 }

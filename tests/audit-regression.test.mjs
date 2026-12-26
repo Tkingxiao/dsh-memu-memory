@@ -68,21 +68,12 @@ test('agent backend accepts a global review without the engine', async () => {
 
 // ---- §2.1 MemU nonzero exit must reject, not crash the host
 
-test('a broken MemU interpreter rejects with MEMU_SPAWN_FAILED (and the process survives)', async () => {
-  // Node 不是 Python：常驻 worker 连就绪都到不了。重点是命令侧得到明确拒绝、
-  // 宿主进程不被带崩，下一次调用仍然是同样的拒绝而不是挂死。
-  fs.mkdirSync(path.join(home, 'engine'), { recursive: true })
-  fs.writeFileSync(path.join(home, 'engine', 'current.json'), JSON.stringify({ python: process.execPath, venv: home }))
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    await assert.rejects(
-      () => memu.retrieve({ query: 'x', db: path.join(home, 'x.sqlite3'), timeoutMs: 15_000 }),
-      (error) => {
-        assert.equal(error.code, 'MEMU_SPAWN_FAILED')
-        return true
-      },
-    )
-  }
-  fs.rmSync(path.join(home, 'engine'), { recursive: true, force: true })
+test('memu.retrieve handles missing db cleanly without spawning Python and memu.probe verifies node:sqlite', async () => {
+  const probed = await memu.probe()
+  assert.equal(probed.ok, true)
+  assert.equal(probed.fts5, true)
+  const empty = await memu.retrieve({ query: 'x', db: path.join(home, 'missing.sqlite3'), timeoutMs: 15_000 })
+  assert.deepEqual(empty.files, [])
 })
 
 // ---- §2.7 globalList domain is a real filter
@@ -187,7 +178,7 @@ test('writing with no library binding refuses instead of creating index/null.jso
 // ---- §2.21 engine downgrade gate
 
 test('engine version comparison treats betas and finals correctly', async () => {
-  const { isVersionDowngrade } = await import('../lib/engine.js')
+  const { isVersionDowngrade } = await import('../lib/builtin-engine.js')
   assert.equal(isVersionDowngrade('0.11.0b2', '0.11.0b3'), true)
   assert.equal(isVersionDowngrade('0.11.0b3', '0.11.0b3'), false)
   assert.equal(isVersionDowngrade('0.11.0', '0.11.0b3'), false, 'final release is newer than its betas')

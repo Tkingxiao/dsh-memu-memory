@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 多天宿主烟测模拟（假模型链路）：以固定场景时钟推进 5 天，覆盖 1.6.0 各工作包在真实
+// 多天宿主烟测模拟（假模型链路）：以固定场景时钟推进 5 天，覆盖 1.6.0 各项记忆增强在真实
 // 模块间的联动。使用独立临时 DSH_MEMU_HOME；不连接真实模型、不写生产记忆。
 // 运行：node --import ./tests/loader-register.mjs scripts/memory-enhancements-smoke.mjs
 import assert from 'node:assert/strict'
@@ -28,7 +28,6 @@ const working = await import('../lib/working-set.js')
 const writeGuard = await import('../lib/write-guard.js')
 const timeline = await import('../lib/timeline.js')
 const derived = await import('../lib/derived-evidence.js')
-const quick = await import('../lib/quick-signals.js')
 
 const results = []
 let failed = 0
@@ -117,40 +116,6 @@ await check('day1: outbound guard blocks restricted leak, then allows after audi
 })
 
 // ------------------------------------------------------------ Day 2
-await check('day2: quick signals fake model annotates grounded quotes and respects budget/day rollover', async () => {
-  quick.resetQuickSignalsForTests()
-  state.updateSettings({ quickSignalsEnabled: true, quickSignalsMinIntervalSec: 20, quickSignalsDailyCap: 5 })
-  try {
-    const messages = [{ id: 'qs-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '以后不要在群里提蓝色钥匙，这是新的规则。' }] }]
-    let calls = 0
-    const modelCall = ({ user }) => {
-      calls += 1
-      assert.match(user, /蓝色钥匙/)
-      return { addressee: 'user', explicitLimits: [{ text: '不要在群里提蓝色钥匙', quote: '以后不要在群里提蓝色钥匙' }, { text: '伪造', quote: '原话里没有这句' }], ruleClaims: [], commitments: [], sensitivity: 'private' }
-    }
-    const beforeMemories = countEntries()
-    const day2 = T0 + DAY
-    const ok = await quick.runQuickSignalsBatch({ libraryId: lib, sessionId, messages, settings: state.getSettings(), modelCall, now: day2 })
-    assert.equal(ok.skipped, null)
-    assert.equal(ok.annotation.explicitLimits.length, 1)
-    assert.equal(quick.getQuickSignalsAnnotation(lib, sessionId).explicitLimits[0].quote, '以后不要在群里提蓝色钥匙')
-    assert.equal(countEntries(), beforeMemories, 'annotations must not create memories')
-    const again = await quick.runQuickSignalsBatch({ libraryId: lib, sessionId, messages, settings: state.getSettings(), modelCall, now: day2 + 1000 })
-    assert.equal(again.skipped, 'interval')
-    assert.equal(calls, 1)
-    const nextDay = await quick.runQuickSignalsBatch({ libraryId: lib, sessionId, messages, settings: state.getSettings(), modelCall, now: day2 + DAY })
-    assert.equal(nextDay.skipped, null)
-    assert.equal(calls, 2)
-    // 假模型非法输出：无操作、无记忆写入。
-    const invalid = await quick.runQuickSignalsBatch({ libraryId: lib, sessionId, messages, settings: state.getSettings(), modelCall: () => ({ unknownField: true, explicitLimits: [] }), now: day2 + 2 * DAY })
-    assert.equal(invalid.skipped, 'invalid-output')
-    assert.equal(countEntries(), beforeMemories)
-    return { calls, dailyCap: 5 }
-  } finally {
-    state.updateSettings({ quickSignalsEnabled: false })
-  }
-})
-
 await check('day2: attention weighting, soft fade and promotion lifecycle', async () => {
   state.updateSettings({ retentionSoftFade: true })
   try {
@@ -206,16 +171,14 @@ await check('day3: derived relationship falls back to prior valid version and re
       { evidenceIds: [a.id], state: { trust: 0.5 }, validFrom: new Date(T0).toISOString() },
     ],
   }
-  const stale = derived.applyDerivedInvalidation(rel, { entries: index.entries, now: T0 + 2 * DAY })
+  const stale = derived.selectInjectableVersion(rel, { entries: index.entries, now: T0 + 2 * DAY })
   assert.equal(stale.stale, true)
   assert.equal(stale.fallback, true)
   assert.equal(stale.injectable, true)
   assert.equal(stale.activeVersion.state.trust, 0.5)
   assert.equal(rel.stale, undefined)
-  assert.equal(derived.recomputeGuard(2, 3, 2).accept, true)
-  assert.equal(derived.recomputeGuard(2, 3, 1).reason, 'revision-mismatch')
   await memory.privateUpdate({ exec, id: b.id, status: 'active' })
-  const recovered = derived.applyDerivedInvalidation(rel, { entries: state.loadPrivateIndex(lib).entries, now: T0 + 2 * DAY })
+  const recovered = derived.selectInjectableVersion(rel, { entries: state.loadPrivateIndex(lib).entries, now: T0 + 2 * DAY })
   assert.equal(recovered.stale, false)
   assert.equal(recovered.injectable, true)
   return { fallbackRevision: stale.activeRevision }
@@ -230,40 +193,6 @@ await check('day4: evidence retention prunes only whole old segments and leaves 
   const after = evidence.evidenceStats(lib)
   assert.ok(after.records <= before.records)
   return { before: before.records, after: after.records, removed: pruned.removed.length }
-})
-
-// ------------------------------------------------------------ Day 5
-await check('day5: fake-model turn/end chain stores annotation sidecar without memory writes', async () => {
-  observer.resetSessionIntelligenceForTests()
-  quick.resetQuickSignalsForTests()
-  state.updateSettings({ quickSignalsEnabled: true, quickSignalsMinIntervalSec: 0, quickSignalsDailyCap: 10 })
-  try {
-    let calls = 0
-    const modelCall = async ({ messages }) => {
-      calls += 1
-      assert.ok(Array.isArray(messages) && messages.length >= 1)
-      return JSON.stringify({
-        addressee: 'user', explicitLimits: [{ text: '周五前完成部署检查', quote: '周五前完成部署检查' }],
-        ruleClaims: [], commitments: [{ text: '周五前完成部署检查', quote: '周五前完成部署检查' }], sensitivity: 'low',
-      })
-    }
-    observer.setQuickSignalsModelCall(modelCall)
-    const before = countEntries()
-    const now = T0 + 4 * DAY
-    observer.ingestSessionEvent(session, { type: 'turn/start', data: { turn: 9 } }, { now })
-    observer.ingestSessionEvent(session, dayMessage(9, 'smoke-u9', '周五前完成部署检查，别忘了。'), { now })
-    const result = await observer.flushQuickSignals(sessionId, { settings: state.getSettings(), modelCall, now })
-    assert.equal(result.skipped, null)
-    assert.equal(calls, 1)
-    assert.equal(countEntries(), before)
-    const stored = quick.getQuickSignalsAnnotation(lib, sessionId)
-    assert.equal(stored.explicitLimits[0].quote, '周五前完成部署检查')
-    assert.equal(quick.getQuickSignalsAnnotation(lib, sessionId).commitments.length, 1)
-    return { calls, annotationFields: Object.keys(stored) }
-  } finally {
-    state.updateSettings({ quickSignalsEnabled: false })
-    observer.resetSessionIntelligenceForTests()
-  }
 })
 
 state.flushState()

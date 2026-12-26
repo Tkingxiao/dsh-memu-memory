@@ -15,9 +15,6 @@ const arg = (key, fallback) => args.includes(key) ? args[args.indexOf(key) + 1] 
 const samples = Number(arg('--samples', '7'))
 const seed = Number(arg('--seed', '1444'))
 const operations = arg('--operations', 'all').split(',')
-const rtMode = arg('--rt-mode', process.env.DSH_MEMU_RT_INDEX || 'shadow')
-if (!['off', 'shadow', 'on'].includes(rtMode)) throw new Error('invalid --rt-mode')
-process.env.DSH_MEMU_RT_INDEX = rtMode
 const selected = name => operations.includes('all') || operations.includes(name)
 const timed = (name, fn, count = samples, warm = true) => selected(name)
   ? measure(fn, count, warm) : { unavailable: true, reason: 'not measured: excluded by --operations' }
@@ -63,12 +60,10 @@ if (args.includes('--cold')) {
   const count = Number(arg('--count'))
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-scale-'))
   process.env.DSH_MEMU_HOME = home
-  let rtService
   try {
     const state = await import('../lib/state.js')
     const paths = await import('../lib/paths.js')
     const memory = await import('../lib/memory.js')
-    rtService = await import('../lib/rt-index-service.js')
     const { dispatch } = await import('../lib/rpc.js')
     const graph = await import('../lib/graph.js')
     const { recallCache } = await import('../lib/recall-cache.js')
@@ -125,12 +120,6 @@ if (args.includes('--cold')) {
       const bytes = Buffer.alloc(1024 * 1024, i % 256)
       fs.writeFileSync(path.join(media, digest(bytes) + '.png'), bytes)
     }
-    let rtBuild = { skipped: 'off-or-not-requested' }
-    if (args.includes('--build-rt') && rtMode !== 'off') {
-      const start = performance.now()
-      const result = rtService.rebuildRt(lib.id)
-      rtBuild = { ok: result.ok, code: result.code || null, ms: performance.now() - start }
-    }
     const cold = []
     if (selected('coldLoad')) for (let i = 0; i < Math.min(samples, 3); i++) cold.push(child(['--cold', '--library', lib.id], { DSH_MEMU_HOME: home }).ms)
     const metrics = { coldLoad: cold.length ? quantiles(cold) : { unavailable: true, reason: 'not measured: excluded by --operations' } }
@@ -166,9 +155,8 @@ if (args.includes('--cold')) {
       const result = await dispatch({}, 'deleteMemory', { libraryId: lib.id, id: target, confirmed: true })
       if (!result.safety || state.readPrivateIndex(lib.id).entries[target]) throw new Error('delete did not persist with a fresh backup')
     }, samples, false)
-    process.stdout.write(JSON.stringify({ count, rtMode, rtBuild, rtService: rtService.rtServiceDiagnostics(), fixture: { seed, epoch, cjkRatio: [0.6, 0.95], length: [40, 600], domains: 6, visibilityBands: ['secret', 'shared', 'shared+character'], attachmentRatio: 0.1, missingAttachmentRatio: 0.3, attachmentMiB, entities: Math.floor(count * 0.3), edges: count + Math.floor(count * 0.2), lexiconTerms: 5000 }, metrics, rssBytes: process.memoryUsage().rss, peakRssBytes: process.resourceUsage().maxRSS * 1024, cache: { recall: recallCache.stats(), index: state.indexCacheStats?.(), lexical: memory.lexicalCacheStats?.() } }))
+    process.stdout.write(JSON.stringify({ count, fixture: { seed, epoch, cjkRatio: [0.6, 0.95], length: [40, 600], domains: 6, visibilityBands: ['secret', 'shared', 'shared+character'], attachmentRatio: 0.1, missingAttachmentRatio: 0.3, attachmentMiB, entities: Math.floor(count * 0.3), edges: count + Math.floor(count * 0.2), lexiconTerms: 5000 }, metrics, rssBytes: process.memoryUsage().rss, peakRssBytes: process.resourceUsage().maxRSS * 1024, cache: { recall: recallCache.stats(), index: state.indexCacheStats?.(), lexical: memory.lexicalCacheStats?.() } }))
   } finally {
-    await rtService?.closeRtIndexService()
     // This exact path is created by this process; no caller-supplied home is removed.
     fs.rmSync(home, { recursive: true, force: true })
   }
@@ -193,7 +181,7 @@ if (args.includes('--cold')) {
   const result = { label, startedAt: new Date().toISOString(), node: process.version, platform: process.platform, seed, samples, operations, sourceFingerprint: fingerprint(), sourceFiles: provenanceFiles, indexCow: process.env.DSH_MEMU_INDEX_COW ?? 'default', gold: false, notes: ['Synthetic performance only; not retrieval-quality validation.', 'Cold timers include first index read/parse/normalization, exclude module startup; separate process per sample.', 'firstCallMs is the pre-sample call with source already loaded; it is not a cold-process first screen.', 'Recall clears result cache per sample; corpus cache is warm after warmup.', 'remember includes real dedupe, full JSON persistence, sidecars and activity; it is not constant-time.', 'Host imports use repository loader stubs; storage, memory functions and RPC handlers are real.'], results: [] }
   for (const count of sizes) {
     console.error(`scale-bench ${label}: ${count} entries`)
-    result.results.push(child(['--worker', '--count', String(count), '--samples', String(samples), '--seed', String(seed), '--operations', operations.join(','), '--rt-mode', rtMode, '--attachment-mib', String(attachmentMiB), ...(args.includes('--build-rt') ? ['--build-rt'] : [])]))
+    result.results.push(child(['--worker', '--count', String(count), '--samples', String(samples), '--seed', String(seed), '--operations', operations.join(','), '--attachment-mib', String(attachmentMiB)]))
     result.sourceFingerprintAfter = fingerprint()
     result.sourceStable = result.sourceFingerprintAfter === result.sourceFingerprint
     fs.mkdirSync(path.dirname(output), { recursive: true })

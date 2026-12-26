@@ -30,7 +30,7 @@ registerHooks({
   resolve(specifier, context, next) {
     const parent = String(context.parentURL || '')
     const stub = STUBS[specifier]
-    if (stub && parent.includes('/dsh-memu-memory/lib/')) {
+    if (stub && parent.startsWith(new URL('../lib/', import.meta.url).href)) {
       return { url: new URL('../tests/stubs/' + stub, import.meta.url).href, shortCircuit: true }
     }
     return next(specifier, context)

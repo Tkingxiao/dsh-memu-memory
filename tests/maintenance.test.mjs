@@ -65,7 +65,7 @@ function host({ transcript = eventsFor('I completed the repair battery task this
         restricted = restrict === 'safe'
         return restricted ? () => {} : undefined
       } }
-      if (restrict === 'safe' && toolAttempt === 'own') tools.definitions = () => [{ name: 'extra_plugin' }]
+      if (restrict === 'safe') tools.definitions = () => (toolAttempt === 'own' ? [{ name: 'extra_plugin' }] : [])
       const childContext = lazyTools ? {
         get(name) { return name === 'tools' ? tools : null },
         get tools() { throw new Error('cannot get property "tools" without inject') },
@@ -265,6 +265,35 @@ test('review exceptions distinguish restriction, observation, dispatch, idle and
     assert.ok(!JSON.stringify(entry).includes('private source text'))
     assert.equal(ctx.seen.disposed.length, 1)
   }
+})
+
+test('maintenance review uses stateless llm.stream without creating a persistent host session', async () => {
+  const binding = library('llm-stream'); put(binding)
+  const calls = []
+  const llm = {
+    resolveModelInfo: async () => ({ provider: 'test', id: 'test', name: 'test' }),
+    stream(request) {
+      calls.push(request)
+      const assigned = JSON.parse(request.messages[0].content[0].text.split('\n').at(-1)).assigned
+      const reply = { results: assigned.map(item => ({
+        assignedId: item.assignedId, libraryId: item.libraryId, entryRevision: item.entryRevision,
+        result: 'done', evidence: [{ sessionId: binding.sessionId, seq: 0, quote: 'I completed the repair battery task this morning.' }],
+      })) }
+      return (async function* () {
+        yield { type: 'text-delta', text: JSON.stringify(reply) }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      })()
+    },
+  }
+  const ctx = host({ llm })
+  const result = await runner.runMaintenancePass(ctx, { now: NOW })
+  assert.equal(result.applied, 1, JSON.stringify(result))
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].provider, 'test')
+  assert.equal(calls[0].model, 'test')
+  assert.equal(calls[0].messages[0].content[0].type, 'text')
+  assert.equal(ctx.seen.created.length, 0, 'no memu-maintenance-* host session is created')
+  assert.equal(state.loadPrivateIndex(binding.libraryId).entries['task-a'].commitment.status, 'done')
 })
 
 function share(binding, sessionId, lastTurnAt) {

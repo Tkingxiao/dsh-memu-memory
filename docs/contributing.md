@@ -1,6 +1,7 @@
 # 改动与扩展 — dsh-memu-memory
 
 改现有行为、加新东西、提交前自检时读这一份。排错 → `docs/troubleshooting.md`。
+架构模块职责、当前边界与兼容入口 → `docs/architecture.md`。
 
 ## 4. 改动流程（修改现有行为）
 
@@ -8,7 +9,7 @@
 
 1. **定位链路**：先用 §2.2 那条链找到「这个行为在哪一步决定」，再读那个函数，不要从 UI 往下猜。
 2. **最小改动**：一次只改一个语义，schema/文案/UI 不混在一个提交里——出了事无法二分。
-3. **三层验证**（§4.2）：语法 → 针对性单测 → 全量、验收与自检。修改 `lib/webui/graph-view.js` 后先执行 `npm run build:graph`，确保浏览器加载的 bundle 与单测导入的源码一致。
+3. **三层验证**（§4.2）：语法 → 针对性单测 → 全量、验收与自检。修改 `lib/webui/graph-view.js` 后先执行 `npm run build:graph`；修改 `lib/client-src/` 后先执行 `npm run build:client`，确保浏览器加载的 bundle 与源码一致。
 4. **同步文档**（§4.4）。文档与代码不一致本身就是缺陷：读者照文档做就会出现「做了却不对」。
 
 ### 4.2 验证三件套
@@ -32,12 +33,13 @@ npm run check                        # node --check + i18n 键对齐 + package.j
 | 记忆字段/语义 | `checkEnums`、`privateRemember` 默认值、`decayStrength`/`recallScore`、旧条迁移 | `memory`、`humanlike`、`appendix-b*` |
 | 更新侧/纠正入口 | `privateUpdate` 允许字段、`updateMemory` 的 `allowed`（未知键报错）、`tools.js` schema、`accuracy` 重算、`layer` 重复设置 | `update-fields`、`browser` |
 | 工具入参/输出 | schema 描述（模型只看它）、`formatPrivateItem` 截断、错误码 | `tools` |
-| RPC 方法 | `lib/rpc.js` case、客户端 `call()`（验收 G-2 逐个核对） | `storage`、`browser`、`sidebar*` |
+| RPC 方法 | 对应 `lib/application/routes/*-routes.js` handler、`lib/application/authorization.js` 的 `RPC_ROUTE_POLICY`、客户端 `call()`（验收 G-2 逐个核对） | `capability-contract`、`route-dependencies-boundary`、`browser`、`sidebar*` |
 | UI 任何东西 | §7 全部约定、zh/en 两字典、`renderXxxItem` 拆分 | `client-render`、`webui`、`new-session-gate` |
 | 提示词正文 | 各类型页变体、`{{变量}}` 是否都在 vars、`files` 白名单 | `prompts` |
-| 引擎/安装 | Python 顺序、镜像顺序、prune 白名单、备份内容、切换回滚 | `engine`、`backup` |
+| 引擎与运行时 | 内置 `node:sqlite` + FTS5 探针、旧 runtime 清理的预览/二次确认与路径保护、备份恢复 | `sqlite-store`、`backup`、`legacy-runtime-cleanup` |
 | 图谱引擎 `lib/webui/graph-view.js` | 改完必须 `npm run build:graph`：浏览器只加载 `graph-view.bundle.js`，源码修复不重打包等于没修（`npm run check` 比对两者，漂移即红；生产安装没有 esbuild，该项自动 skip） | `graph-view` |
-| 设置项 | `DEFAULT_SETTINGS`、设置页控件、WebUI `settingRow`、反面语义 `invert`、`memoryStamp` 覆盖 | `state`、`config`、`sidebar-beat` |
+| 前端源模块 `lib/client-src/` | 改完必须 `npm run build:client`：`lib/client.js` 是按依赖拓扑拼装出的宿主 `__ModuleLoader__` 单闭包产物，不要手改；源模块用标准 ESM `import { ... } from './x.js'` 与尾部 `export { ... }`，跨模块引用必须显式 import（禁止循环依赖，`npm run check` 校验漂移） | `client` |
+| 设置项 | `lib/settings-schema.js`、设置页控件、WebUI `settingRow`、反面语义 `invert`、`memoryStamp` 覆盖 | `settings-coverage`、`settings-plumbing`、`ui-defaults`、`sidebar-beat` |
 | 统计计数 | `bumpStats` 调用点（只有语义动作能加）、90 天裁剪、零值与降级、`getStats` 不建库 | `stats`、`client-render` |
 
 ### 4.4 文档同步规则
@@ -51,6 +53,7 @@ npm run check                        # node --check + i18n 键对齐 + package.j
 | 影响验收方式 | 能自动化的进 `scripts/acceptance-local.mjs`，行为级的进 `tests/`；都进不了说明还没想清楚 |
 | 新增能力 / 数据结构 | `README.md` 能力表 + `tests/` 或验收脚本 |
 | 新的失效信号 | `docs/troubleshooting.md` §3 对应小节（补症状、落点或守卫）+ 文件开头的症状速查表加一行 |
+| 新旧插件升级 / 持久化字段 / 迁移 / 数据目录 / 向量代际 | `docs/plugin-upgrade-compat.md`（兼容矩阵 + 检查清单）；同步 `tests/legacy-upgrade-compat.test.mjs` |
 | 改动硬规则本身 | `AGENTS.md` §1（精简）与 `docs/troubleshooting.md` 附录 E（全文）必须同改；G-1 会对比两边，AGENTS.md 另有 60000 字节预算闸门 |
 
 ---
@@ -80,18 +83,27 @@ npm run check                        # node --check + i18n 键对齐 + package.j
 
 ### 5.3 新增一个 RPC 方法
 
-<!-- rpc-method-count: 114 -->
+<!-- rpc-method-count: 117 -->
 
-1. `lib/rpc.js` 的 `switch` 加 case（共 114 个方法，按功能分组，别乱插）。
+1. 在 `lib/application/routes/` 的对应域模块加入 handler（共 117 个方法），并在
+   `lib/application/authorization.js` 的 `RPC_ROUTE_POLICY` 登记 operation、授权模式、副作用与
+   `externalExposed`；`lib/contracts/capabilities.js` 从策略派生能力目录。路由注册表与策略的集合
+   不一致会在加载时失败。
 2. 返回**形状稳定**：客户端 `call()` 直接解构，列表类给 `{items, total}` 而不是裸数组。
 3. `revisionOnly` 分支只回 `{revision, stamp}`、**不要求 sessionId**（三端轮询，设置页与独立页没会话）、**不塞业务数据**（每 2.5 秒一次）；顺带 `noteMemoryBeat()`，`memu_status` 靠它分「没写」与「没人轮询」。
 4. 写成功后 `bumpMemoryRevision()`/`notifyMemoryWrite()`（§7）；能让 `state.json` 或索引落盘的写，`state.js` 自动记写事件供 `memu_status` 展示。
-5. 跑 `tests/browser.test.mjs`；验收 G-2 会把每个 `call()` 与 case 对一遍。
+5. 跑 `tests/capability-contract.test.mjs`、`tests/route-dependencies-boundary.test.mjs`、`tests/browser.test.mjs`；验收 G-2 会把每个 `call()` 与路由方法对一遍。
 
 ### 5.4 新增一个设置项 / 设置页
 
-1. `lib/state.js` 的 `DEFAULT_SETTINGS` 加键（**唯一权威**），`updateSettings` 里加 range/enum/类型校验，**并且**把键同时登记进 `lib/rpc.js` 的 `setSettings` 白名单与 `resetSettings` key 表——没进白名单的 patch 会被静默丢弃，设置页就成了死控件（回归由 `tests/settings-plumbing.test.mjs` 拦）。设置页里的 `settings.x ?? N` 回落值必须等于 `DEFAULT_SETTINGS.x`（`tests/ui-defaults.test.mjs` 守）。
-2. 设置页：`lib/client.js` 的 `pageDefs`/`pageBlocks`/`PAGE` 三处一致；每页拆 `xxxBlock` + `renderXxxItem`。
+1. 在 `lib/settings-schema.js` 的 `SETTINGS_SCHEMA` 加键（**唯一权威**）：默认值、类型/范围/enum
+   校验、`tier`、`ui`、`rpcWritable`、`resettable` 与可选 `validator`；`lib/state.js` 从中构建
+   `DEFAULT_SETTINGS` 并调用 `validateSettingsPatch`，设置 RPC 使用派生的
+   `SETTINGS_ALLOWED_KEYS` / `SETTINGS_RESETTABLE_KEYS`，无需再维护第二份白名单。设置页里的
+   `settings.x ?? N` 回落值必须等于 schema 默认值（`tests/ui-defaults.test.mjs` 守），白名单/重置/
+   校验一致性由 `tests/settings-coverage.test.mjs` 与 `tests/settings-plumbing.test.mjs` 守卫。
+2. 设置页源码在 `lib/client-src/settings/`（页面模型、区块与动作分开）：在对应区块渲染控件并复用
+   `setSetting` / `flushSettings`；改完执行 `npm run build:client`，不得手改 `lib/client.js`。
 3. 文案 zh/en 两字典都加，跑 `node scripts/check-i18n.mjs`；反面语义 → WebUI `settingRow(..., { invert: true })`。
 4. 独立页（`lib/webui/`）要同步显示就走 `BroadcastChannel` 的 `memory-write`，并让 WebUI `settingRow` 读同一份 `getSettingsState`。
 5. **新增整页**：`PAGE` 加键 → `pageDefs` → `pageBlocks` → 导航图标 → 两处文案 → 渲染探针（`tests/client-render.test.mjs` 逐页渲染）。
@@ -193,8 +205,8 @@ npm run check                        # node --check + i18n 键对齐 + package.j
 - [ ] 「恢复默认」只删用户覆盖？（§8.5）
 
 **引擎与安全**
-- [ ] 没把 Python 装进系统解释器；venv 里没有 pip？（§1.6）
-- [ ] 没自动追最新 MemU；prune 绕开了 current 与 recommended？（§9.3）
+- [ ] 引擎仍是内置 `node:sqlite` + FTS5，没有重新引入 Python/venv/uv 自动安装或 CLI 子进程？（§1.6）
+- [ ] 旧运行时只经预览 token + 二次确认清理，且不触碰 `downloads/` 当前向量运行时或记忆索引？（§1.7、§9.3）
 - [ ] 日志与提示词里没有 key？（§1.9）
 - [ ] 没碰共享 `/api`？（§1.8）
 
@@ -207,13 +219,19 @@ npm run check                        # node --check + i18n 键对齐 + package.j
 - [ ] `README.md` 能力/限制段同步了？「会坏在哪」补进了 §3 对应段？
 
 **发布与版本**
+- [ ] 涉及持久化字段/设置/迁移/数据目录/向量代际时，已按 `docs/plugin-upgrade-compat.md` 检查旧数据兼容并更新兼容矩阵；`tests/legacy-upgrade-compat.test.mjs` 通过。
 - [ ] 版本号严格紧跟已有 git tag：最新 tag 是 `vX.Y.Z` 时，下一个发布只能是 `X.Y.(Z+1)`，禁止跳号。
 - [ ] 一个发布只对应一个 tag 与一条 CHANGELOG 条目；绝不把多个提交拆成多个版本连续发布，也不擅自补写未发布版本的历史条目。
 - [ ] `package.json` / `package-lock.json` / `README.md` / `README.zh.md` / `CHANGELOG.md` 版本号一致后再打 tag 并推送（本机代理 `http://127.0.0.1:7890`）。
 
 ### 新增设置
 
-三处注册缺一不可：`DEFAULT_SETTINGS` / `updateSettings`（range·enum·类型校验）/ `lib/rpc.js` 的 `setSettings` **与** `resetSettings`。相关参数示例：`openLoopRemindDays`（7，`[1,365]`）、`freshnessHint`（默认开）、`freshnessDays`（30，`[1,3650]`）、`salientWake`（`off`/`schedule`，默认 off）、`salientWakeHour`（`HH:mm`）、`salientWakeTimeZone`（空=跟随系统，非空必须有效 IANA）。另有 `curatorReviewMode`（`auto`/`review-all`，默认 auto）——全局提炼审核模式；conflict 恒人审。
+唯一注册点是 `lib/settings-schema.js` 的 `SETTINGS_SCHEMA`；`DEFAULT_SETTINGS`、`validateSettingsPatch`、
+`SETTINGS_ALLOWED_KEYS` 与 `SETTINGS_RESETTABLE_KEYS` 均由它派生。相关参数示例：`openLoopRemindDays`
+（7，`[1,365]`）、`freshnessHint`（默认开）、`freshnessDays`（30，`[1,3650]`）、`salientWake`
+（`off`/`schedule`，默认 off）、`salientWakeHour`（`HH:mm`）、`salientWakeTimeZone`（空=跟随系统，
+非空必须有效 IANA）。另有 `curatorReviewMode`（`auto`/`review-all`，默认 auto）——全局提炼审核模式；
+conflict 恒人审。退役键放进 `REMOVED_LEGACY_SETTING_KEYS`，在旧状态合并时静默丢弃。
 
 ### 锁顺序不变式
 

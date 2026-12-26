@@ -41,6 +41,46 @@ test('只有当前版本、最近 7 天的告警才算需要处理', () => {
   assert.equal(kept.includes(rows[3]), true, '没记版本的条目要保守算上')
 })
 
+test('同一版本号的旧实现构建不会点亮当前告警', () => {
+  const now = Date.parse('2026-12-20T00:00:00Z')
+  const build = 'aaaaaaaaaaaaaaaa'
+  const rows = [
+    { at: '2026-12-19T00:00:00Z', versions: { plugin: '1.6.4', pluginBuild: build } },
+    { at: '2026-12-19T00:00:00Z', versions: { plugin: '1.6.4', pluginBuild: 'bbbbbbbbbbbbbbbb' } },
+    { at: '2026-12-19T00:00:00Z', versions: { plugin: '1.6.4' } },
+    { at: '2026-12-19T00:00:00Z' },
+  ]
+  const kept = env.attentionErrorsOf(rows, { now, pluginVersion: '1.6.4', pluginBuild: build })
+  assert.equal(kept.length, 2)
+  assert.equal(kept.includes(rows[0]), true, '当前实现构建的近期告警要处理')
+  assert.equal(kept.includes(rows[3]), true, '完全没记版本的条目继续保守算上')
+  assert.equal(kept.includes(rows[1]), false, '同版本号的旧构建不算当前告警')
+  assert.equal(kept.includes(rows[2]), false, '同版本号但没有构建凭据的旧记录不算当前告警')
+})
+
+test('RPC 健康只按当前插件实现与最近 24 小时失败降级', () => {
+  const now = Date.parse('2026-12-20T12:00:00Z')
+  const recent = '2026-12-20T11:00:00Z'
+  const expired = '2026-12-18T11:00:00Z'
+  const build = 'aaaaaaaaaaaaaaaa'
+  const snapshot = env.rpcHealthFailuresOf([
+    { layer: 'rpc', lastAt: recent, versions: { plugin: '1.6.4', pluginBuild: build } },
+    { layer: 'rpc', lastAt: recent, versions: { plugin: '1.6.4', pluginBuild: 'bbbbbbbbbbbbbbbb' } },
+    { layer: 'rpc', lastAt: recent, versions: { plugin: '1.6.4' } },
+    { layer: 'rpc', lastAt: recent, versions: { plugin: '1.6.3', pluginBuild: build } },
+    { layer: 'rpc', lastAt: recent },
+    { layer: 'rpc', lastAt: expired, versions: { plugin: '1.6.4', pluginBuild: build } },
+    { layer: 'vector', lastAt: recent, versions: { plugin: '1.6.4', pluginBuild: build } },
+  ], { now, pluginVersion: '1.6.4', pluginBuild: build })
+  assert.equal(snapshot.recentFailures, 1, '当前版本近期失败才降级')
+  assert.equal(snapshot.historicalFailures, 5, '旧版本、旧构建、无构建和过期记录只进入历史')
+  assert.equal(snapshot.otherVersionFailures, 1)
+  assert.equal(snapshot.unattributedFailures, 3)
+  assert.equal(snapshot.expiredFailures, 1)
+  assert.equal(snapshot.currentVersion, '1.6.4')
+  assert.equal(snapshot.currentBuild, build)
+})
+
 function lockFile(name, payload, ageMs = 0) {
   const dir = path.join(home, 'locks')
   fs.mkdirSync(dir, { recursive: true })
@@ -287,6 +327,44 @@ test('integration-managed libraries are scanned and repaired by internal mainten
     assert.equal(outcome.results[0].ok, true, JSON.stringify(outcome.results[0]))
     assert.match(outcome.results[0].detail, /合并 1 组/)
   } finally {
+    state.archiveLibrary(libraryId)
+  }
+})
+
+test('a migration-frozen integration library defers entity repair instead of writing or warning', async () => {
+  const state = await import('../lib/state.js')
+  const graph = await import('../lib/graph.js')
+  const repair = await import('../lib/entity-repair.js')
+  const cwd = path.join(home, 'integration-frozen-folder')
+  const libraryId = state.createLibrary({ name: 'envcheck-frozen', cwd }).id
+  for (const name of ['南宫晚', '宫晚晴']) graph.createEntity({ libraryId, name, kind: 'person', status: 'confirmed' })
+  state.savePrivateIndex(libraryId, { entries: {
+    'mem-frozen-1': { title: '南宫晚晴的午后', content: '南宫晚晴坐在窗边讲这件事。', status: 'active', visibility: 'shared', layer: 'long_term' },
+  } })
+  state.updateState((value) => {
+    value.libraries[libraryId].memoryIntegration = { consumerId: 'fish', ownerId: 'owner-1' }
+    value.memoryIntegrations ||= {}
+    value.memoryIntegrations.fish = { consumerId: 'fish', ownerId: 'owner-1', libraryId, connectionId: 'conn-1', enabled: false, frozen: true }
+    return value
+  })
+  try {
+    const plan = repair.planLibraryRepair(libraryId)
+    assert.equal(plan.deferred, true)
+    assert.equal(plan.reason, 'integration-not-ready')
+    const applied = repair.applyRepairGroups(libraryId, [{ target: { id: 'x' }, sources: [], creates: false }])
+    assert.equal(applied.skipped, true)
+    assert.equal(applied.reason, 'integration-not-ready')
+    const finding = env.runEnvironmentCheck().items.find(row => row.id === 'entity-fragments')
+    assert.equal(finding.ok, true)
+    assert.equal(finding.code, undefined)
+    assert.match(finding.title, /顺延/)
+    assert.ok(!diag.listDiagnostics().items.some(row => row.code === 'STATE_ENTITY_SCAN_FAILED'))
+    assert.equal(Object.keys(graph.maintenanceGraphExport(libraryId).entities || {}).length, 2, 'frozen managed library keeps every entity untouched')
+  } finally {
+    state.updateState((value) => {
+      delete value.memoryIntegrations?.fish
+      return value
+    })
     state.archiveLibrary(libraryId)
   }
 })

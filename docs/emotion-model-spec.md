@@ -2,7 +2,7 @@
 
 适用范围：私有记忆的本地情绪读取、记忆写入与召回排序；不扩展全局记忆。
 
-本文定义当前数据契约、来源规则与兼容边界。修改实现时，应同时核对本地读取、写入、远程解析、后台整理和展示。
+本文定义当前数据契约、来源规则与兼容边界。修改实现时，应同时核对本地读取、写入、后台整理、JSON 整理协议和展示。
 
 ## 1. 目标与边界
 
@@ -11,7 +11,7 @@
 1. 在不调用模型的前提下，读取四项情绪构成、arousal 和 dominance。
 2. 保留现有 valence 读写兼容性，并为旧条目提供确定的降级路径。
 3. 让情绪对召回的影响有界、可关闭、可回归测试。
-4. 让后台整理、远程整理和前台写入明确区分情绪来源。
+4. 让后台整理、JSON 整理协议和前台写入明确区分情绪来源。
 
 ### 1.2 非目标
 
@@ -29,7 +29,7 @@
 | `lib/state.js` | 保存会话 mood 的兼容字段与四轴数据 |
 | `lib/memory.js` | 解析写入来源、保存条目情绪并计算召回偏置 |
 | `lib/tools.js` | 暴露工具可表达的参数，区分省略与显式中性 |
-| `lib/prompts.js`、`lib/remote-summary.js` | 远程协议与解析校验 |
+| `lib/prompts.js` | 整理 JSON 协议与情绪字段口径（远程/非工具路径共用） |
 | `lib/private.js` | 后台整理绑定不继承即时 mood |
 | `lib/rpc.js`、`lib/client.js` | 投影字段与只读展示 |
 
@@ -163,13 +163,13 @@ remember 省略 emotion 时按 §6.3 的来源优先级解析；显式 null 或�
 
 update 省略字段时保留原值；核心接口显式 null 清除 emotion 并将来源设为 unknown，显式对象使用相同校验与归一化。
 
-### 6.2 远程 JSON
+### 6.2 整理 JSON 协议
 
-远程协议只输出一个 JSON 对象，字段使用统一名称：
+非工具整理路径的 JSON 输出只包含一个对象，字段使用统一名称；协议文案在 `lib/prompts.js`：
 
 { memories: [{ title, content, emotion: null, arousal: 0.35, dominance: 0, mood_valence: 0, source: inferred, visibility: shared }] }
 
-visibility 只允许当前代码支持的 shared 或 secret；不得再使用已废弃的 session。远程缺字段时回落到兼容默认；字段存在但非法时应记录可诊断错误并拒绝该条，不静默改成合法情绪。
+visibility 只允许当前代码支持的 shared 或 secret；不得再使用已废弃的 session。缺字段时回落到兼容默认；字段存在但非法时应记录可诊断错误并拒绝该条，不静默改成合法情绪。
 
 ### 6.3 后台整理 fork
 

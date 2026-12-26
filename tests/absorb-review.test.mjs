@@ -49,7 +49,7 @@ globalThis.__curatorAbsorbReviewTest = {
 const memuSource = 'const bridge = globalThis.__curatorAbsorbReviewTest;'
   + 'export const commit = (args) => bridge.commit(args), forget = (args) => bridge.forget(args),'
   + 'retrieve = (args) => bridge.retrieve(args), listFiles = (args) => bridge.listFiles(args),'
-  + 'closeMemuResident = () => 0, prewarmMemuResident = async () => false;'
+  + 'closeMemuResident = () => 0, prewarmMemuResident = async () => false, memoryCommitPayload = (files) => ({ recall_files: (files || []).map(f => ({ name: f.name, track: "memory", description: String(f.description ?? "").slice(0, 180), content: String(f.content ?? "") })), resource: [], user: {} });'
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === './memu.js') return { url: 'data:text/javascript,' + encodeURIComponent(memuSource), shortCircuit: true }

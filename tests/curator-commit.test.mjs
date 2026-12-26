@@ -51,7 +51,7 @@ const realMemuUrl = new URL('../lib/memu.js', import.meta.url).href
 const memuSource = 'const bridge = globalThis.__curatorCommitTest;'
   + 'export const commit = (args) => bridge.commit(args), forget = (args) => bridge.forget(args),'
   + 'retrieve = (args) => bridge.retrieve(args), listFiles = (args) => bridge.listFiles(args),'
-  + 'closeMemuResident = () => 0, prewarmMemuResident = async () => false;'
+  + 'closeMemuResident = () => 0, prewarmMemuResident = async () => false, memoryCommitPayload = (files) => ({ recall_files: (files || []).map(f => ({ name: f.name, track: "memory", description: String(f.description ?? "").slice(0, 180), content: String(f.content ?? "") })), resource: [], user: {} });'
 const stateSource = [
   `import * as real from ${JSON.stringify(realStateUrl)}`,
   'const hook = globalThis.__curatorIndexHook',
@@ -143,12 +143,13 @@ const mergeOutput = {
   }],
 }
 
-test('a held clone from a target-changed conflict carries no vector stamp and membership counts neither it nor the committed id row', async () => {
+test('a held clone from a target-changed conflict carries no vector stamp, forgets its unlanded vector row, and is not counted as a merged write', async () => {
   seedGlobalIndex({ [TARGET]: TARGET_ENTRY })
   const { migrator, generation } = await activateVectorGeneration()
 
   // The concurrent writer lands while the curator is between its index read and
   // its index write: the backend commit is the only async seam in between.
+  const commitsBefore = backend.commits.length
   backend.onCommit = async () => {
     state.updateGlobalIndex((fresh) => {
       fresh.entries[TARGET] = { ...fresh.entries[TARGET], content: '内容已被并发修改', updatedAt: '2026-02-02T00:00:00.000Z' }
@@ -157,10 +158,12 @@ test('a held clone from a target-changed conflict carries no vector stamp and me
   const result = await curator.commitCuratorOutput(structuredClone(mergeOutput), { job: { step: 'committing' } })
   backend.onCommit = null
 
-  assert.equal(result.merged, 1, 'the merge update is still accounted as attempted')
-  assert.equal(result.files.length, 1)
-  const committedId = result.files[0].name
-  assert.deepEqual(backend.commits.map((call) => call.names), [[committedId]], 'the batch committed exactly the new id')
+  assert.equal(result.merged, 0, 'a held merge that never landed is not reported as merged')
+  assert.equal(result.pending >= 1, true, 'the held merge is counted as pending')
+  assert.equal(result.files.length, 0)
+  const newCommits = backend.commits.slice(commitsBefore)
+  assert.equal(newCommits.length, 1)
+  const committedId = newCommits[0].names[0]
 
   const index = state.loadGlobalIndex()
   // The held clone got its own id; the committed id row is NOT in the index.
@@ -171,13 +174,12 @@ test('a held clone from a target-changed conflict carries no vector stamp and me
   const held = index.entries[heldId]
   assert.equal(held.status, 'pending_review')
   assert.equal(held.conflictingWith, TARGET)
-  // The regression: the clone spread `...entry` after the stamp loop stamped it.
   assert.equal(Object.hasOwn(held, 'vector'), false, 'a held clone never entered the vector store, so it must not carry the stamp')
   assert.equal(index.entries[TARGET].status, 'active', 'the untouched target is not superseded by a held clone')
 
-  // membership: the ledger leg keeps TARGET; the stamp leg admits the new
-  // create/update stamps only. Neither heldId (no stamp, not in ledger) nor the
-  // committed `id` (row exists in the backend, but not in the index) may appear.
+  // #44：索引只落 held 克隆，已提交到向量库的 committedId 必须撤销清理，不留孤儿向量行。
+  assert.ok(backend.forgets.some((call) => call.name === committedId), 'the unlanded vector row must be forgotten')
+
   const membership = migrator.membership()
   assert.ok(membership, 'an active generation must produce a membership map')
   const globalIds = membership.global || []
@@ -218,6 +220,7 @@ test('a global-index write failure after the batch commit is compensated name by
       { op: 'create', domain: 'general', track: 'memory', title: '第二条', content: '第二条全新事实的内容，与第一条没有关系。', confidence: 0.9, evidence: [{ session_id: 's4', quote: '第二条内容的原话记录' }] },
     ],
   }
+  const forgetsBefore = backend.forgets.length
   indexHook.failNext = 1
   await assert.rejects(
     curator.commitCuratorOutput(structuredClone(output), { job: { step: 'committing' } }),
@@ -228,7 +231,7 @@ test('a global-index write failure after the batch commit is compensated name by
   assert.equal(committedNames.length, 2)
   // Compensation: every committed name received a forget against the global db.
   assert.deepEqual(
-    backend.forgets.map((call) => call.name).sort(),
+    backend.forgets.slice(forgetsBefore).map((call) => call.name).sort(),
     [...committedNames].sort(),
     'each just-committed name must be forgotten',
   )

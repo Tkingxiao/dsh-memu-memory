@@ -1,7 +1,7 @@
 // A faithful stand-in for the host's `defineTool`: it compiles tool schemas with
 // the same value-schema DSL rules as @deepseek-ai/dsh-tools, so a schema the real
 // host rejects fails here too. The previous stub was `return spec`, which meant
-// 320 green tests could not see that the host refused every one of the ten tools.
+// a large green test suite could not see that the host refused the entire tool surface.
 //
 // Rules mirrored from packages/core/tools/src/schema.ts (host):
 //  - annotations are description/title/default/examples;

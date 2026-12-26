@@ -286,10 +286,10 @@ headless 会禁用 `deepseek-account`；没有配假模型时会以 `MISSING_CRE
 | 会话观察 | `packages/session-query/session-query/src/observation.ts`、`packages/core/session-data/src/data.ts`、`data-array.ts` | `observeSession` 返回租约与 cursor；在释放前由 `data.readEvents(0, cursor + 1)` 读取固定范围。 | 存在异步 data 方法时优先使用；仅在方法不存在时读 `events`。异步失败必须保留错误并释放租约，不得换成空日志或旧快照。 |
 | 持久日志领先核对 | `packages/session-query/session-query/src/cold-read.ts`、`observation.ts` | 快照可通过 `sessionPersistence` 与 `readColdSessionLog` 对照活视图和持久日志；冷读以 read 模式打开、读取后关闭。 | 保留 persisted-ahead 路径及不可用/失败信号；不要在插件内另造冷读器。 |
 | Seed 核对 | `packages/core/session/src/index.ts`、`packages/core/session-store/src/index.ts`、`packages/core/session-data/src/data.ts`、`packages/core/session-data/src/data-array.ts` | session 包导出 `buildForkSeed`；`Session.fromData` 来自 session-store；`ArraySessionData(log, service)` 绑定 data service。 | 生产路径继续使用公开 `agents.create`，不直接构造 Session。独立 seed 检查由 Host/CLI anchor 解析 session/store，再从 store 包作用域解析 `session-data` 与 Cordis；断言 `getStates()`、继承事件/marker 和 context 清理，不能只检查构造成功。 |
-| Agent 与 worker 生命周期 | `packages/core/agent/src/index.ts`、`packages/core/agent-loop/src/index.ts`、`packages/subagent/subagent/src/index.ts`、`types.ts` | `agents.create` 接受 seed、继承事件数和 setup；loop 创建 session data，按需提交 setup。fork/worker 在各自 scope 挂工具与预设，完成判定后再等待 idle 和释放。 | 保持通过公开 agent service 创建；依据真实 turn-end 结算后清理。flat/nested activation 按能力探测，不按版本号分支。 |
+| Agent 与 worker 生命周期 | `packages/core/agent/src/index.ts`、`packages/core/agent-loop/src/index.ts`、`packages/core/session-data/src/data.ts`、`packages/subagent/subagent/src/index.ts`、`types.ts` | 空会话走 `agents.create`；带 seed/继承历史的可写数据先由 `sessionData.create` 创建，再交给 `agents.createFromData`。创建 signal 只覆盖取得/初始化，发布后用 `agent.cancel(cause)` 停止活动。fork/worker 在各自 scope 挂工具与预设，完成判定后再等待 idle 和释放。 | 保持通过公开 agent service 创建；现代宿主用 `cancelAgent()` 探测并调用 `agent.cancel`，无该能力时保留 AbortController 回退。flat/nested activation 按能力探测，不按版本号分支。 |
 | 整理模型路由 | `packages/llm/llm/src/index.ts`、`packages/llm/llm-pi-ai/src/registry.ts`、`adapter.ts` | 公开 `piAiProviders.register` 先解析 provider profile，adapter 再生成模型选项。 | 优先 registry；确认配置模型出现在发现结果中，注册失败时 dispose。仅当 registry 不存在时使用旧 adapter。 |
 | 工具注册表 | `packages/core/tools/src/index.ts`、`contracts.ts`、`schema.ts`、`pipeline.ts`、`entries.ts`、`registry.ts` | 注册表按 scope 组合；`getAll(agent)` 返回有效定义，`restrict` 拒绝未知名称。 | worker allowlist 与当前 scope 求交；`defineTool` 同时传 `host` 与旧名 `environment` 为 `independent`，避免跟随远程执行目标。 |
-| Web 鉴权 | `packages/host/webserver/src/index.ts`、`packages/client/connection/src/rpc-host.ts`、`rpc.ts` | required-auth prefix route 将已准入 peer 传给 handler；未提供 peer 时才以 `connection.admit(request)` 兼容。 | 复用 handler peer，不重复准入；路由使用插件专属 prefix。无凭据 401 不能证明 untrusted-peer 403 边界。 |
+| Web 鉴权 | `packages/host/webserver/src/index.ts`、`packages/client/connection/src/rpc-host.ts`、`rpc.ts`、`packages/typert/protocol/src/types.ts` | required-auth prefix route 将已准入 peer 传给 handler，但准入不等于 owner；现代身份在 `peer.principal.kind`。未提供 peer 时才以 `connection.admit(request)` 兼容。 | 复用 handler peer，不重复准入；精确插件路由显式要求 owner，并检查 `admit()` 返回的 peer。路由使用插件专属 prefix。无凭据 401 与非 owner 403 分别验证。 |
 | Client store 与 slots | `packages/client/store/src/client/contract.ts`、`packages/client/ui-slots/src/client/index.ts`、`packages/client/ui-settings/src/client/contract/slots.ts`、`packages/client/ui-sidebar-right/src/client/service.ts`、`tab-registry.ts`、`packages/api/session-controller/src/client/contract/sessions.ts` | Client snapshot 提供 `getSnapshot`/`subscribe`；session list、settings/sidebar slot 使用公开 contract 注册。 | 继续使用公开 store 与 slots；client graph/bundle 存在性与设置、侧栏、新会话交互分开验证。 |
 | 兼容门禁 | `packages/boot/app-boot/src/plugin-compatibility.ts` | 存在 `engines.dsh` 时宿主按该字段检查并包含 prerelease。 | 保持 0.2.2 系列下界；package metadata 显式列出支持的 prerelease，并分别核对宿主 semver 与 npm 默认解析。 |
 
@@ -307,6 +307,16 @@ node scripts/check-seed-compat.mjs --host-cli $hostCli > $log 2>&1
 ```
 
 只有真实 Session 接受 seed、`data.getStates()` 返回合法快照、`session.readEvents()` 返回继承事件与 seed marker、Cordis context fiber 已释放时，才报告 PASS。这只验证 seed/service 契约，不等于完整整理回合或 §3.5 四件套。
+
+### 5.6 0.4 宿主复核要点
+
+`0.4.0-alpha.1` 的隔离真机结果见 `docs/host-versions.md` §13.1。可复用的复核顺序是：
+
+1. 先重建 `pnpm run build:lib`，再重建 `pnpm run build:web`。前者只更新包内 host/client 产物；源码树若留着旧 `apps/web/dist`，新客户端模块与旧壳混用会在共享主页报 Remote 服务未定义，独立插件 WebUI 和 headless 却可能仍然通过。
+2. 用隔离 `DSH_HOME` / `DSH_AGENTS_HOME` 跑 headless 两轮，核对实际 `request/header` 工具表、guide 唯一消息 id、绑定记忆锚点、证据写入与 `turn/end completed`。
+3. 打开共享主页，分别验证客户端模块无 page error、设置 `MemU 记忆`、右侧栏 guide/正文、新会话选择窗和主壳旧运行时清理提示。旧运行时文件应在页面加载前布置，模拟更新并重启后的真实状态。
+4. 核对 RPC 的 401 / owner 200 / 非 owner 403 / 外域 Origin 403；WebServer 已准入 peer 时不再重复调用 `connection.admit()`。
+5. 整理 worker 的退役、硬停和授权变化要在新宿主上观察 `agent.cancel()`，不能只断言 AbortController 已 abort。创建 signal 发布后不再控制 Agent。
 
 ## 6. 已知陷阱与取舍
 

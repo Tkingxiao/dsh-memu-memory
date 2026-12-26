@@ -36,7 +36,7 @@ const backend = {
 }
 
 globalThis.__backendCompensationTest = backend
-const engineSource = 'const bridge = globalThis.__backendCompensationTest; export const commit = bridge.commit, retrieve = bridge.retrieve, forget = bridge.forget, listFiles = bridge.listFiles, closeMemuResident = () => 0, prewarmMemuResident = async () => false;'
+const engineSource = 'const bridge = globalThis.__backendCompensationTest; export const commit = bridge.commit, retrieve = bridge.retrieve, forget = bridge.forget, listFiles = bridge.listFiles, closeMemuResident = () => 0, prewarmMemuResident = async () => false, memoryCommitPayload = (files) => ({ recall_files: (files || []).map(f => ({ name: f.name, track: "memory", description: String(f.description ?? "").slice(0, 180), content: String(f.content ?? "") })), resource: [], user: {} });'
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === './memu.js') {
@@ -152,9 +152,9 @@ test('update commits a new row, then forgets and restores the authoritative old 
   assert.equal(calls[2].route, 'managed-local')
   assert.equal(calls[2].db, vp.dbPathFor(f.libraryId))
   assert.deepEqual(calls[2].payload.recall_files[0], {
-    name: 'mem-live',
-    track: 'habit',
-    description: 'old authoritative title',
+      name: 'mem-live',
+      track: 'memory',
+      description: 'old authoritative title',
     content: 'old authoritative fact',
   })
   assert.deepEqual(state.loadPrivateIndex(f.libraryId).entries['mem-live'], old)

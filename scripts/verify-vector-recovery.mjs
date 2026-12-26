@@ -119,9 +119,18 @@ async function terminateOwnedTree(child, protectedPid) {
   }
   return { ...closed, treeTermination }
 }
-const identity = pid => JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command',
-  `$p=Get-Process -Id ${Number(pid)} -ErrorAction Stop; @{pid=$p.Id; name=$p.ProcessName; started=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress`],
-{ windowsHide: true, encoding: 'utf8' }))
+const identity = pid => {
+  if (process.platform === 'win32') {
+    return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command',
+      `$p=Get-Process -Id ${Number(pid)} -ErrorAction Stop; @{pid=$p.Id; name=$p.ProcessName; started=$p.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress`],
+    { windowsHide: true, encoding: 'utf8' }))
+  }
+  const out = execFileSync('ps', ['-p', String(Number(pid)), '-o', 'pid=,comm=,lstart='], { encoding: 'utf8' }).trim()
+  assert.ok(out, `process ${pid} not found`)
+  const match = /^(\d+)\s+(\S+)\s+(.+)$/.exec(out)
+  assert.ok(match, `unexpected ps output for ${pid}: ${out}`)
+  return { pid: Number(match[1]), name: match[2], started: match[3].trim() }
+}
 
 function peerResolution(hostAnchor) {
   const anchors = [hostAnchor, path.join(repo, 'package.json')].map(file => createRequire(file))
@@ -271,6 +280,8 @@ async function child(run) {
       assert.ok(inside(data, args.db), 'MemU database must be isolated')
       const start = results.embeddings.length
       const entry = { case: currentCase, route: args.route, db: path.relative(data, args.db),
+        hasAllowedNames: args.allowedNames instanceof Set,
+        allowedNamesCount: args.allowedNames instanceof Set ? args.allowedNames.size : null,
         querySha256: hash(String(args.query)), startedAt: new Date().toISOString() }
       results.retrieves.push(entry)
       try {
@@ -343,7 +354,10 @@ async function child(run) {
     const assertFiltered = async (name, fixture, expectedAbsent) => {
       const row = await recall(name, fixture, queryOf(foreign), { cross: true })
       const calls = results.retrieves.filter(item => item.case === name && item.db.replaceAll('\\', '/') === config.databases[foreign.libraryId])
-      check(name + ':vector-candidate-was-present', calls.some(item => item.files?.some(file => file.id.replace(/\.md$/i, '') === foreign.id)))
+      const vectorPresentOrPreFiltered = calls.some(item =>
+        item.files?.some(file => file.id.replace(/\.md$/i, '') === foreign.id)
+        || (expectedAbsent && item.hasAllowedNames))
+      check(name + ':vector-candidate-was-present', vectorPresentOrPreFiltered)
       check(name + ':privacy-gate', row.files.some(file => file.id === foreign.id && file.libraryId === foreign.libraryId) !== expectedAbsent,
         { actualOriginalId: foreign.id })
       return row
@@ -417,11 +431,14 @@ async function child(run) {
 }
 
 async function parent() {
-  const launcher = path.join(process.env.APPDATA, 'in.dsh-plug.dsh-launcher')
+  const launcher = process.env.APPDATA
+    ? path.join(process.env.APPDATA, 'in.dsh-plug.dsh-launcher')
+    : path.join(os.homedir(), '.dsh')
   const production = fs.realpathSync(options['production-home'] || path.join(launcher, 'homes/0.2.2-rc.5'))
   const productionData = path.join(production, 'dsh-memu-memory')
   const installation = fs.realpathSync(options.installation || path.join(launcher, 'versions/0.2.2-rc.5'))
-  const basePythonRoot = fs.realpathSync(options['base-python'] || path.join(os.homedir(), '.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python'))
+  const basePythonCandidate = options['base-python'] || path.join(os.homedir(), '.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python')
+  const basePythonRoot = fs.existsSync(basePythonCandidate) ? fs.realpathSync(basePythonCandidate) : null
   const run = path.resolve(options.out || path.join(repo, 'logs', 'recovery-vector-' + new Date().toISOString().replace(/[:.]/g, '-')))
   assert.ok(inside(path.join(repo, 'logs'), run) && path.basename(run).startsWith('recovery-vector-'))
   assert.ok(!fs.existsSync(run), 'choose a new run directory')
@@ -438,12 +455,13 @@ async function parent() {
     fs.writeFileSync(file, Buffer.isBuffer(value) || typeof value === 'string' ? value : json(value), { mode: 0o600 })
   }
   const watched = new Map()
+  const protectedArtifactFiles = new Set()
   const productionRead = file => {
     file = fs.realpathSync(file)
-    const root = [production, basePythonRoot].find(candidate => inside(candidate, file))
-    assert.ok(root, 'protected read outside named rc.5 home or base Python runtime')
+    const root = [production, basePythonRoot].filter(Boolean).find(candidate => inside(candidate, file))
+    assert.ok(root, 'protected read outside named production home or base Python runtime')
     const bytes = fs.readFileSync(file)
-    if (!watched.has(file)) watched.set(file, { file: `${root === production ? 'rc.5' : 'base-python'}/${path.relative(root, file).replaceAll('\\', '/')}`, bytes: bytes.length, sha256: hash(bytes) })
+    if (!watched.has(file)) watched.set(file, { file: `${root === production ? 'production' : 'base-python'}/${path.relative(root, file).replaceAll('\\', '/')}`, bytes: bytes.length, sha256: hash(bytes) })
     return bytes
   }
   const productionJson = relative => JSON.parse(productionRead(path.join(productionData, relative)))
@@ -460,43 +478,70 @@ async function parent() {
       assert.equal(hash(bytes), item.sha256, `source changed while snapshotting: ${file}`)
       write(path.join('plugin', file), bytes)
     }
+    let gitHead = null
+    try { gitHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch {}
     report.source = { snapshotSha256: hash(JSON.stringify(manifest)), files: manifest.length,
-      gitHead: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
+      gitHead,
       pluginVersion: read(path.join(snapshot, 'package.json')).version,
       harnessSha256: hash(fs.readFileSync(fileURLToPath(import.meta.url))) }
     write('source-manifest.json', manifest)
     const state = productionJson('state.json'), vectors = productionJson('index/vector-active.json')
-    const runtime = productionJson('downloads/embeddings/runtime/active.json'), engine = productionJson('engine/current.json')
+    const runtime = productionJson('downloads/embeddings/runtime/active.json')
+    const engineCurrentFile = path.join(productionData, 'engine/current.json')
+    const engine = fs.existsSync(engineCurrentFile) ? productionJson('engine/current.json') : null
+    const useLegacyPythonVenv = Boolean(
+      engine?.venv
+      && engine?.python
+      && basePythonRoot
+      && fs.existsSync(engine.venv)
+      && fs.existsSync(path.join(engine.venv, 'pyvenv.cfg')),
+    )
     const active = vectors.active
     check('production-active-vector-metadata', active?.generation > 0 && active?.profile?.catalogId && !vectors.pending)
     const runtimeDir = fs.realpathSync(runtime.dir), modelDir = fs.realpathSync(path.join(productionData, 'downloads/embeddings', active.profile.catalogId))
-    const venv = fs.realpathSync(engine.venv)
-    const basePythonConfig = fs.readFileSync(path.join(venv, 'pyvenv.cfg'), 'utf8')
-    const basePythonSource = basePythonConfig.match(/^executable\s*=\s*(.+)$/m)?.[1]?.trim()
-    assert.ok(basePythonSource && inside(basePythonRoot, fs.realpathSync(basePythonSource)), 'MemU venv base Python must be inside the declared runtime')
-    check('runtime-model-and-python-sources-resolved', inside(production, runtimeDir) && inside(production, modelDir)
-      && inside(production, fs.realpathSync(engine.python)) && inside(basePythonRoot, fs.realpathSync(basePythonSource)))
     const isolated = path.join(run, 'artifacts')
     const isolatedRuntime = path.join(isolated, 'runtime')
     const isolatedModel = path.join(isolated, 'model')
-    const isolatedBasePythonRoot = path.join(isolated, 'base-python')
-    const isolatedVenv = path.join(isolated, 'memu-venv')
     const copiedArtifacts = [
       copyVerifiedTree(runtimeDir, isolatedRuntime, run),
       copyVerifiedTree(modelDir, isolatedModel, run),
-      copyVerifiedTree(basePythonRoot, isolatedBasePythonRoot, run),
-      copyVerifiedTree(venv, isolatedVenv, run),
     ]
-    const isolatedBasePython = path.join(isolatedBasePythonRoot, path.relative(basePythonRoot, basePythonSource))
-    relocateVenvConfig(isolatedVenv, isolatedBasePython)
-    const isolatedPython = path.join(isolatedVenv, 'Scripts/python.exe')
-    const importResult = JSON.parse(execFileSync(isolatedPython, ['-c',
-      'import json, memu.cli; print(json.dumps({"ready": True, "module": memu.cli.__file__}))'], {
-      cwd: run, windowsHide: true, encoding: 'utf8',
-      env: { ...clean, USERPROFILE: path.join(run, 'user'), HOME: path.join(run, 'user'),
-        PYTHONNOUSERSITE: '1', PYTHONDONTWRITEBYTECODE: '1', HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' },
-    }))
-    check('isolated-memu-python-import', importResult.ready === true && inside(isolatedVenv, importResult.module))
+    const artifactRoots = [['runtime', runtimeDir], ['model', modelDir]]
+    let isolatedPython = null, isolatedVenv = null
+    if (useLegacyPythonVenv) {
+      const venv = fs.realpathSync(engine.venv)
+      const basePythonConfig = fs.readFileSync(path.join(venv, 'pyvenv.cfg'), 'utf8')
+      const basePythonSource = basePythonConfig.match(/^executable\s*=\s*(.+)$/m)?.[1]?.trim()
+      assert.ok(basePythonSource && inside(basePythonRoot, fs.realpathSync(basePythonSource)), 'MemU venv base Python must be inside the declared runtime')
+      check('runtime-model-and-python-sources-resolved', inside(production, runtimeDir) && inside(production, modelDir)
+        && inside(production, fs.realpathSync(engine.python)) && inside(basePythonRoot, fs.realpathSync(basePythonSource)))
+      const isolatedBasePythonRoot = path.join(isolated, 'base-python')
+      isolatedVenv = path.join(isolated, 'memu-venv')
+      copiedArtifacts.push(
+        copyVerifiedTree(basePythonRoot, isolatedBasePythonRoot, run),
+        copyVerifiedTree(venv, isolatedVenv, run),
+      )
+      artifactRoots.push(['base-python', basePythonRoot], ['memu-venv', venv])
+      const isolatedBasePython = path.join(isolatedBasePythonRoot, path.relative(basePythonRoot, basePythonSource))
+      relocateVenvConfig(isolatedVenv, isolatedBasePython)
+      isolatedPython = path.join(isolatedVenv, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
+      const importResult = JSON.parse(execFileSync(isolatedPython, ['-c',
+        'import json, memu.cli; print(json.dumps({"ready": True, "module": memu.cli.__file__}))'], {
+        cwd: run, windowsHide: true, encoding: 'utf8',
+        env: { ...clean, USERPROFILE: path.join(run, 'user'), HOME: path.join(run, 'user'),
+          PYTHONNOUSERSITE: '1', PYTHONDONTWRITEBYTECODE: '1', HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' },
+      }))
+      check('isolated-memu-python-import', importResult.ready === true && inside(isolatedVenv, importResult.module))
+    } else {
+      const { ENGINE_VERSION, probeBuiltinSqlite } = await import(pathToFileURL(path.join(snapshot, 'lib/builtin-engine.js')).href)
+      const builtinProbe = probeBuiltinSqlite()
+      check('runtime-and-model-sources-resolved', inside(production, runtimeDir) && inside(production, modelDir))
+      check('isolated-builtin-sqlite-engine-ready', builtinProbe.ok === true, {
+        engineVersion: ENGINE_VERSION,
+        sqliteVersion: builtinProbe.sqliteVersion || null,
+      })
+      report.engine = { mode: 'builtin-sqlite-fts5', version: ENGINE_VERSION, sqliteVersion: builtinProbe.sqliteVersion || null }
+    }
     report.isolatedArtifacts = copiedArtifacts.map(({ source, destination, ...item }) => ({
       sourceRoot: source, isolatedRoot: path.relative(run, destination), ...item,
     }))
@@ -506,8 +551,7 @@ async function parent() {
     const profile = Object.fromEntries(profileKeys.filter(key => active.profile[key] !== undefined).map(key => [key, active.profile[key]]))
     profile.modelDir = isolatedModel; profile.runtimeDir = isolatedRuntime
     const artifactInventory = []
-    const protectedArtifactFiles = new Set()
-    for (const [kind, root] of [['runtime', runtimeDir], ['model', modelDir], ['base-python', basePythonRoot], ['memu-venv', venv]]) {
+    for (const [kind, root] of artifactRoots) {
       for (const item of inventory(root)) {
         const file = fs.realpathSync(path.join(root, item.file))
         protectedArtifactFiles.add(file)
@@ -520,9 +564,11 @@ async function parent() {
     report.model = { catalogId: profile.catalogId, dimension: profile.dimension, fingerprint: profile.fingerprint,
       manifestDigest: profile.manifestDigest, recordedPathsRebasedInIsolation: active.profile.modelDir !== modelDir || active.profile.runtimeDir !== runtimeDir,
       inventorySha256: hash(JSON.stringify(artifactInventory.filter(item => item.kind === 'model'))) }
-    report.engine = { version: engine.version, pythonSha256: hash(productionRead(engine.python)),
-      basePythonInventorySha256: hash(JSON.stringify(artifactInventory.filter(item => item.kind === 'base-python'))),
-      venvInventorySha256: hash(JSON.stringify(artifactInventory.filter(item => item.kind === 'memu-venv'))) }
+    if (useLegacyPythonVenv) {
+      report.engine = { mode: 'legacy-python-venv', version: engine.version, pythonSha256: hash(productionRead(engine.python)),
+        basePythonInventorySha256: hash(JSON.stringify(artifactInventory.filter(item => item.kind === 'base-python'))),
+        venvInventorySha256: hash(JSON.stringify(artifactInventory.filter(item => item.kind === 'memu-venv'))) }
+    }
     write('artifact-manifest.json', artifactInventory)
     const eligible = entry => entry?.title && entry.content && (!entry.status || entry.status === 'active') && !entry.marginalized &&
       entry.visibility === 'shared' && entry.disclosure === 'can_tell' && !Object.keys(entry.context || {}).length &&
@@ -592,7 +638,9 @@ async function parent() {
       active: { status: 'active', generation: active.generation, fingerprint: active.fingerprint, profile, databases } })
     write('home/dsh-memu-memory/index/global.json', productionRead(path.join(productionData, 'index/global.json')))
     write('home/dsh-memu-memory/state.json', safeState)
-    write('home/dsh-memu-memory/engine/current.json', { version: engine.version, python: isolatedPython, venv: isolatedVenv })
+    if (useLegacyPythonVenv) {
+      write('home/dsh-memu-memory/engine/current.json', { version: engine.version, python: isolatedPython, venv: isolatedVenv })
+    }
     write('fixture-config.json', config)
     for (const relative of ['.credentials.yaml', 'profiles/web/package.json', 'profiles/web/cordis.patch.yml']) {
       const file = path.join(production, relative)
@@ -729,7 +777,13 @@ async function selfTest() {
     assert.equal(managerIsStopped({ closed: true, running: 0, booting: 0 }), true)
     assert.equal(managerIsStopped({ closed: true, running: 1, booting: 0 }), false)
     assert.equal(managerIsStopped({ closed: false, running: 0, booting: 0 }), false)
-    process.stdout.write('verify-vector-recovery self-test: 7 assertions passed\n')
+    const { ENGINE_VERSION, probeBuiltinSqlite } = await import('../lib/builtin-engine.js')
+    const probe = probeBuiltinSqlite()
+    assert.equal(probe.ok, true, 'builtin node:sqlite + FTS5 probe must succeed')
+    assert.equal(ENGINE_VERSION, 'builtin-sqlite-fts5')
+    const selfIdentity = identity(process.pid)
+    assert.equal(selfIdentity.pid, process.pid)
+    process.stdout.write('verify-vector-recovery self-test: 10 assertions passed\n')
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })
   }

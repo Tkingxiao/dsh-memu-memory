@@ -648,7 +648,7 @@ test('the structural row validates its credential and reproduces the oracle row'
   const oracleRow = both.mainAxis.rows.find(row => row.row === 'guide-weighted:oracle')
   const structuralRow = both.mainAxis.rows.find(row => row.row === 'guide-weighted:structural')
   assert.ok(oracleRow && structuralRow)
-  // 回执走的是 C 包的 parseReceipt，凭证结论必须与注解预言机逐项相同：
+  // 回执走 parseReceipt，凭证结论必须与注解预言机逐项相同：
   // 否则说明"真 worker 的产出形状"和 §13.6 的凭证规则对不上。
   assert.equal(structuralRow.coverage.covered, oracleRow.coverage.covered)
   assert.equal(structuralRow.coverage.labelsTotal, oracleRow.coverage.labelsTotal)

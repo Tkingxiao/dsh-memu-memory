@@ -6,13 +6,9 @@ import {
   ATTENTION_WEIGHTS,
   ATTENTION_MIN_WEIGHT,
   ATTENTION_MAX_WEIGHT,
-  attentionWeightFor,
   normalizeAttentionWeight,
-  applyAttentionWeight,
   attentionMultiplier,
-  attentionBoostForRecall,
   deriveAttention,
-  deriveAttentionStats,
 } from '../lib/attention.js'
 
 test('注意力档位与权重常量符合契约且全部有界', () => {
@@ -31,20 +27,7 @@ test('注意力档位与权重常量符合契约且全部有界', () => {
     const weight = ATTENTION_WEIGHTS[level]
     assert.ok(Number.isFinite(weight), level)
     assert.ok(weight >= 0.8 && weight <= 1.25, `${level} weight must stay within 0.8..1.25`)
-    assert.equal(attentionWeightFor(level), weight)
   }
-})
-
-test('attentionWeightFor 对未知/缺失回退 1.0，并支持大小写/全角折叠与夹取', () => {
-  for (const value of [undefined, null, '', '   ', 'unknown', 'ambient-ish', {}, [], NaN, Infinity, -Infinity]) {
-    assert.equal(attentionWeightFor(value), 1, `unexpected weight for ${String(value)}`)
-  }
-  assert.equal(attentionWeightFor(' DIRECT '), 1.25)
-  assert.equal(attentionWeightFor('ＤＩＲＥＣＴ'), 1.25)
-  assert.equal(attentionWeightFor('Mentioned'), 1.15)
-  assert.equal(attentionWeightFor(2), 1.25)
-  assert.equal(attentionWeightFor(0.1), 0.8)
-  assert.equal(attentionWeightFor(1.1), 1.1)
 })
 
 test('normalizeAttentionWeight 缺省/非法回退 1.0，其余夹到 [0.8, 1.25]', () => {
@@ -59,28 +42,14 @@ test('normalizeAttentionWeight 缺省/非法回退 1.0，其余夹到 [0.8, 1.25
   assert.equal(normalizeAttentionWeight(0), 0.8)
 })
 
-test('applyAttentionWeight 只在有限正权重时相乘，否则原样返回 base', () => {
-  assert.equal(applyAttentionWeight(0.8, 1), 0.8)
-  assert.equal(applyAttentionWeight(0.8, 1.25), 1)
-  assert.ok(Math.abs(applyAttentionWeight(100, 1.15) - 115) < 1e-9)
-  assert.equal(applyAttentionWeight(10, 5), 12.5)
-  assert.equal(applyAttentionWeight(10, 0.1), 8)
-  for (const bad of [undefined, null, '', '  ', 'abc', NaN, Infinity, -Infinity, 0, -1]) {
-    assert.equal(applyAttentionWeight(0.7, bad), 0.7, `bad weight ${String(bad)} must preserve base`)
-  }
-  assert.equal(applyAttentionWeight(0, 1.25), 0)
-  assert.ok(Number.isNaN(applyAttentionWeight(Number.NaN, 1.2)))
-})
-
-test('attentionMultiplier / attentionBoostForRecall 读取标量并兼容旧条目', () => {
+test('attentionMultiplier 读取标量并兼容旧条目', () => {
   assert.equal(attentionMultiplier({ attentionWeight: 1.25 }), 1.25)
   assert.equal(attentionMultiplier({ attentionWeight: 0.8 }), 0.8)
   assert.equal(attentionMultiplier({ attentionWeight: 9 }), 1.25)
   assert.equal(attentionMultiplier({ attentionWeight: 'x' }), 1)
   assert.equal(attentionMultiplier({}), 1)
   assert.equal(attentionMultiplier(null), 1)
-  assert.equal(attentionBoostForRecall({ attentionWeight: 0.9 }), 0.9)
-  assert.equal(attentionBoostForRecall({ attention: 'direct' }), 1, '不凭档位反推标量权重')
+  assert.equal(attentionMultiplier({ attention: 'direct' }), 1, '不凭档位反推标量权重')
 })
 
 test('deriveAttention：私聊渠道为 direct，显式 isGroup=true 优先于渠道猜测', () => {
@@ -146,41 +115,4 @@ test('deriveAttention：优先级 direct > mentioned > opened > participating > 
   assert.deepEqual(deriveAttention({ isGroup: true, characterNames: ['Ann'], text: 'hello' }), { level: 'ambient', weight: 1.0 })
   assert.deepEqual(deriveAttention(), { level: 'ambient', weight: 1.0 })
   assert.deepEqual(deriveAttention({ isGroup: true, contentOpenedByTool: 'yes', assistantSpokeRecently: 1 }), { level: 'ambient', weight: 1.0 })
-})
-
-test('deriveAttentionStats 统计档位与 legacy/unknown，不编造历史强档位', () => {
-  const entries = [
-    { attention: 'direct', attentionWeight: 1.25 },
-    { attention: { level: 'mentioned' } },
-    { attention: 'opened', attentionWeight: 9 },
-    { attention: 'participating', attentionWeight: 1.05 },
-    { attention: 'ambient' },
-    { attention: 'weird', attentionWeight: 1.2 },
-    { attention: 42 },
-    { attentionWeight: 0.9 },
-    {},
-    { title: 'old' },
-    null,
-  ]
-  const stats = deriveAttentionStats(entries)
-  assert.deepEqual(stats.counts, {
-    direct: 1, mentioned: 1, participating: 1, ambient: 1, opened: 1, unknown: 3, legacy: 2,
-  })
-  assert.ok(Math.abs(stats.weightedAverage - 1.08) < 1e-9, `weightedAverage=${stats.weightedAverage}`)
-})
-
-test('deriveAttentionStats 处理空输入/非数组，并优先读取 attention.weight', () => {
-  const empty = { counts: { direct: 0, mentioned: 0, participating: 0, ambient: 0, opened: 0, unknown: 0, legacy: 0 }, weightedAverage: 0 }
-  assert.deepEqual(deriveAttentionStats([]), empty)
-  assert.deepEqual(deriveAttentionStats(null), empty)
-  assert.deepEqual(deriveAttentionStats('nope'), empty)
-
-  const sample = [{ attention: 'direct' }, {}]
-  assert.deepEqual(deriveAttentionStats(sample), deriveAttentionStats(sample))
-  const weighted = deriveAttentionStats([
-    { attention: { level: 'mentioned', weight: '1.1' } },
-    { attention: { level: 'mentioned' } },
-  ])
-  assert.equal(weighted.counts.mentioned, 2)
-  assert.ok(Math.abs(weighted.weightedAverage - 1.125) < 1e-9)
 })

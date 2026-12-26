@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { chromium } from 'playwright'
+import { resolveBrowserLaunchOptions } from './browser-launch.mjs'
 
 // A self-contained stress path needs no running host or preview server.
 if (process.argv.includes('--scale')) {
@@ -16,7 +17,7 @@ if (process.argv.includes('--scale')) {
 const url = process.argv[2] || 'http://127.0.0.1:7792/dsh-memu-memory/ui#/settings/graph'
 const output = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-graph-browser-'))
 console.log(`Screenshots: ${output}`)
-const browser = await chromium.launch({ headless: true, channel: process.env.GRAPH_BROWSER_CHANNEL || undefined })
+const browser = await chromium.launch(resolveBrowserLaunchOptions({ channelEnv: 'GRAPH_BROWSER_CHANNEL', defaultWindowsChannel: undefined }))
 const errors = [], requests = []
 const fixture = {
   nodes: Array.from({ length: 200 }, (_, i) => ({

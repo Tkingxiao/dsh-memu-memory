@@ -130,6 +130,17 @@ function buildCtx(promptState, opts = {}) {
         if (endpoint === 'getSessionPromptState') {
           return { ok: true, value: typeof promptState === 'function' ? await promptState(payload) : promptState }
         }
+        if (endpoint === 'getLegacyRuntimeCleanup') {
+          return { ok: true, value: opts.legacyRuntime || { available: false, candidates: [], totalBytes: 0 } }
+        }
+        if (endpoint === 'removeLegacyRuntime') {
+          legacyCalls.push({ endpoint, payload })
+          const candidates = opts.legacyRuntime?.candidates || []
+          if (!payload?.confirmed) {
+            return { ok: true, value: { confirmationRequired: candidates.length > 0, token: 'legacy-tok-1', candidates } }
+          }
+          return { ok: true, value: { ok: true, removed: candidates, failed: [], remaining: opts.legacyRemaining || [] } }
+        }
         if (endpoint === 'createLibrary') {
           calls.push({ endpoint, payload })
           return { ok: true, value: { id: 'lib-new' } }
@@ -171,6 +182,7 @@ function buildCtx(promptState, opts = {}) {
 }
 
 const calls = []
+const legacyCalls = []
 let lastRuntime = null
 
 function renderGate(promptState, opts) {
@@ -178,6 +190,7 @@ function renderGate(promptState, opts) {
   hooks = []
   refs = []
   calls.length = 0
+  legacyCalls.length = 0
   lastRuntime = null
   cursor = 0
   effects = []
@@ -312,9 +325,12 @@ const CARD_ANSWERS = [
 function paint(element) {
   cursor = 0
   effects = []
-  const tree = element.type(element.props)
+  const fragment = element.type(element.props)
+  const children = Array.isArray(fragment?.props?.children) ? fragment.props.children : [fragment]
+  const sessionTree = children[0]?.type ? children[0].type(children[0].props) : null
+  const legacyTree = children[1]?.type ? children[1].type(children[1].props) : null
   commitEffects()
-  return tree
+  return sessionTree || legacyTree || null
 }
 
 function findNode(tree, predicate) {
@@ -867,4 +883,84 @@ test('an unanswered domain prompt preserves the conversation scope card', async 
   const scope = calls.filter(call => call.endpoint === 'setSessionScope').at(-1).payload
   assert.equal(scope.useLibrary, false)
   assert.equal(scope.useGlobal, true)
+})
+
+function stubLocalStorage() {
+  const map = new Map()
+  const previous = globalThis.localStorage
+  globalThis.localStorage = {
+    getItem: key => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)) },
+    removeItem: key => { map.delete(key) },
+  }
+  return () => {
+    if (previous === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = previous
+  }
+}
+
+test('main-shell legacy runtime prompt auto-opens without WebUI and Keep never deletes', async () => {
+  const restoreStorage = stubLocalStorage()
+  try {
+    const legacyRuntime = { available: true, candidates: [{ id: 'c1', label: 'uv', bytes: 12 }], totalBytes: 12 }
+    const quietSession = { ...OPEN_FOLDER, shouldPrompt: false }
+    const element = renderGate(quietSession, { legacyRuntime })
+    const { tree } = await settle(element)
+    assert.ok(findNode(tree, node => node.props?.className === 'dshm-legacy-runtime-modal'), 'legacy runtime modal did not auto-open on main gate')
+    assert.equal(legacyCalls.length, 0, 'opening the prompt must not call removeLegacyRuntime')
+
+    await findNode(tree, node => node.props?.key === 'keep').props.onClick()
+    assert.equal(paint(element), null, 'Keep closes the main-shell prompt')
+    assert.equal(legacyCalls.length, 0, 'Keep never calls a removal endpoint')
+
+    // Remounting the main gate (page refresh) with the same candidates stays quiet.
+    const again = renderGate(quietSession, { legacyRuntime })
+    assert.equal((await settle(again)).tree, null, 'Kept candidate signature is not auto-prompted again')
+  } finally {
+    restoreStorage()
+  }
+})
+
+test('main-shell legacy runtime close button is temporary and does not persist Keep', async () => {
+  const restoreStorage = stubLocalStorage()
+  try {
+    const legacyRuntime = { available: true, candidates: [{ id: 'c1', kind: 'legacy-uv', bytes: 12 }], totalBytes: 12 }
+    const element = renderGate({ ...OPEN_FOLDER, shouldPrompt: false }, { legacyRuntime })
+    const { tree } = await settle(element)
+    const modal = findNode(tree, node => node.props?.className === 'dshm-legacy-runtime-modal')
+    await modal.props.onClose()
+    await tick()
+    assert.equal(paint(element), null, 'close hides this presentation only')
+
+    const again = renderGate({ ...OPEN_FOLDER, shouldPrompt: false }, { legacyRuntime })
+    assert.ok(findNode((await settle(again)).tree, node => node.props?.className === 'dshm-legacy-runtime-modal'),
+      'closing without Keep must prompt again on the next mount')
+  } finally {
+    restoreStorage()
+  }
+})
+
+test('main-shell legacy runtime removal previews first and deletes only on second confirmation', async () => {
+  const restoreStorage = stubLocalStorage()
+  try {
+    const legacyRuntime = { available: true, candidates: [{ id: 'c1', label: 'uv', bytes: 12 }], totalBytes: 12 }
+    const element = renderGate({ ...OPEN_FOLDER, shouldPrompt: false }, { legacyRuntime })
+    let tree = (await settle(element)).tree
+    await findNode(tree, node => node.props?.key === 'preview').props.onClick()
+    await tick()
+    await tick()
+    tree = paint(element)
+    const confirm = findNode(tree, node => node.props?.key === 'confirm')
+    assert.ok(confirm, 'first Delete click only switches to the confirmation view')
+    assert.deepEqual(legacyCalls, [{ endpoint: 'removeLegacyRuntime', payload: {} }])
+
+    await confirm.props.onClick()
+    await tick()
+    await tick()
+    assert.equal(paint(element), null, 'confirmed removal closes the modal')
+    assert.equal(legacyCalls.length, 2)
+    assert.deepEqual(legacyCalls[1], { endpoint: 'removeLegacyRuntime', payload: { confirmed: true, token: 'legacy-tok-1' } })
+  } finally {
+    restoreStorage()
+  }
 })

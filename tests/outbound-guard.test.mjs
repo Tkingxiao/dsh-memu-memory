@@ -80,20 +80,6 @@ test('a short everyday reply that repeats a phrase from a long memory is not tre
   assert.equal(result.decision, 'allow')
 })
 
-test('a group send keeps the audience check but never enters the public model review', async () => {
-  const { binding } = makeBinding('group-review')
-  seed(binding.libraryId, 'mem-group', { domain: memory.domainOf(binding), content: 'ordinary long memory text that is not secret at all', visibility: 'secret' })
-  let reviewed = 0
-  const result = await guard.checkOutbound({
-    toolName: 'qq_send', args: { isGroup: true, text: '群里的普通发言，和大家打个招呼，今天过得不错。' },
-    binding, libraryId: binding.libraryId,
-    settings: { ...state.getSettings(), outboundGuardModelReview: 'public-only' },
-    reviewer: () => { reviewed += 1; return { decision: 'withhold', reason: 'should not be consulted' } },
-  })
-  assert.equal(result.decision, 'allow')
-  assert.equal(reviewed, 0, 'a group chat is not a public broadcast; the public reviewer must stay out of it')
-})
-
 test('blocking a restricted memory draft returns a fixed reason without leaking the secret', async () => {
   const { binding, sessionId } = makeBinding('block')
   seed(binding.libraryId, 'mem-secret-block', { domain: memory.domainOf(binding), title: 'vault note', content: SECRET, visibility: 'secret' })
@@ -143,63 +129,6 @@ test('audience already known through presence + disclosure ledger allows speakin
   const after = await guard.checkOutbound({ toolName: 'qq_send', args: { text: SECRET }, binding, libraryId: binding.libraryId, settings: state.getSettings(), now })
   assert.equal(after.decision, 'allow')
   assert.ok(guard.outboundGuardStats().audienceKnown >= 1)
-})
-
-test('model review only runs on public channels and fails closed on public failure', async () => {
-  const { binding } = makeBinding('review')
-  seed(binding.libraryId, 'mem-review', { domain: memory.domainOf(binding), content: 'Nothing secret here at all just ordinary text.' })
-  const draft = 'A sufficiently long publicly visible draft that should be reviewed by the optional model.'
-  const allowedNonPublic = await guard.checkOutbound({
-    toolName: 'qq_send', args: { text: draft, isGroup: false }, binding, libraryId: binding.libraryId,
-    settings: { ...state.getSettings(), outboundGuardModelReview: 'public-only' },
-    reviewer: () => { throw new Error('must not be called for private channel') },
-  })
-  assert.equal(allowedNonPublic.decision, 'allow')
-  const blocked = await guard.checkOutbound({
-    toolName: 'publish_post', args: { text: draft }, binding, libraryId: binding.libraryId,
-    settings: { ...state.getSettings(), outboundGuardModelReview: 'public-only' },
-    reviewer: () => ({ decision: 'withhold', reason: 'secret leaked ' + SECRET }),
-  })
-  assert.equal(blocked.decision, 'deny')
-  assert.equal(blocked.reason.includes('emerald'), false)
-  assert.equal(blocked.code, 'OUTBOUND_REVIEW_WITHHOLD')
-  // 公开渠道复核抛错/超时：默认 fail-closed。
-  const failClosed = await guard.checkOutbound({
-    toolName: 'publish_post', args: { text: draft }, binding, libraryId: binding.libraryId,
-    settings: { ...state.getSettings(), outboundGuardModelReview: 'public-only' },
-    reviewer: () => { throw new Error('router down') }, reviewTimeoutMs: 200,
-  })
-  assert.equal(failClosed.decision, 'deny')
-  assert.equal(failClosed.code, 'OUTBOUND_REVIEW_FAILED')
-  const failOpen = await guard.checkOutbound({
-    toolName: 'publish_post', args: { text: draft }, binding, libraryId: binding.libraryId,
-    settings: { ...state.getSettings(), outboundGuardModelReview: 'public-only', outboundGuardPublicFailClosed: false },
-    reviewer: () => { throw new Error('router down') }, reviewTimeoutMs: 200,
-  })
-  assert.equal(failOpen.decision, 'allow')
-  // 公开渠道无 reviewer：默认拒绝。
-  const unavailable = await guard.checkOutbound({
-    toolName: 'publish_post', args: { text: draft }, binding, libraryId: binding.libraryId,
-    settings: { ...state.getSettings(), outboundGuardModelReview: 'public-only' }, reviewer: null,
-  })
-  assert.equal(unavailable.decision, 'deny')
-  assert.equal(unavailable.code, 'OUTBOUND_REVIEW_UNAVAILABLE')
-})
-
-test('model review results are cached per draft and cleared for tests', async () => {
-  const { binding } = makeBinding('cache')
-  let calls = 0
-  const reviewer = () => { calls += 1; return { decision: 'allow' } }
-  const settings = { ...state.getSettings(), outboundGuardModelReview: 'public-only' }
-  for (let i = 0; i < 2; i += 1) {
-    const result = await guard.checkOutbound({ toolName: 'publish_post', args: { text: 'public draft long enough to be reviewed '.repeat(2) }, binding, libraryId: binding.libraryId, settings, reviewer })
-    assert.equal(result.decision, 'allow')
-  }
-  assert.equal(calls, 1)
-  assert.ok(guard.outboundGuardStats().cachedReviews >= 1)
-  guard.resetOutboundGuardForTests()
-  await guard.checkOutbound({ toolName: 'publish_post', args: { text: 'public draft long enough to be reviewed '.repeat(2) }, binding, libraryId: binding.libraryId, settings, reviewer })
-  assert.equal(calls, 2)
 })
 
 test('unclassified long-text tools are allowed with a warning rather than silently assumed safe', async () => {

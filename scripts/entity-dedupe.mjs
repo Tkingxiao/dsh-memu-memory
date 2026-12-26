@@ -45,7 +45,6 @@ async function main() {
   }
   const state = await import('../lib/state.js')
   const repair = await import('../lib/entity-repair.js')
-  const backup = await import('../lib/backup.js')
 
   if (options.library && !state.getLibrary(String(options.library))) throw new Error('library not found: ' + options.library)
   const plan = repair.planAllRepairs({
@@ -96,7 +95,7 @@ async function main() {
     return
   }
   // 备份在任何写之前：合并只改指向，但撤销要靠这份快照。
-  const created = await backup.createBackup({ label: 'entity-dedupe' })
+  const created = await state.backupDatabases({ label: 'entity-dedupe' })
   console.log('\n图备份：' + (created?.name || created?.dir || JSON.stringify(created)))
 
   let merged = 0

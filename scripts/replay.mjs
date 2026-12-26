@@ -2,7 +2,7 @@
 //
 //   npm run replay
 //
-// 使用生产工具层、迁移账本、活动日志与 React 渲染；Python 引擎子进程使用内存桩。
+// 使用生产工具层、迁移账本、活动日志与 React 渲染；内置引擎边界使用内存桩。
 // 结果覆盖插件侧组合链路，不代表实际引擎存储、向量推理或真实宿主请求已通过验证。
 // 退出码 0 = 全部检查点通过；失败会列出每个 FAIL 的检查点名。
 import { registerHooks } from 'node:module'
@@ -27,7 +27,7 @@ async function phase(title, fn) {
 }
 
 // ---------------------------------------------------------------- 引擎桩
-// 使用内存行存替换 memu.js 的 Python 子进程，记录 commit/forget/listFiles 调用，
+// 使用内存行存替换 memu.js 的内置引擎接口，记录 commit/forget/listFiles 调用，
 // 检查插件是否向引擎边界提交了预期操作。
 const memuRows = new Map()
 const memuCalls = { commit: [], forget: [], listFiles: 0 }
@@ -52,6 +52,15 @@ export const listFiles = async ({ db }) => {
   calls.listFiles += 1
   return [...rows.keys()].filter(k => k.startsWith(db + '|')).map(k => k.split('|')[1])
 }
+export const memoryCommitPayload = (files) => ({
+  recall_files: (files || []).map(file => ({
+    name: file.name, track: 'memory',
+    description: String(file.description ?? '').slice(0, 180),
+    content: String(file.content ?? ''),
+  })),
+  resource: [],
+  user: {},
+})
 `
 registerHooks({
   resolve(specifier, context, nextResolve) {

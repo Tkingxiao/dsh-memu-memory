@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { chromium } from 'playwright'
+import { resolveBrowserLaunchOptions } from './browser-launch.mjs'
 
 // Real shared WebUI and RPC, with synthetic memories in an isolated temporary home.
 // Run: node --import ./tests/loader-register.mjs scripts/check-client-browser.mjs
@@ -241,59 +242,83 @@ async function checkOrphanManagement({ page, base, viewport, calls, write }) {
   state.archiveLibrary(book.id)
 }
 
-async function checkEngineSettings({ page, base, viewport, write }) {
+async function checkEngineSettings({ page, base, viewport, calls, write }) {
+  const legacyEngine = path.join(home, 'engine', '0.9.0')
+  const legacyUv = path.join(home, 'engine', 'runtime', 'uv')
+  const liveVectorRuntime = path.join(home, 'downloads', 'runtime', 'g1', 'node_modules', 'onnxruntime-node')
+  const memorySentinel = path.join(home, 'index', 'legacy-cleanup-sentinel.json')
+  fs.mkdirSync(path.join(legacyEngine, 'venv'), { recursive: true })
+  fs.writeFileSync(path.join(legacyEngine, 'venv', 'python.exe'), 'legacy')
+  fs.mkdirSync(legacyUv, { recursive: true })
+  fs.writeFileSync(path.join(legacyUv, 'uv.exe'), 'legacy')
+  fs.mkdirSync(liveVectorRuntime, { recursive: true })
+  fs.writeFileSync(path.join(liveVectorRuntime, 'package.json'), '{}')
+  fs.mkdirSync(path.dirname(memorySentinel), { recursive: true })
+  fs.writeFileSync(memorySentinel, '{}')
+
   await page.goto(base + '#/settings/engine')
   await page.locator('#boot').waitFor({ state: 'hidden' })
-  const latest = page.getByRole('switch', { name: '允许镜像提供最新版本', exact: true })
-  await latest.waitFor()
-  assert.equal(await latest.getAttribute('aria-checked'), 'true', 'rolling mirrors default on')
-  assert.equal(await page.getByRole('switch', { name: '自动安装引擎', exact: true }).count(), 1)
-  const mirrors = {
-    pipIndexes: ['Python 包索引（按优先顺序）', `https://mirror-${viewport.width}.invalid/simple`],
-    engineUvMirror: ['自定义 uv 镜像基地址', `https://mirror-${viewport.width}.invalid/uv`],
-    enginePythonMirror: ['自定义 CPython 镜像基地址', `https://mirror-${viewport.width}.invalid/python`],
-  }
-  await latest.scrollIntoViewIfNeeded()
+  const legacyModal = () => page.locator('[role="dialog"].dshm-legacy-runtime-modal')
+  const legacyEntry = () => page.locator('.dshm-settings-note[role="status"]')
+    .filter({ hasText: '检测到旧版 uv / MemU 运行时文件' })
+  await legacyEntry().waitFor()
+  assert.equal(await legacyModal().count(), 0, 'WebUI does not auto-popup; main shell owns the automatic prompt')
+  await legacyEntry().getByRole('button', { name: '查看/清理旧版运行时', exact: true }).click()
+  await legacyModal().waitFor()
+  const cleanupCalls = () => calls.filter(call => call.method === 'removeLegacyRuntime')
+  const beforeKeep = cleanupCalls().length
+  await shot(page, `downloads-${viewport.width}-legacy-detected`)
+  await legacyModal().getByRole('button', { name: '保留', exact: true }).click()
+  await legacyModal().waitFor({ state: 'detached' })
+  await legacyEntry().waitFor()
+  assert.equal(fs.existsSync(legacyEngine), true, 'Keep leaves the old engine directory intact')
+  assert.equal(fs.existsSync(legacyUv), true, 'Keep leaves the old uv runtime intact')
+  assert.equal(cleanupCalls().length, beforeKeep, 'Keep never calls a removal endpoint')
+
+  await legacyEntry().getByRole('button', { name: '查看/清理旧版运行时', exact: true }).click()
+  await legacyModal().waitFor()
+  await legacyModal().getByRole('button', { name: '删除', exact: true }).click()
+  await legacyModal().getByRole('button', { name: '再次确认删除这些旧文件', exact: true }).waitFor()
+  assert.equal(fs.existsSync(legacyEngine), true, 'the first Delete click only previews candidates')
+  assert.equal(fs.existsSync(legacyUv), true, 'the first Delete click does not remove uv')
+  const previewCall = cleanupCalls().at(-1)
+  assert.equal(previewCall.args.confirmed, undefined)
+  assert.deepEqual(Object.keys(previewCall.args), [])
+  await shot(page, `downloads-${viewport.width}-legacy-confirm`)
+  let confirmationToken = ''
+  const removed = await write('removeLegacyRuntime', () => legacyModal().getByRole('button', { name: '再次确认删除这些旧文件', exact: true }).click(),
+    args => {
+      confirmationToken = args.token
+      return args.confirmed === true && typeof args.token === 'string' && args.token.length > 0
+    })
+  assert.ok(confirmationToken, 'the second click carries the single-use preview token')
+  assert.equal(removed.ok, true)
+  await legacyModal().waitFor({ state: 'detached' })
+  assert.equal(fs.existsSync(legacyEngine), false)
+  assert.equal(fs.existsSync(legacyUv), false)
+  assert.equal(fs.existsSync(path.join(liveVectorRuntime, 'package.json')), true, 'cleanup never touches the active vector runtime')
+  assert.equal(fs.existsSync(memorySentinel), true, 'cleanup never touches memory files')
+  report.scenarios.push({ name: 'legacy-runtime-cleanup', viewport, modalShown: true, keepLeavesFiles: true,
+    reopenAfterKeep: true, firstConfirmOnlyPreviews: true, secondConfirmDeletes: true,
+    activeVectorRuntimePreserved: true, memoryPreserved: true })
+
+  assert.equal(await page.getByLabel('MemU 存储模式', { exact: true }).count(), 0,
+    'the legacy storage mode remains migration-only and is not presented as a live control')
+  assert.match(await page.locator('body').innerText(), /内置 node:sqlite \+ FTS5 引擎/,
+    'the engine page identifies the active built-in runtime')
+  assert.equal(await page.getByRole('switch', { name: '允许镜像提供最新版本', exact: true }).count(), 0)
+  assert.equal(await page.getByRole('switch', { name: '自动安装引擎', exact: true }).count(), 0)
   await shot(page, `downloads-${viewport.width}-default`)
-  for (const [key, [label, value]] of Object.entries(mirrors)) {
-    await write('setSettings', () => page.getByLabel(label, { exact: true }).fill(value), args =>
-      key === 'pipIndexes' ? args.patch[key]?.[0] === value : args.patch[key] === value)
-  }
-  await write('setSettings', () => page.getByLabel('引擎下载源', { exact: true }).selectOption('mirror'), args => args.patch.engineSource === 'mirror')
-  await write('setSettings', () => latest.click(), args => args.patch.engineAllowUnpinned === false)
-  await page.reload()
-  await page.locator('#boot').waitFor({ state: 'hidden' })
-  await latest.waitFor()
-  assert.equal(await latest.getAttribute('aria-checked'), 'false', 'an explicit opt-out survives reload')
-  assert.equal(await page.getByLabel('引擎下载源', { exact: true }).inputValue(), 'mirror')
-  for (const [key, [label, value]] of Object.entries(mirrors)) {
-    assert.equal(await page.getByLabel(label, { exact: true }).inputValue(), value)
-    assert.deepEqual(state.getSettings()[key], key === 'pipIndexes' ? [value] : value)
-  }
-  await write('setSettings', () => latest.click(), args => args.patch.engineAllowUnpinned === true)
-  await latest.scrollIntoViewIfNeeded()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
-  await shot(page, `downloads-${viewport.width}-saved`)
+  await shot(page, `downloads-${viewport.width}-ready`)
 
   await page.goto(base + '#/settings/settings')
   await page.locator('#boot').waitFor({ state: 'hidden' })
   await page.getByRole('button', { name: '恢复默认', exact: true }).waitFor()
-  assert.equal(await latest.count(), 0, 'engine controls do not remain on memory settings')
-  for (const label of ['MemU 存储模式', '引擎下载源', ...Object.values(mirrors).map(([label]) => label)]) {
-    assert.equal(await page.getByLabel(label, { exact: true }).count(), 0, label)
-  }
+  assert.equal(await page.getByLabel('MemU 存储模式', { exact: true }).count(), 0, 'engine controls do not remain on memory settings')
   assert.equal(await page.getByRole('switch', { name: '自动安装引擎', exact: true }).count(), 0)
-  await page.getByRole('button', { name: '恢复默认', exact: true }).click()
-  await write('resetSettings', () => page.getByRole('button', { name: '确认恢复默认？', exact: true }).click())
-  await page.goto(base + '#/settings/engine')
-  await page.locator('#boot').waitFor({ state: 'hidden' })
-  await latest.waitFor()
-  assert.equal(await latest.getAttribute('aria-checked'), 'true', 'reset restores the enabled default')
-  assert.equal(await page.getByLabel('引擎下载源', { exact: true }).inputValue(), 'auto')
-  assert.equal(await page.getByLabel('自定义 uv 镜像基地址', { exact: true }).inputValue(), '')
-  assert.equal(await page.getByLabel('自定义 CPython 镜像基地址', { exact: true }).inputValue(), '')
-  report.scenarios.push({ name: 'engine-settings', viewport, defaultOn: true, enginePageOnly: true,
-    savedRPC: true, reloadReadback: true, explicitOptOut: true, resetDefaultOn: true, noOverflow: true })
+  report.scenarios.push({ name: 'engine-settings', viewport, enginePageOnly: true,
+    builtInEngineVisible: true, retiredStorageModeHidden: true, noOverflow: true })
 }
 
 async function checkModelControls({ page, base, viewport, calls }) {
@@ -404,7 +429,7 @@ try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}/dsh-memu-memory/ui`
   console.log('isolated-browser-handle', JSON.stringify({ pid: process.pid, port: server.address().port, managementOnly, wallOnly }))
-  browser = await chromium.launch({ headless: true, channel: process.env.UI_BROWSER_CHANNEL || 'msedge' })
+  browser = await chromium.launch(resolveBrowserLaunchOptions({ channelEnv: 'UI_BROWSER_CHANNEL', defaultWindowsChannel: 'msedge' }))
   const viewports = vectorOnly ? [{ width: 1440, height: 1000 }, { width: 1024, height: 900 }, { width: 390, height: 844 }]
     : [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]
   for (const viewport of viewports) {
@@ -505,7 +530,7 @@ try {
       continue
     }
     if (engineOnly) {
-      await checkEngineSettings({ page, base, viewport, write })
+      await checkEngineSettings({ page, base, viewport, calls, write })
       await context.close()
       continue
     }
@@ -835,9 +860,10 @@ try {
     assert.ok(nextScan.items.some(pair => pair.sourceId === scanSource.id || pair.targetId === scanSource.id))
     report.scenarios.push({ name: 'graph-bounded-scan-rpc', viewport, partialZeroUnknown: true, explicitContinuation: true })
 
-    await checkEngineSettings({ page, base, viewport, write })
+    await checkEngineSettings({ page, base, viewport, calls, write })
     await page.goto(base + '#/settings/settings')
     await page.locator('#boot').waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('details.dshm-settings-advanced').count(), 0)
     const budget = page.getByLabel('中途召回 token 上限', { exact: true })
     const savedBudget = viewport.width === 1440 ? 420 : 440
     const writeResponse = page.waitForResponse(response => response.url().endsWith('/setSettings') && response.request().postDataJSON().payload.patch.midTurnTokens === savedBudget)
@@ -863,6 +889,7 @@ try {
     const sessionDefault = viewport.width === 1440 ? 'auto' : 'global'
     await write('setSettings', () => page.getByLabel('不再询问时的新会话默认范围', { exact: true }).selectOption(sessionDefault), args => args.patch.newSessionDefault === sessionDefault)
     await page.reload(); await page.locator('#boot').waitFor({ state: 'hidden' })
+    await openAdvanced()
     assert.equal(await budget.inputValue(), viewport.width === 1440 ? '420' : '440')
     assert.equal(await page.getByLabel('增量回合日志', { exact: true }).inputValue(), turnLogMode)
     assert.equal(state.getSettings().midTurnTokens, viewport.width === 1440 ? 420 : 440)
@@ -882,6 +909,7 @@ try {
     await page.getByRole('button', { name: '恢复默认', exact: true }).click()
     await write('resetSettings', () => page.getByRole('button', { name: '确认恢复默认？', exact: true }).click())
     await page.reload(); await page.locator('#boot').waitFor({ state: 'hidden' })
+    await openAdvanced()
     for (const key of ['midTurnRecall', 'midTurnTokens', ...Object.keys(numericSettings), 'relevanceThreshold']) assert.equal(state.getSettings()[key], state.DEFAULT_SETTINGS[key], key)
     assert.equal(await budget.inputValue(), String(state.DEFAULT_SETTINGS.midTurnTokens))
     for (const [key, label] of Object.entries(numericLabels)) assert.equal(await page.getByLabel(label, { exact: true }).inputValue(), String(state.DEFAULT_SETTINGS[key]))

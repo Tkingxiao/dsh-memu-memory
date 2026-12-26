@@ -96,8 +96,7 @@ const backup = await import('../lib/backup.js')
 function tempRoot(tag) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-' + tag + '-'))
   process.env.DSH_MEMU_HOME = dir
-  delete process.env.DSH_MEMU_BACKUP_NO_PYTHON
-  delete process.env.DSH_MEMU_PYTHON
+  delete process.env.DSH_MEMU_BACKUP_NO_SQLITE
   backup.resetBackupPythonProbe()
   state.clearCaches()
   return dir
@@ -106,8 +105,7 @@ function tempRoot(tag) {
 function releaseRoot(dir) {
   state.clearCaches()
   process.env.DSH_MEMU_HOME = home
-  delete process.env.DSH_MEMU_BACKUP_NO_PYTHON
-  delete process.env.DSH_MEMU_PYTHON
+  delete process.env.DSH_MEMU_BACKUP_NO_SQLITE
   backup.resetBackupPythonProbe()
   try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
 }
@@ -126,6 +124,24 @@ function completeNames() {
 function statusOf(name) {
   const entry = backup.scanBackups().find((item) => item.name === name)
   return entry ? entry.status : null
+}
+
+function linkDirectory(target, link) {
+  try {
+    fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir')
+    return true
+  } catch {
+    return false
+  }
+}
+
+function linkFile(target, link) {
+  try {
+    fs.symlinkSync(target, link, 'file')
+    return true
+  } catch {
+    return false
+  }
 }
 
 test('backup guards accept canonical aliases of the configured data root', async (t) => {
@@ -165,8 +181,13 @@ test('a redirected backups root is never counted or deleted', async () => {
     fs.symlinkSync(outside, backups, process.platform === 'win32' ? 'junction' : 'dir')
     assert.equal(statusOf(created.name), 'unknown')
     assert.throws(() => backup.deleteBackupEntry(created.name), /redirected path/)
-    assert.deepEqual(backup.pruneBackups({ keep: 0 }).deleted, [])
+    const pruned = backup.pruneBackups({ keep: 0 })
+    assert.deepEqual(pruned.deleted, [])
+    assert.deepEqual(pruned.kept, [])
+    assert.equal(pruned.pendingCleanup, 0)
     assert.ok(fs.existsSync(path.join(outside, created.name, 'state.json')))
+    assert.equal(fs.existsSync(path.join(outside, '.backup.lock')), false, 'prune never locks through a redirected root')
+    assert.equal(fs.existsSync(path.join(outside, '.retention-notice.json')), false, 'prune never writes through a redirected root')
   } finally { releaseRoot(root) }
 })
 
@@ -410,11 +431,19 @@ test('a restore that fails while writing stays recoverable through its safety ba
     const name = (await backup.createBackup({ keep: 10 })).name
     seed(root, 'live')
     fs.writeFileSync(path.join(root, 'attachments', 'a.txt'), 'attachment')
-    // Make one restore target unwritable after the safety backup exists.
-    fs.rmSync(path.join(root, 'attachments'), { recursive: true, force: true })
-    fs.writeFileSync(path.join(root, 'attachments'), 'not a directory')
     let caught = null
-    try { await backup.restoreFromBackup(name, { keep: 10 }) } catch (error) { caught = error }
+    try {
+      await backup.restoreFromBackup(name, {
+        keep: 10,
+        beforeRestore: async () => {
+          const safety = await backup.createBackup({ keep: 10, label: 'before-restore' })
+          // Break one restore target only after a complete safety backup exists.
+          fs.rmSync(path.join(root, 'attachments'), { recursive: true, force: true })
+          fs.writeFileSync(path.join(root, 'attachments'), 'not a directory')
+          return safety
+        },
+      })
+    } catch (error) { caught = error }
     assert.ok(caught, 'the restore failed')
     assert.equal(caught.code, 'DSH_MEMU_BACKUP_RESTORE_FAILED')
     assert.ok(caught.safety, 'the failure names the safety backup it kept')
@@ -427,6 +456,90 @@ test('a restore that fails while writing stays recoverable through its safety ba
     const rollback = await backup.restoreFromBackup(caught.safety, { keep: 10 })
     assert.equal(rollback.restored, caught.safety)
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'state.json'), 'utf8')).marker, 'live')
+  } finally { releaseRoot(root) }
+})
+
+test('a restore that starts with an ordinary file at an optional tree root still saves safety first', async () => {
+  for (const tree of ['attachments', 'evidence', 'prompts']) {
+    const root = tempRoot('restore-file-pit-' + tree)
+    try {
+      seed(root, 'backup')
+      fs.mkdirSync(path.join(root, tree), { recursive: true })
+      fs.writeFileSync(path.join(root, tree, 'keep.txt'), tree)
+      const name = (await backup.createBackup({ keep: 10 })).name
+      seed(root, 'live')
+      fs.rmSync(path.join(root, tree), { recursive: true, force: true })
+      fs.writeFileSync(path.join(root, tree), 'not a directory')
+      const vector = path.join(root, 'index', 'vector-active.json')
+      fs.writeFileSync(vector, JSON.stringify({ version: 1, generation: 1, active: null }))
+
+      const before = new Set(completeNames())
+      let caught = null
+      try {
+        await backup.restoreFromBackup(name, { keep: 10 })
+      } catch (error) { caught = error }
+      assert.ok(caught, `the restore failed for ${tree}`)
+      assert.equal(caught.code, 'DSH_MEMU_BACKUP_RESTORE_FAILED')
+      assert.ok(caught.safety, `the default restore made its safety backup before rejecting ${tree}`)
+      assert.match(caught.message, /saved as/i)
+      const safety = path.join(root, 'backups', caught.safety)
+      assert.equal(before.has(caught.safety), false, 'the default beforeRestore created a new backup')
+      const safetyEntry = backup.scanBackups({ verify: true }).find(entry => entry.name === caught.safety)
+      assert.equal(safetyEntry?.status, 'complete')
+      assert.equal(safetyEntry?.label, 'before-restore')
+      assert.equal(fs.existsSync(path.join(safety, 'state.json')), true)
+      assert.equal(fs.existsSync(path.join(safety, 'index', 'lib-a.json')), true)
+      assert.equal(fs.existsSync(vector), true, 'a refusal before live writes keeps the vector pointer active')
+    } finally { releaseRoot(root) }
+  }
+})
+
+test('a restore callback that fails before live writes does not retire the vector pointer', async () => {
+  const root = tempRoot('restore-before-failure')
+  try {
+    seed(root, 'backup')
+    const name = (await backup.createBackup({ keep: 10 })).name
+    seed(root, 'live')
+    const vector = path.join(root, 'index', 'vector-active.json')
+    fs.writeFileSync(vector, JSON.stringify({ version: 1, generation: 1, active: null }))
+    await assert.rejects(
+      () => backup.restoreFromBackup(name, {
+        keep: 10,
+        beforeRestore: async () => { throw new Error('callback refused before writes') },
+      }),
+      /callback refused before writes/,
+    )
+    assert.equal(fs.existsSync(vector), true)
+  } finally { releaseRoot(root) }
+})
+
+test('a restore failure after live replacement begins still retires the vector pointer', async () => {
+  const root = tempRoot('restore-partway-vector')
+  try {
+    seed(root, 'backup')
+    fs.mkdirSync(path.join(root, 'attachments'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'attachments', 'a.txt'), 'backup attachment')
+    const name = (await backup.createBackup({ keep: 10 })).name
+    seed(root, 'live')
+    fs.mkdirSync(path.join(root, 'attachments'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'attachments', 'a.txt'), 'live attachment')
+    const vector = path.join(root, 'index', 'vector-active.json')
+    fs.writeFileSync(vector, JSON.stringify({ version: 1, generation: 1, active: null }))
+    let caught = null
+    try {
+      await backup.restoreFromBackup(name, {
+        keep: 10,
+        beforeRestore: async () => {
+          const safety = await backup.createBackup({ keep: 10, label: 'before-restore' })
+          fs.rmSync(path.join(root, 'attachments', 'a.txt'))
+          fs.mkdirSync(path.join(root, 'attachments', 'a.txt'))
+          return safety
+        },
+      })
+    } catch (error) { caught = error }
+    assert.equal(caught?.code, 'DSH_MEMU_BACKUP_RESTORE_FAILED')
+    assert.equal(fs.existsSync(vector), false, 'a failed replacement retires the vector pointer')
+    assert.ok(fs.readdirSync(path.join(root, 'index')).some(name => name.startsWith('vector-active.json.stale-')))
   } finally { releaseRoot(root) }
 })
 
@@ -476,6 +589,133 @@ test('retention and restore refuse paths that leave the data root', async () => 
     assert.ok(pruned.skipped.some((item) => item.name === name), 'and it is reported instead')
     assert.equal(fs.existsSync(path.join(root, 'backups', linkedName)), true, 'the link is not followed or deleted')
     assert.equal(fs.existsSync(outside), true)
+  } finally { releaseRoot(root) }
+})
+
+test('backup creation refuses a linked managed root and publishes nothing', async () => {
+  const root = tempRoot('linked-create-root')
+  try {
+    seed(root, 'linked-create')
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-backup-attachments-'))
+    fs.writeFileSync(path.join(outside, 'important.txt'), 'keep')
+    fs.mkdirSync(path.join(root, 'attachments'), { recursive: true })
+    fs.rmdirSync(path.join(root, 'attachments'))
+    if (!linkDirectory(outside, path.join(root, 'attachments'))) {
+      fs.rmSync(outside, { recursive: true, force: true })
+      return
+    }
+    await assert.rejects(async () => await backup.createBackup({ keep: 10 }), /linked|symbolic|outside/i)
+    assert.deepEqual(completeNames(), [], 'a refused source root never publishes a partial backup')
+    assert.equal(fs.readFileSync(path.join(outside, 'important.txt'), 'utf8'), 'keep')
+  } finally { releaseRoot(root) }
+})
+
+test('backup creation rejects a linked library database instead of silently omitting it', async () => {
+  const root = tempRoot('linked-library-db')
+  let linked = null
+  let outside = null
+  try {
+    seed(root, 'linked-library-db')
+    const libraries = path.join(root, 'libraries')
+    fs.mkdirSync(libraries, { recursive: true })
+    outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-backup-db-'))
+    const external = path.join(outside, 'external.sqlite3')
+    fs.writeFileSync(external, 'SQLite format 3\0external')
+    linked = path.join(libraries, 'lib-a.sqlite3')
+    if (!linkFile(external, linked)) return
+    await assert.rejects(async () => await backup.createBackup({ keep: 10 }), /symbolic/i)
+    assert.deepEqual(completeNames(), [], 'a refused managed file never publishes a partial backup')
+    assert.equal(fs.readFileSync(external, 'latin1'), 'SQLite format 3\0external')
+  } finally {
+    if (linked) { try { fs.unlinkSync(linked) } catch {} }
+    if (outside) fs.rmSync(outside, { recursive: true, force: true })
+    releaseRoot(root)
+  }
+})
+
+test('backup creation refuses a redirected backups root before writing into it', async () => {
+  const root = tempRoot('linked-backups-create')
+  try {
+    seed(root, 'linked-backups')
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-backups-outside-'))
+    if (!linkDirectory(outside, path.join(root, 'backups'))) {
+      fs.rmSync(outside, { recursive: true, force: true })
+      return
+    }
+    await assert.rejects(async () => await backup.createBackup({ keep: 10 }), /redirected path/i)
+    assert.deepEqual(fs.readdirSync(outside), [], 'no staging or published backup is written outside the data root')
+  } finally { releaseRoot(root) }
+})
+
+test('restore validates linked live parents before making a safety backup or writing', async () => {
+  const root = tempRoot('linked-restore-target')
+  try {
+    seed(root, 'linked-restore')
+    fs.mkdirSync(path.join(root, 'attachments'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'attachments', 'a.txt'), 'backup attachment')
+    const name = (await backup.createBackup({ keep: 10 })).name
+    const realAttachments = path.join(root, 'attachments-real')
+    fs.renameSync(path.join(root, 'attachments'), realAttachments)
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-restore-attachments-'))
+    fs.writeFileSync(path.join(outside, 'a.txt'), 'external attachment')
+    if (!linkDirectory(outside, path.join(root, 'attachments'))) {
+      fs.rmSync(outside, { recursive: true, force: true })
+      return
+    }
+    const stateBefore = fs.readFileSync(path.join(root, 'state.json'), 'utf8')
+    await assert.rejects(async () => await backup.restoreFromBackup(name, { keep: 10 }), /linked|symbolic|outside/i)
+    assert.equal(fs.readFileSync(path.join(root, 'state.json'), 'utf8'), stateBefore, 'no live file was replaced')
+    assert.equal(fs.readFileSync(path.join(outside, 'a.txt'), 'utf8'), 'external attachment', 'the junction target is untouched')
+    assert.deepEqual(completeNames(), [name], 'no safety backup is created after the preflight refusal')
+  } finally { releaseRoot(root) }
+})
+
+test('restore preflights managed roots even when the backup has no files below them', async () => {
+  const root = tempRoot('linked-restore-root')
+  try {
+    seed(root, 'linked-evidence')
+    const name = (await backup.createBackup({ keep: 10 })).name
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-evidence-outside-'))
+    fs.mkdirSync(path.join(outside, 'lib-a'), { recursive: true })
+    fs.writeFileSync(path.join(outside, 'lib-a', '2026-01.jsonl'), 'external evidence')
+    if (!linkDirectory(outside, path.join(root, 'evidence'))) {
+      fs.rmSync(outside, { recursive: true, force: true })
+      return
+    }
+    await assert.rejects(async () => await backup.restoreFromBackup(name, { keep: 10 }), /evidence directory|linked|outside/i)
+    assert.equal(fs.readFileSync(path.join(outside, 'lib-a', '2026-01.jsonl'), 'utf8'), 'external evidence')
+  } finally { releaseRoot(root) }
+})
+
+test('restore rejects a linked library directory nested below a managed root', async () => {
+  const root = tempRoot('linked-nested-evidence')
+  try {
+    seed(root, 'nested-evidence')
+    const name = (await backup.createBackup({ keep: 10 })).name
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-nested-evidence-'))
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'external')
+    fs.mkdirSync(path.join(root, 'evidence'), { recursive: true })
+    if (!linkDirectory(outside, path.join(root, 'evidence', 'lib-a'))) {
+      fs.rmSync(outside, { recursive: true, force: true })
+      return
+    }
+    const vector = path.join(root, 'index', 'vector-active.json')
+    fs.writeFileSync(vector, JSON.stringify({ version: 1, generation: 1, active: null }))
+    let callbackRan = false
+    await assert.rejects(
+      () => backup.restoreFromBackup(name, {
+        keep: 10,
+        beforeRestore: async () => {
+          callbackRan = true
+          return await backup.createBackup({ keep: 10, label: 'before-restore' })
+        },
+      }),
+      /evidence|linked|symbolic|outside/i,
+    )
+    assert.equal(callbackRan, false, 'the nested link is rejected before the restore callback')
+    assert.equal(fs.existsSync(vector), true, 'the rejected restore leaves the vector pointer active')
+    assert.equal(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'external')
+    assert.deepEqual(completeNames(), [name], 'the nested link is rejected before a safety backup is made')
   } finally { releaseRoot(root) }
 })
 
@@ -532,16 +772,10 @@ test('the backup manifest carries identity, never a credential', async () => {
   } finally { releaseRoot(root) }
 })
 // ---------------------------------------------------------------------------
-// Live SQLite snapshotting (rule 2).
-//
-// A non-empty database may only be snapshotted by SQLite's own backup API, run
-// by the plugin's isolated engine/<version>/venv interpreter. These tests prove
-// the two halves of that rule: the engine snapshot is what lands in the backup,
-// and every path where the engine cannot prove a snapshot FAILS CLOSED - no
-// byte copy, no db+wal copy, no global Python, nothing published.
+// Live SQLite snapshotting (rule 2, builtin node:sqlite online backup API).
 // ---------------------------------------------------------------------------
+import sqlite from 'node:sqlite'
 
-// 16 bytes of SQLite magic: enough for the header check, never a real database.
 function sqliteFile(extra = '') {
   return Buffer.concat([Buffer.from('SQLite format 3', 'latin1'), Buffer.from([0]), Buffer.from(extra || 'x', 'latin1')])
 }
@@ -553,268 +787,71 @@ function seedDatabase(root, rel, bytes) {
   return full
 }
 
-/** An engine install as engine.js leaves it: venv on disk plus current.json. */
-function fakeEngine(root, version = '9.9.9') {
-  const venv = path.join(root, 'engine', version, 'venv')
-  const bin = process.platform === 'win32' ? path.join(venv, 'Scripts') : path.join(venv, 'bin')
-  fs.mkdirSync(bin, { recursive: true })
-  const python = path.join(bin, process.platform === 'win32' ? 'python.exe' : 'python3')
-  fs.writeFileSync(python, '')
-  fs.writeFileSync(path.join(root, 'engine', 'current.json'), JSON.stringify({ version, venv, python }))
-  return { venv, python }
-}
-
-/**
- * Stands in for the venv interpreter. A two-argument call is the probe, a
- * four-argument call is the backup API. \`snapshot\` selects the behaviour.
- */
-function fakeInterpreter(venv, { snapshot = 'ok', calls = [] } = {}) {
-  return (cmd, args) => {
-    calls.push({ cmd, args })
-    if (args.length === 2) {
-      return { status: 0, stdout: JSON.stringify({ ok: true, prefix: venv, sqlite: '3.45.0' }), stderr: '' }
-    }
-    const target = args[3]
-    if (snapshot === 'ok') {
-      fs.writeFileSync(target, Buffer.concat([sqliteFile(), Buffer.from('ENGINE-SNAPSHOT', 'latin1')]))
-      return { status: 0, stdout: JSON.stringify({ ok: true, quickCheck: 'ok' }), stderr: '' }
-    }
-    if (snapshot === 'io-error') return { status: 0, stdout: JSON.stringify({ ok: false, error: 'disk I/O error' }), stderr: '' }
-    if (snapshot === 'bad-check') {
-      fs.writeFileSync(target, sqliteFile())
-      return { status: 0, stdout: JSON.stringify({ ok: true, quickCheck: 'database disk image is malformed' }), stderr: '' }
-    }
-    if (snapshot === 'no-header') {
-      fs.writeFileSync(target, 'not a database')
-      return { status: 0, stdout: JSON.stringify({ ok: true, quickCheck: 'ok' }), stderr: '' }
-    }
-    return { status: 2, stdout: '', stderr: 'Traceback: interpreter crashed' }
-  }
-}
-
 function stagedFiles(root) {
   return fs.readdirSync(path.join(root, 'backups', '.staging'))
 }
 
-test('a non-empty database is snapshotted by the engine, never copied', async () => {
-  const root = tempRoot('engine-snapshot')
+function fakeSnapshot(behavior = 'ok') {
+  return async (_from, to) => {
+    if (behavior === 'ok') {
+      fs.writeFileSync(to, Buffer.concat([sqliteFile(), Buffer.from('NATIVE-SNAPSHOT', 'latin1')]))
+      return { ok: true, mode: 'sqlite-backup-api', engine: 'builtin-sqlite-fts5', via: 'node:sqlite', sqlite: 'builtin', quickCheck: 'ok' }
+    }
+    if (behavior === 'io-error') return { ok: false, error: 'disk I/O error' }
+    if (behavior === 'bad-check') {
+      fs.writeFileSync(to, sqliteFile())
+      return { ok: true, quickCheck: 'database disk image is malformed' }
+    }
+    if (behavior === 'no-header') {
+      fs.writeFileSync(to, 'not a database')
+      return { ok: true, quickCheck: 'ok' }
+    }
+    throw new Error('snapshot crashed')
+  }
+}
+
+test('a non-empty database is snapshotted via sqlite backup API, never copied', async () => {
+  const root = tempRoot('native-snapshot')
   try {
     seed(root, 'live')
     const live = seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES-ONLY'))
     seedDatabase(root, 'libraries/lib-a.sqlite3-wal', Buffer.alloc(64, 7))
-    const engine = fakeEngine(root)
-    const calls = []
-    const created = await backup.createBackup({ keep: 10, pythonExec: fakeInterpreter(engine.venv, { calls }) })
-
+    const created = await backup.createBackup({ keep: 10, sqliteSnapshot: fakeSnapshot('ok') })
     const copy = fs.readFileSync(path.join(created.dir, 'libraries', 'lib-a.sqlite3'))
-    assert.equal(copy.toString('latin1').includes('ENGINE-SNAPSHOT'), true, 'the published file is the engine snapshot')
-    assert.equal(copy.toString('latin1').includes('LIVE-BYTES-ONLY'), false, 'the live bytes were not copied')
-    assert.equal(fs.existsSync(path.join(created.dir, 'libraries', 'lib-a.sqlite3-wal')), false, 'no WAL sidecar is published')
-    assert.equal(fs.readFileSync(live, 'latin1').includes('LIVE-BYTES-ONLY'), true, 'the live database is untouched')
-
+    assert.equal(copy.toString('latin1').includes('NATIVE-SNAPSHOT'), true)
+    assert.equal(copy.toString('latin1').includes('LIVE-BYTES-ONLY'), false)
+    assert.equal(fs.existsSync(path.join(created.dir, 'libraries', 'lib-a.sqlite3-wal')), false)
+    assert.equal(fs.readFileSync(live, 'latin1').includes('LIVE-BYTES-ONLY'), true)
     const manifest = JSON.parse(fs.readFileSync(path.join(created.dir, 'manifest.json'), 'utf8'))
     const snapshot = manifest.snapshot.databases.find((item) => item.file === 'libraries/lib-a.sqlite3')
     assert.equal(snapshot.mode, 'sqlite-backup-api')
     assert.equal(snapshot.quickCheck, 'ok')
-    assert.equal(snapshot.engine, '9.9.9', 'the manifest names the engine that took the snapshot')
-    assert.equal(created.snapshots[0].engine, '9.9.9')
-    assert.ok(calls.some((call) => call.args.length === 4), 'the engine interpreter ran the backup API')
-    assert.ok(calls.every((call) => call.cmd === engine.python), 'and it is the venv interpreter, not something else')
+    assert.equal(snapshot.engine, 'builtin-sqlite-fts5')
   } finally { releaseRoot(root) }
 })
 
-test('without a verified engine the backup fails and publishes nothing', async () => {
-  const root = tempRoot('no-engine')
-  try {
-    seed(root, 'live')
-    const live = seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    const before = fs.readFileSync(live)
-    let caught = null
-    try { await backup.createBackup({ keep: 10 }) } catch (error) { caught = error }
-    assert.ok(caught, 'the backup refused')
-    assert.equal(caught.code, 'DSH_MEMU_BACKUP_ENGINE_REQUIRED')
-    assert.match(caught.message, /engine/)
-    assert.match(caught.message, /Nothing was copied/)
-    assert.equal(backup.scanBackups().length, 0, 'no backup directory appeared')
-    assert.deepEqual(stagedFiles(root), [], 'the staging directory was discarded')
-    assert.deepEqual(fs.readFileSync(live), before, 'the live database was not touched')
-  } finally { releaseRoot(root) }
-})
-
-test('a global interpreter is never borrowed, and a shim is caught by sys.prefix', async () => {
-  const root = tempRoot('global-python')
-  try {
-    seed(root, 'live')
-    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    const engine = fakeEngine(root)
-    // DSH_MEMU_PYTHON is what the old resolution order trusted first. It must
-    // not even be consulted now.
-    const decoy = path.join(root, 'global-python.exe')
-    fs.writeFileSync(decoy, '')
-    process.env.DSH_MEMU_PYTHON = decoy
-    const calls = []
-    // A venv python that hands the work to the global interpreter reports the
-    // global sys.prefix, which is the proof the isolation check needs.
-    const outside = path.join(os.tmpdir(), 'not-an-engine')
-    fs.mkdirSync(outside, { recursive: true })
-    const shim = (cmd, args) => {
-      calls.push({ cmd, args })
-      if (args.length === 2) return { status: 0, stdout: JSON.stringify({ ok: true, prefix: outside, sqlite: '3.45.0' }), stderr: '' }
-      fs.writeFileSync(args[3], sqliteFile('WRONG'))
-      return { status: 0, stdout: JSON.stringify({ ok: true, quickCheck: 'ok' }), stderr: '' }
-    }
-    let caught = null
-    try { await backup.createBackup({ keep: 10, pythonExec: shim }) } catch (error) { caught = error }
-    assert.ok(caught, 'the backup refused')
-    assert.equal(caught.code, 'DSH_MEMU_BACKUP_ENGINE_REQUIRED')
-    assert.match(caught.message, /sys\.prefix/)
-    assert.ok(calls.every((call) => call.cmd !== decoy), 'the decoy interpreter was never executed')
-    assert.ok(calls.every((call) => call.args.length === 2), 'no snapshot was attempted through the shim')
-    assert.equal(backup.scanBackups().length, 0)
-    assert.equal(fs.existsSync(path.join(root, 'backups', 'libraries')), false)
-  } finally { releaseRoot(root) }
-})
-
-test('a valid POSIX venv may link its interpreter outside engine', { skip: process.platform === 'win32' && 'POSIX interpreter symlinks' }, async () => {
-  const root = tempRoot('linked-python')
-  try {
-    seed(root, 'live')
-    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    const engine = fakeEngine(root)
-    const base = path.join(root, 'base-python')
-    fs.writeFileSync(base, 'base interpreter')
-    fs.unlinkSync(engine.python)
-    fs.symlinkSync(base, engine.python)
-    const calls = []
-    const created = await backup.createBackup({ pythonExec: fakeInterpreter(engine.venv, { calls }) })
-    assert.equal(fs.lstatSync(engine.python).isSymbolicLink(), true)
-    assert.ok(calls.every(call => call.cmd === engine.python), 'the venv path is invoked, not its resolved target')
-    assert.ok(fs.readFileSync(path.join(created.dir, 'libraries', 'lib-a.sqlite3'), 'latin1').includes('ENGINE-SNAPSHOT'))
-  } finally { releaseRoot(root) }
-})
-
-test('a prefix inside engine must belong to the exact candidate venv', async () => {
-  const root = tempRoot('sibling-prefix')
-  try {
-    seed(root, 'live')
-    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    fakeEngine(root)
-    const sibling = path.join(root, 'engine', '9.9.9', 'other-prefix')
-    fs.mkdirSync(sibling)
-    const calls = []
-    await assert.rejects(backup.createBackup({ pythonExec: fakeInterpreter(sibling, { calls }) }),
-      { code: 'DSH_MEMU_BACKUP_ENGINE_REQUIRED' })
-    assert.ok(calls.length > 0)
-    assert.ok(calls.every(call => call.args.length === 2), 'a sibling prefix cannot take a snapshot')
-    assert.equal(backup.scanBackups().length, 0)
-  } finally { releaseRoot(root) }
-})
-
-test('a venv directory resolving outside engine is refused before execution', async () => {
-  const root = tempRoot('escaped-venv')
-  try {
-    seed(root, 'live')
-    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    const outside = path.join(root, 'outside-engine')
-    const bin = path.join(outside, process.platform === 'win32' ? 'Scripts' : 'bin')
-    fs.mkdirSync(bin, { recursive: true })
-    fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'python.exe' : 'python3'), '')
-    const engineDir = path.join(root, 'engine', '9.9.9')
-    fs.mkdirSync(engineDir, { recursive: true })
-    const venv = path.join(engineDir, 'venv')
-    fs.symlinkSync(outside, venv, process.platform === 'win32' ? 'junction' : 'dir')
-    fs.writeFileSync(path.join(root, 'engine', 'current.json'), JSON.stringify({ version: '9.9.9', venv }))
-    const calls = []
-    await assert.rejects(backup.createBackup({ pythonExec: fakeInterpreter(venv, { calls }) }),
-      { code: 'DSH_MEMU_BACKUP_ENGINE_REQUIRED' })
-    assert.deepEqual(calls, [])
-  } finally { releaseRoot(root) }
-})
-
-test('failed interpreter probes are retried after an in-place repair without a reset', async () => {
-  const root = tempRoot('probe-retry')
-  try {
-    seed(root, 'live')
-    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    const engine = fakeEngine(root)
-    let healthy = false
-    let probes = 0
-    const healthyRun = fakeInterpreter(engine.venv)
-    const run = (cmd, args) => {
-      if (args.length === 2) {
-        probes += 1
-        if (!healthy) return { status: 0, stdout: JSON.stringify({ ok: false, prefix: engine.venv, error: 'temporary failure' }) }
-      }
-      return healthyRun(cmd, args)
-    }
-    await assert.rejects(backup.createBackup({ pythonExec: run }), { code: 'DSH_MEMU_BACKUP_ENGINE_REQUIRED' })
-    healthy = true
-    const created = await backup.createBackup({ pythonExec: run })
-    assert.ok(created.name)
-    assert.equal(probes, 2, 'even a transient repair with unchanged metadata gets a new probe')
-  } finally { releaseRoot(root) }
-})
-
-test('successful probes are reused until the interpreter or venv configuration changes', async () => {
-  const root = tempRoot('probe-refresh')
-  try {
-    seed(root, 'live')
-    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    const engine = fakeEngine(root)
-    const calls = []
-    const run = fakeInterpreter(engine.venv, { calls })
-    await backup.createBackup({ pythonExec: run })
-    await backup.createBackup({ pythonExec: run })
-    assert.equal(calls.filter(call => call.args.length === 2).length, 1)
-    fs.writeFileSync(engine.python, 'repaired interpreter')
-    await backup.createBackup({ pythonExec: run })
-    assert.equal(calls.filter(call => call.args.length === 2).length, 2)
-    fs.writeFileSync(path.join(engine.venv, 'pyvenv.cfg'), 'home = repaired-base')
-    await backup.createBackup({ pythonExec: run })
-    assert.equal(calls.filter(call => call.args.length === 2).length, 3)
-  } finally { releaseRoot(root) }
-})
-
-test('a failed snapshot invalidates a previously successful interpreter probe', async () => {
-  const root = tempRoot('snapshot-reprobe')
-  try {
-    seed(root, 'live')
-    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    const engine = fakeEngine(root)
-    const calls = []
-    await backup.createBackup({ pythonExec: fakeInterpreter(engine.venv, { calls }) })
-    await assert.rejects(backup.createBackup({ pythonExec: fakeInterpreter(engine.venv, { calls, snapshot: 'io-error' }) }),
-      { code: 'DSH_MEMU_BACKUP_SNAPSHOT_FAILED' })
-    await backup.createBackup({ pythonExec: fakeInterpreter(engine.venv, { calls }) })
-    assert.equal(calls.filter(call => call.args.length === 2).length, 2)
-  } finally { releaseRoot(root) }
-})
-
-test('an engine that cannot prove its snapshot fails the whole backup', async () => {
-  for (const [snapshot, expected] of [
+test('a failed sqlite snapshot fails the whole backup and publishes nothing', async () => {
+  for (const [behavior, expected] of [
     ['io-error', /disk I\/O error/],
     ['bad-check', /quick_check/],
     ['no-header', /no SQLite database header/],
-    ['crashes', /interpreter crashed/],
   ]) {
-    const root = tempRoot('snapshot-' + snapshot)
+    const root = tempRoot('snapshot-' + behavior)
     try {
-      seed(root, snapshot)
+      seed(root, behavior)
       seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-      const engine = fakeEngine(root)
       let caught = null
-      try { await backup.createBackup({ keep: 10, pythonExec: fakeInterpreter(engine.venv, { snapshot }) }) } catch (error) { caught = error }
-      assert.ok(caught, snapshot + ': the backup refused')
-      assert.equal(caught.code, 'DSH_MEMU_BACKUP_SNAPSHOT_FAILED', snapshot + ': the refusal names the snapshot step')
+      try { await backup.createBackup({ keep: 10, sqliteSnapshot: fakeSnapshot(behavior) }) } catch (error) { caught = error }
+      assert.ok(caught, behavior + ': the backup refused')
+      assert.equal(caught.code, 'DSH_MEMU_BACKUP_SNAPSHOT_FAILED')
       assert.match(caught.message, expected)
-      assert.equal(backup.scanBackups().length, 0, snapshot + ': nothing was published')
-      assert.deepEqual(stagedFiles(root), [], snapshot + ': no partial snapshot is left behind')
-      assert.equal(fs.existsSync(path.join(root, 'backups', 'libraries')), false, snapshot + ': no torn copy exists anywhere')
+      assert.equal(backup.scanBackups().length, 0)
+      assert.deepEqual(stagedFiles(root), [])
     } finally { releaseRoot(root) }
   }
 })
 
-test('a zero-byte placeholder is copied and needs no engine', async () => {
+test('a zero-byte placeholder is copied directly', async () => {
   const root = tempRoot('placeholder')
   try {
     seed(root, 'empty')
@@ -837,22 +874,19 @@ test('a non-empty file that is not SQLite is refused instead of copied', async (
     try { await backup.createBackup({ keep: 10 }) } catch (error) { caught = error }
     assert.ok(caught)
     assert.equal(caught.code, 'DSH_MEMU_BACKUP_NOT_SQLITE')
-    assert.match(caught.message, /neither an empty placeholder nor a SQLite database/)
     assert.equal(backup.scanBackups().length, 0)
   } finally { releaseRoot(root) }
 })
 
-test('even with an installed engine, force-unavailable sqlite refuses rather than copies', async () => {
-  const root = tempRoot('no-python-switch')
+test('force-unavailable sqlite refuses rather than copies live bytes', async () => {
+  const root = tempRoot('no-sqlite-switch')
   try {
     seed(root, 'live')
     seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    const engine = fakeEngine(root)
-    process.env.DSH_MEMU_BACKUP_NO_PYTHON = '1'
-    backup.resetBackupPythonProbe()
+    process.env.DSH_MEMU_BACKUP_NO_SQLITE = '1'
     let caught = null
-    try { await backup.createBackup({ keep: 10, pythonExec: fakeInterpreter(engine.venv) }) } catch (error) { caught = error }
-    assert.ok(caught, 'the forced-unavailable engine refuses')
+    try { await backup.createBackup({ keep: 10 }) } catch (error) { caught = error }
+    assert.ok(caught)
     assert.equal(caught.code, 'DSH_MEMU_BACKUP_ENGINE_REQUIRED')
     assert.equal(backup.scanBackups().length, 0)
   } finally { releaseRoot(root) }
@@ -863,111 +897,46 @@ test('a refused backup is visible through the state API, not swallowed', async (
   try {
     seed(root, 'live')
     seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    await assert.rejects(async () => await state.backupDatabases(), /engine/i)
+    process.env.DSH_MEMU_BACKUP_NO_SQLITE = '1'
+    await assert.rejects(async () => await state.backupDatabases(), /node:sqlite/i)
     const report = state.lastBackupReportView()
     assert.equal(report.action, 'create')
     assert.equal(report.status, 'failed')
     assert.equal(report.code, 'DSH_MEMU_BACKUP_ENGINE_REQUIRED')
-    assert.match(report.error, /engine/)
     assert.equal(report.dir, null)
   } finally { releaseRoot(root) }
 })
-// Opt-in end-to-end proof against a real venv and a real WAL database:
-//   DSH_MEMU_BACKUP_REAL_ENGINE=1 npm test
-// It is skipped by default for the same reason every other real-engine case in
-// this repo is: it needs a base Python to create the venv with (the venv is
-// built exactly the way lib/engine.js builds it) and it takes a few seconds.
-test('a real venv interpreter folds a real live WAL into the backup', async (t) => {
-  if (process.env.DSH_MEMU_BACKUP_REAL_ENGINE !== '1') {
-    t.skip('set DSH_MEMU_BACKUP_REAL_ENGINE=1 to run the real-engine case')
-    return
-  }
-  const base = [
-    process.platform === 'win32' ? ['py', ['-3']] : ['python3', []],
-    ['python3', []],
-    ['python', []],
-  ].map(([cmd, prefix]) => ({ cmd, prefix })).find((candidate) => {
-    try {
-      const probe = spawnSync(candidate.cmd, candidate.prefix.concat(['-c', 'import sqlite3, sys']), { encoding: 'utf8', windowsHide: true })
-      return probe.status === 0
-    } catch { return false }
-  })
-  if (!base) { t.skip('no base Python available to build a venv'); return }
 
-  const root = tempRoot('real-engine')
+test('builtin node:sqlite online backup folds a real live WAL into the snapshot', async () => {
+  const root = tempRoot('real-wal')
   try {
-    const version = '9.9.9'
-    const venv = path.join(root, 'engine', version, 'venv')
-    const built = spawnSync(base.cmd, base.prefix.concat(['-m', 'venv', '--without-pip', venv]), { encoding: 'utf8', windowsHide: true })
-    assert.equal(built.status, 0, 'the venv was created: ' + String(built.stderr || ''))
-    const python = process.platform === 'win32' ? path.join(venv, 'Scripts', 'python.exe') : path.join(venv, 'bin', 'python3')
-    assert.equal(fs.existsSync(python), true)
-    if (process.platform === 'linux') assert.equal(fs.lstatSync(python).isSymbolicLink(), true, 'the real Linux venv uses a base-interpreter symlink')
-    fs.writeFileSync(path.join(root, 'engine', 'current.json'), JSON.stringify({ version, venv, python }))
-
     seed(root, 'real')
-    const db = seedDatabase(root, 'libraries/lib-real.sqlite3', '')
-    const made = spawnSync(python, ['-c', [
-      'import os, sqlite3',
-      'conn = sqlite3.connect(os.environ["DB"])',
-      'conn.execute("pragma journal_mode=wal")',
-      'conn.execute("create table t (id integer primary key, v text)")',
-      'conn.executemany("insert into t (v) values (?)", [("a",), ("b",), ("c",)])',
-      'conn.commit()',
-      'os._exit(0)',
-    ].join(String.fromCharCode(10))], { encoding: 'utf8', windowsHide: true, env: { ...process.env, DB: db } })
-    assert.equal(made.status, 0, 'the live database was written: ' + String(made.stderr || ''))
-    assert.ok(fs.statSync(db + '-wal').size > 0, 'the database really has a live WAL to fold in')
-
-    const created = await backup.createBackup({ keep: 10 })
-    const manifest = JSON.parse(fs.readFileSync(path.join(created.dir, 'manifest.json'), 'utf8'))
-    const snapshot = manifest.snapshot.databases.find((item) => item.file === 'libraries/lib-real.sqlite3')
-    assert.equal(snapshot.mode, 'sqlite-backup-api')
-    assert.equal(snapshot.quickCheck, 'ok')
-    assert.equal(snapshot.engine, version)
-    assert.equal(fs.existsSync(path.join(created.dir, 'libraries', 'lib-real.sqlite3-wal')), false, 'the WAL was folded in, not copied beside it')
-
-    // The published file must be a self-contained database holding the rows
-    // that were still in the WAL when the backup started.
-    const read = spawnSync(python, ['-c', [
-      'import os, sqlite3',
-      'conn = sqlite3.connect("file:" + os.environ["DB"] + "?mode=ro", uri=True)',
-      'print(conn.execute("pragma quick_check").fetchone()[0])',
-      'print(conn.execute("select count(*) from t").fetchone()[0])',
-      'conn.close()',
-    ].join(String.fromCharCode(10))], { encoding: 'utf8', windowsHide: true, env: { ...process.env, DB: path.join(created.dir, 'libraries', 'lib-real.sqlite3') }, cwd: path.join(created.dir, 'libraries') })
-    const lines = String(read.stdout || '').trim().split(/\r?\n/)
-    assert.equal(lines[0], 'ok', 'the snapshot passes quick_check')
-    assert.equal(lines[1], '3', 'every committed row made it in, including the WAL frames')
-  } finally { releaseRoot(root) }
-})
-test('an engine still installing (venv.tmp-*) can take the snapshot too', async () => {
-  // The repair path: lib/engine.js backs up with beforeSwitch while the new
-  // venv is still `venv.tmp-*` and current.json still points at the broken one.
-  const root = tempRoot('repair')
-  try {
-    seed(root, 'live')
-    seedDatabase(root, 'libraries/lib-a.sqlite3', sqliteFile('LIVE-BYTES'))
-    const venv = path.join(root, 'engine', '0.11.0b3', 'venv.tmp-' + process.pid + '-1')
-    const bin = process.platform === 'win32' ? path.join(venv, 'Scripts') : path.join(venv, 'bin')
-    fs.mkdirSync(bin, { recursive: true })
-    const python = path.join(bin, process.platform === 'win32' ? 'python.exe' : 'python3')
-    fs.writeFileSync(python, '')
-    const created = await backup.createBackup({ keep: 10, pythonExec: fakeInterpreter(venv) })
-    const manifest = JSON.parse(fs.readFileSync(path.join(created.dir, 'manifest.json'), 'utf8'))
-    const snapshot = manifest.snapshot.databases.find((item) => item.file === 'libraries/lib-a.sqlite3')
-    assert.equal(snapshot.mode, 'sqlite-backup-api')
-    assert.equal(snapshot.engine, '0.11.0b3')
+    const dbPath = seedDatabase(root, 'libraries/lib-real.sqlite3', '')
+    const live = new sqlite.DatabaseSync(dbPath)
+    live.exec("PRAGMA journal_mode = WAL; CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO t(v) VALUES ('a'), ('b'), ('c');")
+    try {
+      const created = await backup.createBackup({ keep: 10 })
+      const manifest = JSON.parse(fs.readFileSync(path.join(created.dir, 'manifest.json'), 'utf8'))
+      const snapshot = manifest.snapshot.databases.find((item) => item.file === 'libraries/lib-real.sqlite3')
+      assert.equal(snapshot.mode, 'sqlite-backup-api')
+      assert.equal(snapshot.quickCheck, 'ok')
+      assert.equal(snapshot.engine, 'builtin-sqlite-fts5')
+      assert.equal(fs.existsSync(path.join(created.dir, 'libraries', 'lib-real.sqlite3-wal')), false)
+      const verify = new sqlite.DatabaseSync(path.join(created.dir, 'libraries', 'lib-real.sqlite3'), { readOnly: true })
+      try {
+        assert.equal(verify.prepare('PRAGMA quick_check').get().quick_check, 'ok')
+        assert.equal(Number(verify.prepare('SELECT count(*) AS n FROM t').get().n), 3)
+      } finally { verify.close() }
+    } finally { live.close() }
   } finally { releaseRoot(root) }
 })
 
-test('lib/backup.js cannot reach a global interpreter or a copy fallback', async () => {
+test('lib/backup.js cannot reach a Python interpreter or a copy fallback', () => {
   const src = fs.readFileSync(path.join(process.cwd(), 'lib', 'backup.js'), 'utf8')
-  assert.equal(src.includes('DSH_MEMU_PYTHON'), false, 'the env override is not consulted at all')
-  assert.equal(src.includes('pythonCandidates'), false, 'the PATH/py-launcher candidate list is gone')
-  assert.equal(src.includes("'-3'"), false, 'no py-launcher flag survives')
-  assert.ok(src.includes("path.join(venv, 'bin', 'python3')"), true, 'the only interpreter is the one inside the venv')
-  assert.equal(src.includes('COPY_ATTEMPTS'), false, 'the retry-copy loop is gone')
-  assert.equal(src.includes('guarded-copy'), false, 'and so is the guarded copy mode')
-  assert.equal(src.includes('signatureOf'), false, 'nor the size+mtime stability check that used to justify a copy')
-});
+  assert.equal(src.includes('DSH_MEMU_PYTHON'), false)
+  assert.equal(src.includes('child_process'), false)
+  assert.equal(src.includes('pythonCandidates'), false)
+  assert.equal(src.includes('COPY_ATTEMPTS'), false)
+  assert.equal(src.includes('guarded-copy'), false)
+  assert.equal(src.includes('signatureOf'), false)
+})

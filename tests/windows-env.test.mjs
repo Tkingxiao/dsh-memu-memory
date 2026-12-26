@@ -42,16 +42,10 @@ test('a partial environment only gets the missing keys', () => {
 })
 
 test('every child-process site seeds the overlay before the inherited environment', () => {
-  // N7: the local embedding worker is the third spawn site and the one that loads
-  // native libraries (onnxruntime/DirectML, tokenizers), so it must be listed here —
-  // "both sites" is exactly how it was missed the first time.
-  for (const file of ['lib/engine.js', 'lib/memu.js']) {
-    const text = fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8')
-    assert.match(text, /\.\.\.windowsSystemEnv\(\)/, file + ' must seed the child environment')
-    const overlayAt = text.indexOf('...windowsSystemEnv()')
-    const inheritedAt = text.indexOf('...process.env', overlayAt)
-    assert.ok(inheritedAt > overlayAt, file + ' must let the host environment win over the defaults')
-  }
+  // Python subprocess installers (lib/engine.js, lib/memu.js) were replaced by
+  // Built-in node:sqlite replaced the old runtime; confirm lib/memu.js no longer spawns children.
+  const memuSrc = fs.readFileSync(new URL('../lib/memu.js', import.meta.url), 'utf8')
+  assert.equal(memuSrc.includes('child_process'), false, 'lib/memu.js must not spawn subprocesses')
   const worker = fs.readFileSync(new URL('../lib/local-embedding-manager.js', import.meta.url), 'utf8')
   const overlayAt = worker.indexOf('...windowsSystemEnv(')
   const inheritedAt = worker.indexOf('...inherited', overlayAt)

@@ -28,7 +28,7 @@ function newLibrary() {
   return id
 }
 
-// ---- P0 存储：路径边界 ----
+// ---- 存储：路径边界 ----
 
 test('loadLexicon on a missing library returns the empty structure, not null', () => {
   const empty = lexicon.loadLexicon('lex-never-created')
@@ -72,7 +72,7 @@ test('valid JSON with a foreign shape is also corrupt, not empty', () => {
   assert.throws(() => lexicon.loadLexicon(other), (error) => error.code === 'LEXICON_CORRUPT')
 })
 
-// ---- P0 存储：normalize ----
+// ---- 存储：normalize ----
 
 test('normalizeLexeme does NFKC + case folding + strips whitespace/punctuation/symbols', () => {
   assert.equal(lexicon.normalizeLexeme('糖 刀！'), '糖刀')
@@ -82,7 +82,7 @@ test('normalizeLexeme does NFKC + case folding + strips whitespace/punctuation/s
   assert.equal(lexicon.normalizeLexeme('!!!'), '')
 })
 
-// ---- P0 存储：写入、revision CAS、原子替换 ----
+// ---- 存储：写入、revision CAS、原子替换 ----
 
 test('upsert writes the §1.2 record shape and bumps the revision', () => {
   const libraryId = newLibrary()

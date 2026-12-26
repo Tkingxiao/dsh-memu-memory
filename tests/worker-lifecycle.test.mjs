@@ -1145,6 +1145,23 @@ test('buildIncrementPack assembles separators, catalog, capped carry, contract a
   assert.ok(!clean.includes('[场景时间]'), 'a missing sceneTime emits no line')
 })
 
+test('increment and handoff packs carry the per-window memory recall event', () => {
+  const recall = {
+    type: 'user/message',
+    data: { content: [{ type: 'text', text: ['[memory-recall · 本窗预召回]', '- [m9] 旧事实'].join('\n') }] },
+  }
+  const increment = workerPool.buildIncrementPack({ binding: { sessionId: 's' }, incrementRecords: [], catalog: null, recall })
+  assert.match(increment, /memory-recall/, 'increment pack ships the recall section')
+  assert.match(increment, /\[m9\] 旧事实/)
+  const handoff = workerPool.buildHandoffPack({
+    sessionId: 'wl-recall', binding: { sessionId: 'wl-recall' },
+    snapshot: { fromSeq: 0, throughSeq: 1, eventCount: 1, hash: 'h'.repeat(64) },
+    contract: 'c', incrementRecords: [], catalog: null, recall, includeTail: false, writtenRows: [],
+  })
+  assert.match(handoff, /memory-recall/, 'handoff pack ships the recall section')
+  assert.ok(!workerPool.buildIncrementPack({ binding: { sessionId: 's' }, incrementRecords: [], catalog: null }).includes('memory-recall'))
+})
+
 // —— 交接包（§5.1）：尾部标注、摘要去重与封顶 ————————————————————————————
 
 test('buildHandoffPack carries the settled tail, a deduped 20-row written summary and the pending increment', () => {
@@ -1214,7 +1231,7 @@ test('A8: the ledger-backed written summary includes created, updated and held i
   const { recordOperation } = await import('../lib/consolidation-ledger.js')
   const sessionId = 'wl-a8-summary'
   state.ensureSession(sessionId, { cwd: path.join(home, 'proj'), agentPreset: 'coding' })
-  // private.js 结算时把 created+updated+held 全部记进 operation.ids（A8）；摘要走账本读取路径。
+  // application/consolidation-execution-service.js 结算时把 created+updated+held 全部记进 operation.ids（A8）；摘要走账本读取路径。
   recordOperation({ sessionId, key: 'op-a8', outcome: 'completed', ids: ['m-created', 'm-updated', 'm-held'] })
   const pack = workerPool.buildHandoffPack({
     sessionId,

@@ -549,7 +549,7 @@ test('a real large library defers startup repair without reading its corpus or m
   }
 })
 
-test('a complete small candidate scan with a truncated result defers proof and never marks repair done', async (t) => {
+test('internal repair scans past the public top-20 window instead of deferring on truncation', async (t) => {
   const { runEntityRepairPass } = await import('../lib/index.js')
   const id = repairLibrary('repair-truncated-candidates',
     { 'mem-proof': scene('proof', 'Each Person is an independent identity.') },
@@ -590,27 +590,19 @@ test('a complete small candidate scan with a truncated result defers proof and n
     const beforeCorpus = fs.readFileSync(corpusFile)
     const backups = state.listBackups().map(row => row.name)
     const read = fs.readFileSync.bind(fs)
-    let corpusReads = 0
-    t.mock.method(fs, 'readFileSync', (target, ...args) => {
-      if (typeof target === 'string' && path.resolve(target) === path.resolve(corpusFile)) {
-        corpusReads++
-        assert.fail('a truncated candidate result must not read its corpus in the upgrade pass')
-      }
-      return read(target, ...args)
-    })
     const events = []
     const result = await runEntityRepairPass({ diagnose: row => events.push(row) })
-    assert.equal(result.partial, true)
-    assert.equal(result.deferred, true)
-    assert.equal(result.merged, 0)
-    assert.equal(state.getCycleState().entityRepairVersion, 0)
-    assert.equal(state.getCycleState().entityRepairAt, 'truncated-not-complete')
-    assert.equal(state.getCycleState().entityRepairMerged, 42)
-    assert.equal(corpusReads, 0)
-    assert.deepEqual(read(file), before)
-    assert.deepEqual(read(corpusFile), beforeCorpus)
-    assert.deepEqual(state.listBackups().map(row => row.name), backups)
-    assert.ok(events.some(row => row.code === 'ENTITY_REPAIR_DEFERRED'))
+    assert.equal(result.partial, undefined, 'a complete internal scan no longer defers on the top-20 public window')
+    assert.equal(result.deferred, false)
+    assert.equal(result.merged, 0, 'similar-only candidates are never auto-merged')
+    assert.ok(result.similar >= 1)
+    assert.equal(state.getCycleState().entityRepairVersion, 1)
+    assert.ok(state.getCycleState().entityRepairPending >= 1)
+    assert.deepEqual(read(file), before, 'entity store stays untouched')
+    assert.deepEqual(read(corpusFile), beforeCorpus, 'corpus stays untouched')
+    assert.deepEqual(state.listBackups().map(row => row.name), backups, 'no backup is written for a no-op')
+    assert.ok(events.some(row => row.code === 'ENTITY_FRAGMENT_SUSPECTED'))
+    assert.ok(!events.some(row => row.code === 'ENTITY_REPAIR_DEFERRED'))
     assert.ok(!events.some(row => row.code === 'ENTITY_FRAGMENT_REPAIRED'))
   } finally {
     state.archiveLibrary(id)

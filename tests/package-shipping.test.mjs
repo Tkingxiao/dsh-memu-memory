@@ -6,11 +6,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// H1 audit item: the published tarball used to carry no tests/ at all, so
-// `npm test` inside an installed package reported "tests 0 / pass 0" and exited
-// 0 while `npm run check` died with ENOENT on the missing tests/ directory.
-// These assertions pin both halves of the fix: tests/ ships, and check-all.mjs
-// treats a legitimately absent directory as skip instead of a crash.
+// Runtime tarball contract (1.6.4+): npm pack ships only runtime assets (lib/,
+// selected CLI scripts, cordis.patch.yml, icons, READMEs, CHANGELOG.md, LICENSE)
+// and excludes development-only tests/, docs/, and desktop screenshot fixtures,
+// while check-all.mjs gracefully skips absent directories in unpacked installs.
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO = path.resolve(HERE, '..')
@@ -40,16 +39,32 @@ function runCheckAll(root) {
   return spawnSync(process.execPath, [path.join('scripts', 'check-all.mjs')], { cwd: root, encoding: 'utf8' })
 }
 
-test('package.json ships tests/ so the packaged suite is not silently empty', () => {
+test('package.json ships a slim runtime file whitelist without dev-only bloat', () => {
   assert.ok(Array.isArray(pkg.files), 'package.json needs a files whitelist')
-  assert.ok(pkg.files.includes('tests'), 'files must include "tests" or npm test finds 0 test files')
-  // G-1 in the packaged acceptance suite reads CHANGELOG.md. If it does not ship,
-  // the installed package reports a 49/50 acceptance run while the repo is 50/50.
-  assert.ok(pkg.files.includes('CHANGELOG.md'), 'files must include "CHANGELOG.md" for packaged acceptance G-1')
+  for (const required of [
+    'lib',
+    'scripts/setup.mjs',
+    'scripts/entity-dedupe.mjs',
+    'scripts/migrate-visibility.mjs',
+    'scripts/rebuild-auto-links.mjs',
+    'cordis.patch.yml',
+    'assets/icon.png',
+    'assets/icon-256.png',
+    'assets/icon.svg',
+    'README.md',
+    'README.zh.md',
+    'CHANGELOG.md',
+    'LICENSE',
+  ]) {
+    assert.ok(pkg.files.includes(required), `files must include "${required}"`)
+  }
+  for (const excluded of ['tests', 'docs', 'scripts', 'assets', 'assets/screenshots', 'AGENTS.md']) {
+    assert.ok(!pkg.files.includes(excluded), `runtime files whitelist must omit dev-only "${excluded}"`)
+  }
   assert.equal(new Set(pkg.files).size, pkg.files.length, 'files must not contain duplicate entries')
-  // The suite is only runnable if its harness (loader + stubs) travels with it.
+  // Source checkouts retain the test harness (loader + stubs) for npm test & acceptance.
   for (const rel of ['loader-register.mjs', 'loader.mjs', 'stubs/dsh-llm.js']) {
-    assert.ok(fs.existsSync(path.join(REPO, 'tests', rel)), 'tests/' + rel + ' must ship with the package')
+    assert.ok(fs.existsSync(path.join(REPO, 'tests', rel)), 'tests/' + rel + ' must exist in the repository')
   }
 })
 

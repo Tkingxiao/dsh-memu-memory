@@ -22,9 +22,9 @@
 - 正当的 unpin 只有两种：想起它本身正在伤人；它已经不再是我的一部分。不正当的：inconvenient、不想面对、用户这轮没提、永久记忆快满了。**这个区别要写进提示词。**
 - 矛盾检测：同库同题改写或说法相反 → 新条挂 `pending_review` + `reviewReason` + `conflictingWith`，**不进注入不进召回**，等 `listReviews` / `resolveReview` 裁决（§3.9）。写入方显式用 `conflicts_with`（或同一显式 `fact_key` 再次写入）声明“同一事实的两个版本”时是例外：两条都保持 active、互指并成对召回，注入为冲突卡（§8.17）；明确取代用 `supersedes`。
 
-**反馈（P7.1）。** `memu_private_feedback({id, verdict, reason})` 只写当前会话绑定私库中可访问的条目，沿用 context/knownBy 边界；`reason` 必须说明已观察到的明确反馈，不能从沉默或召回命中推测认可。`confirm` / `deny` 累计计数并影响强度，`irrelevant` 只记录本次判定，不增加认可或否认计数。累计两次 `deny` 仅设置 `marginalized`，不删除、不改正文、不取消永久层级；后续 `confirm` 不会自动解除边缘化。反馈表达认可/否认，已有 `link kind=supersede` 表达新事实取代旧事实，两者分工不同。
+**反馈。** `memu_private_feedback({id, verdict, reason})` 只写当前会话绑定私库中可访问的条目，沿用 context/knownBy 边界；`reason` 必须说明已观察到的明确反馈，不能从沉默或召回命中推测认可。`confirm` / `deny` 累计计数并影响强度，`irrelevant` 只记录本次判定，不增加认可或否认计数。累计两次 `deny` 仅设置 `marginalized`，不删除、不改正文、不取消永久层级；后续 `confirm` 不会自动解除边缘化。反馈表达认可/否认，已有 `link kind=supersede` 表达新事实取代旧事实，两者分工不同。
 
-**拒写稿（P7.3）。** update 或 review accept 因重复/冲突被拒时，`holdRejectedDraft` 先持久保存独立的 `pending_review` 提案，再返回带 `pendingId` 的拒写信号；原条正文保持原状，提案不进召回或注入。同一来源、操作与标题/正文的重试复用已有草稿；写入在锁内比较原条修订，review accept 还比较冲突目标，CAS 失败须重读重试，不能覆盖并发改稿。草稿不继承原向量、关系或反馈，隐藏重复不泄露目标 ID；日期从草稿正文重新提取。
+**拒写稿。** update 或 review accept 因重复/冲突被拒时，`holdRejectedDraft` 先持久保存独立的 `pending_review` 提案，再返回带 `pendingId` 的拒写信号；原条正文保持原状，提案不进召回或注入。同一来源、操作与标题/正文的重试复用已有草稿；写入在锁内比较原条修订，review accept 还比较冲突目标，CAS 失败须重读重试，不能覆盖并发改稿。草稿不继承原向量、关系或反馈，隐藏重复不泄露目标 ID；日期从草稿正文重新提取。
 
 ### 8.3 全局记忆
 
@@ -104,8 +104,9 @@ Fish memory provider 可通过公开处境对象提供只读 `projectionVersion:
 
 - 边界是这四个字段（`lib/context.js` 的 `BOUNDARIES`）；`speakerId` 只是身份标签，**不参与可见性**；`knownBy` 是「谁知道」的白名单，按当前 `characterId` 判。
 - 会话侧是 `binding.memoryContext`（+ `sceneTime`），入口 RPC `setMemoryContext`（侧边栏「记忆上下文」表单，`lib/client.js` 的 `contextScope`）。**它不由宿主自动提供**：没填就是 `{}`，等于整个文件夹共享——两个会话都没填，它们在记忆层就是同一个上下文。
-- 写端只能收紧：`{...binding.memoryContext, ...传入 context}`；改边界或放宽一律 `memory context cannot widen or change the bound conversation`（传空字符串也算放宽）。
+- 新建记忆只能收紧：`{...binding.memoryContext, ...传入 context}`；改固定边界或放宽一律 `memory context cannot widen or change the bound conversation`（传空字符串也算放宽）。更新已有记忆时，四项固定边界的语义不变，只有下条说明的动态知情集和“无分支补挂当前分支”例外。
 - 读端严格相等：条目有某边界字段 → 必须等于当前会话同名字段；条目没有 → 不限制；`knownBy` 有值且不含当前角色 → 不可见。**宽会话看不到窄条目**（条目 `characterId=hero`、会话没设角色 → 不等 → 看不到）。
+- `knownBy` 是剧情中的动态知情集，不属于四项固定会话边界：会话工具可按新证据扩充或清空它，顶层 `known_by` 与 `context.knownBy` 同步。会话还可给**原本没有 branchId** 的条目补挂当前 `binding.memoryContext.branchId`；已有分支的更改/清除以及 `channelId` / `characterId` / `worldId` 的更改仍只允许管理面。
 - **与域隔离的关系**：`context`（`characterId` 等）是「同库里按角色/世界线」的一维，`domain` 是「按领域」的一维；入口（`settings.domainIsolation`，默认开）见 §8.15。两者可以叠加——同库同域不同角色仍然互相看不到，跨库同域的角色（没设 `context`）则会共享。
 - **存储不按上下文分库**：一个文件夹 = 一个库 = `index/<libraryId>.json` 一个文件，所有上下文条目同库共存，靠每条 entry 的 `context` 字段区分、读取时过滤。于是「同群组不同角色」是同一个文件里 `characterId` 不同的两条，「不同群组同角色」是 `channelId` 不同的两条，互相都看不到。
 - 去重与矛盾检测也按上下文分组（`sameFactContext` = 五个 IDENTITY 全等）：只有 context 完全一致才算「同一件事」；不同 `speakerId` 的同标题不算矛盾，不同世界/分支的两种说法可以并存。
@@ -194,7 +195,7 @@ Fish memory provider 可通过公开处境对象提供只读 `projectionVersion:
 
 **私有自动关联（v3 确定性版）。** 写边只有一条路径：`lib/auto-link/` 的纯函数判定。`settings.autoLinkMode` 三档：`suggest`（默认）只生成候选、**自动整理不写边**，但你显式确认实体仍会补挂（§14 S4 的迁移流程）；`deterministic` 自动整理也写由证据推出的确定性边；`off` 全关——连确认/新建/改名/合并触发的提及维护也不写。判定表只有两类：① `entity-mention`——记忆标题/正文按 NFKC+大小写/标点归一化后命中一个 **confirmed** 实体的名字/别名（CJK 子串 ≥2 字，Latin 词边界，`atlas` 不命中 `atlasextra`），产出 `memory→entity` 边；② 字段证据——`conflicts_with` / `supersedes` / 同 `fact_key`+同上下文签名的相邻版本，产出 memory↔memory 的 `conflict` / `supersede` / `fact-key` 边。两类边固定 `confidence: 1.0`、`schemaVersion: 2`，带 `evidence.rule`（枚举 `entity-mention` / `conflict` / `supersede` / `fact-key` / `worker-quote`）。词面相似度、共享 token、向量与所有统计量**永不建边**；它们只参与 `anchor-candidates.json` 的候选排序。
 
-**实体生命周期。** `provisional`（默认）不产生任何边，`confirmed` 才允许 R1，`archived` 视同不可用。手工创建（UI/RPC）直接 confirmed；worker 经 `memu_private_link` 点名只创建 provisional 实体与一条非 auto 边；新实体名必须在来源记忆的标题或正文中以完整引号、名字引导加右边界、或两侧分隔的表面出现，不能由词语子串、代词或 link note 推出。已有实体/别名按 NFKC 与大小写复用；名称、来源可见性、边类型、理由、置信度与数量限制先校验，再创建新实体（`allowWorkerAssertion` 是 v3 预留开关，本版不读取）。确认/改名/合并/删除都会级联：确认立即跑一次增量提及（不等下次整理）；rename 重算该实体的提及边；merge 把来源实体的 `evidence.entityId` 改指主节点并继承 confirmed；delete（force）回收 auto 边并把 `(from,to,kind,rule)` 写进 `index/<lib>.link-suppression.json`。带 `conflicts_with` / `supersedes` / 同 `fact_key` 配对的写入，以及复核接受（replace 会把旧条目改成 superseded）也会立即重算受影响条目的字段证据边，不等下一次整理。用户在关系图删除 auto 边同样写抑制键，后续重算不会复活。
+**实体生命周期。** `provisional`（默认）不产生任何边，`confirmed` 才允许建立提及边，`archived` 视同不可用。手工创建（UI/RPC）直接 confirmed；worker 经 `memu_private_link` 点名只创建 provisional 实体与一条非 auto 边；新实体名必须在来源记忆的标题或正文中以完整引号、名字引导加右边界、或两侧分隔的表面出现，不能由词语子串、代词或 link note 推出。已有实体/别名按 NFKC 与大小写复用；名称、来源可见性、边类型、理由、置信度与数量限制先校验，再创建新实体（`allowWorkerAssertion` 是 v3 预留开关，本版不读取）。确认/改名/合并/删除都会级联：确认立即跑一次增量提及（不等下次整理）；rename 重算该实体的提及边；merge 把来源实体的 `evidence.entityId` 改指主节点并继承 confirmed；delete（force）回收 auto 边并把 `(from,to,kind,rule)` 写进 `index/<lib>.link-suppression.json`。带 `conflicts_with` / `supersedes` / 同 `fact_key` 配对的写入，以及复核接受（replace 会把旧条目改成 superseded）也会立即重算受影响条目的字段证据边，不等下一次整理。用户在关系图删除 auto 边同样写抑制键，后续重算不会复活。
 
 **候选队列与迁移。** `anchor-candidates.json` 是派生物：CJK 2–4gram / Latin token 的 df/titleDf/边界/凝聚/PMI/LLR 只用于排序；Tier 1 是有完整表面证据（引号/名字引导/标识符/用户维护词典）的候选，完整引号或名字引导不再给内部的短 n-gram 背书；Tier 2 仅统计特征；已知完整引号/名字表面的子片段，若无独立完整证据则不提名。候选提取器版本与完整策略参与内存、磁盘派生缓存校验，更新后重算旧快照。候选仍不创建实体，历史实体也不因当前过滤被自动删除或合并。没有 status 的旧实体按实体状态迁移规则分级：只有 `origin ∈ {user,agent,worker}` 或被非 auto 边引用才保留 confirmed，其余落 provisional。`scripts/rebuild-auto-links.mjs`（默认 dry-run，`--apply` 先整库备份）删除全部 `source:'auto'` 旧边、落实体状态，并为已确认实体重建确定性边；确认与 dry-run 幂等后再把 `autoLinkMode` 切到 `deterministic`。
 
@@ -244,7 +245,7 @@ Fish memory provider 可通过公开处境对象提供只读 `projectionVersion:
 
 **新会话选择不追溯历史**：客户端首次非空会话列表建立历史基线；初始已有内容的会话，不因缺少 `domainSource`、自动绑定或记忆开关状态而重新询问，也不静默应用新会话默认值。本次观察到的空白会话保留待答资格，首条消息不会取消它；基线后新增的会话即使已被其他插件写入消息也能询问。无法证明为新会话时保持原配置，仍可由用户在侧边栏手动设置。
 
-**1.4.6 起隔离单位是「域」，不是库（文件夹）。** `settings.domainIsolation` 默认开启，判据只有一处：`lib/memory.js` 的 `domainEntryVisible` / `projectEntryVisible`（`entryInDomainScope` 是两者的合体）。召回、精确原文读取、`privateList`、记忆墙、锚点及冲突扩展、压缩回放、日期/承诺提醒、cue 和整理 worker 的目录/预召回/短期简报均受同一道域闸约束；`context` 继续独立收窄，先过滤再占候选额度。带过滤结果的召回、列表和词典缓存随隔离开关变化失效，RT 热路径与关闭 RT 的口径一致。下面这些口径同时成立：
+**1.4.6 起隔离单位是「域」，不是库（文件夹）。** `settings.domainIsolation` 默认开启，判据只有一处：`lib/memory.js` 的 `domainEntryVisible` / `projectEntryVisible`（`entryInDomainScope` 是两者的合体）。召回、精确原文读取、`privateList`、记忆墙、锚点及冲突扩展、压缩回放、日期/承诺提醒、cue 和整理 worker 的目录/预召回/短期简报均受同一道域闸约束；`context` 继续独立收窄，先过滤再占候选额度。带过滤结果的召回、列表和词典缓存随隔离开关变化失效；SQLite FTS 预筛与源端 BM25 使用同一资格过滤，不能因缓存或预筛放宽边界。下面这些口径同时成立：
 
 - **同域共享**：同域的记忆跨会话、跨文件夹共享。候选源恒为「当前库 + 同域库」（`memorySourcesFor`），不再要求先打开 `crossLibraryRecall`；没有可见条目的外部库不并进来（`sourceContributes`），所以常见的单库会话仍走单库路径、`recallRoute` 不变。
 - **不同域不召回**：当前绑定库不再享受「主源不按域过滤」的豁免——同一个文件夹里 coding 与 rp 互相读不到。
@@ -260,8 +261,9 @@ Fish memory provider 可通过公开处境对象提供只读 `projectionVersion:
 
 - **候选库资格**：该库至少有一个非整理 fork 的会话绑定，且绑定的 `domainOf()` 等于当前会话领域；文件夹策略 `useLibrary === false` 的库排除；归档库排除。当前绑定库**始终参与**，且它的条目不按 domain 过滤（保持旧行为）。
 - **条目过滤**：其它库的条目若带 `domain` 必须等于当前领域；旧条目没有 `domain` 字段时，按「该库的绑定会话领域已匹配」放行。新写入的私有条目会带 `domain`（`privateRememberImpl` 从当前 binding 取）。
-- **合并（R4）**：候选身份是复合 `[libraryId, id]`——两库同 id 是两条事实，不再按裸 id 折叠，也不做「主库同 ID 替换外库」；精确 id 召回保留每个库自己的文档，本库优先只决定顺序。**资格先于语料**：不可见/never_say/自动 secret/说话人对不上的条目在进入 BM25 语料前就被挡掉，不能通过 IDF/avgdl 影响可见条目的分数。词法腿把全部合格候选放进**统一授权语料**一次评分（复合文档 id，IDF/avgdl 跨库可比），评分规则与单库 BM25 分支一致（日期加成、主题证据分离、date-only 末位）；空查询走 recency 页。向量腿在原始相似度齐全且同一向量代际时按分数全局排序（`fusion.crossLibrarySemantic: 'score'`），任一命中缺分或代际不一致则整腿退回显式标记的 `'rank-only'`（各库自己的名次），不伪造跨库 raw score 可比性。RRF（k=60）只用于「词法与向量两种方法对同一候选集合」的融合，不再把各库榜单当同等投票（旧算法各库第一名同分，弱外库首名会挤掉强本库命中）。`retrievalScore` 以未折减融合份额为先验，对主题词法证据 ≥24 且领先第二名 ≥4倍的断层应用一次有底线的折减；纯回复样板不作为主题证据。`fusion.rawRetrievalScore` 保留原分值，后续资格过滤后重算而不重复处罚；`fusion.crossLibraryLexical`/`crossLibrarySemantic` 报告两腿实际模式。`touchAccessMany` 与 `stats` 按命中所在库分组，不再全部记到当前库。内容级去重（包含/Dice）仍照常工作：同 id 不再折叠，但正文互为复述的两条仍可能按既有去重规则折叠并留痕。
+- **跨库合并与资格门**：候选身份是复合 `[libraryId, id]`——两库同 id 是两条事实，不再按裸 id 折叠，也不做「主库同 ID 替换外库」；精确 id 召回保留每个库自己的文档，本库优先只决定顺序。**资格先于语料**：不可见/never_say/自动 secret/说话人对不上的条目在进入 BM25 语料前就被挡掉，不能通过 IDF/avgdl 影响可见条目的分数。词法腿把全部合格候选放进**统一授权语料**一次评分（复合文档 id，IDF/avgdl 跨库可比），评分规则与单库 BM25 分支一致（日期加成、主题证据分离、date-only 末位）；空查询走 recency 页。向量腿在原始相似度齐全且同一向量代际时按分数全局排序（`fusion.crossLibrarySemantic: 'score'`），任一命中缺分或代际不一致则整腿退回显式标记的 `'rank-only'`（各库自己的名次），不伪造跨库 raw score 可比性。RRF（k=60）只用于「词法与向量两种方法对同一候选集合」的融合，不再把各库榜单当同等投票（旧算法各库第一名同分，弱外库首名会挤掉强本库命中）。`retrievalScore` 以未折减融合份额为先验，对主题词法证据 ≥24 且领先第二名 ≥4倍的断层应用一次有底线的折减；纯回复样板不作为主题证据。`fusion.rawRetrievalScore` 保留原分值，后续资格过滤后重算而不重复处罚；`fusion.crossLibraryLexical`/`crossLibrarySemantic` 报告两腿实际模式。`touchAccessMany` 与 `stats` 按命中所在库分组，不再全部记到当前库。内容级去重（包含/Dice）仍照常工作：同 id 不再折叠，但正文互为复述的两条仍可能按既有去重规则折叠并留痕。
 - **边界不变**：`visibleToSession` 仍按当前会话的 `memoryContext` 过滤；`secret` 在自动召回里仍被排除，显式召回仍可读；`knownBy` 规则不变。
+- **旧顶层边界与派生关系同口径**：只有 `branch_id` / `known_by` 的旧条目通过 `effectiveEntryContext` 补齐有效上下文，自动候选、事实键分组、实体提及和确定性边都不得跨分支或知识边界。编辑正文、改边界或清除边界时，冲突与去重使用**更新后的**上下文，不能让旧顶层字段覆盖新值；`knownBy` 仍不是 `sameFactContext` 的事实身份键。恢复删除暂存同样在写回前按暂存正文做会话准入，而不是查询已不存在的活索引。无会话管理面保持原权限，关闭私有记忆的会话不能经导入、批次撤销或待复核列表绕过开关。
 - **只读**：`memu_private_update` / `memu_private_archive` / `memu_private_delete` 仍只解析当前绑定库。跨库命中在短编号旁标「跨库只读」，完整 ID 结果保留 `library=…` 来源。
 - **单库不换路**：只有一个候选库时走原路径，结果形状与旧版一致；只有真正存在第二个合格库时才返回 `recallRoute: 'cross-library'` 与 `libraries`。
 
@@ -298,7 +300,7 @@ Fish memory provider 可通过公开处境对象提供只读 `projectionVersion:
 
 **时间**：写入时按这一轮的逻辑时间解析相对日期，落在 `event_time` / `observed_at`（ISO）、`absolute_date`（YYYY-MM-DD）、`date_precision`（`day|month|year|unknown`）、`date_source`（`explicit|relative`）。逻辑时间优先 `context.occurredAt`，其次会话 `sceneTime`，最后才是墙上时钟；解析失败不猜，只有确实出现相对时间词时才标 `date_precision=unknown`。原文保留在 `content`，不改写用户原话。`valid_from` / `valid_to` 是可选的有效窗口（`valid_from <= 今天 <= valid_to`），缺字段的旧条目照常召回；旧复核路径写的 `validFrom/validTo` 也会被识别。召回查询里的“明天/下周三/月底”同样先解析成绝对日期再检索，时间题注入按 `absolute_date` 最近优先排序。
 
-**日期精度与无效输入（P7.2）。** 只知道年份或月份时，解析器返回 `year` / `month` 与 `datePrefix`，条目保存对应 `date_precision`，不制造月初或年初的 `absolute_date`；有时间提示但无法解析时保留 `unknown`，并留下 temporal 诊断。无效日期不能滚动成另一有效日期，也不触发提醒。短 `MM-DD` 允许 `02-29`，拒绝 `02-30` / `04-31`；闰日周年只在真实的 2 月 29 日触发，平年不平移，周年 `daysAhead` 仍为 `null`。一次性日期保留实际年份与既有提前一天/当天窗口，`2027-02-29` 等非法输入在距离计算和触发判断中都无效；被动注入与定时唤醒共用这一口径。
+**日期精度与无效输入。** 只知道年份或月份时，解析器返回 `year` / `month` 与 `datePrefix`，条目保存对应 `date_precision`，不制造月初或年初的 `absolute_date`；有时间提示但无法解析时保留 `unknown`，并留下 temporal 诊断。无效日期不能滚动成另一有效日期，也不触发提醒。短 `MM-DD` 允许 `02-29`，拒绝 `02-30` / `04-31`；闰日周年只在真实的 2 月 29 日触发，平年不平移，周年 `daysAhead` 仍为 `null`。一次性日期保留实际年份与既有提前一天/当天窗口，`2027-02-29` 等非法输入在距离计算和触发判断中都无效；被动注入与定时唤醒共用这一口径。
 
 **版本与冲突**：每条新记忆都有 `fact_key`（显式传入或由 `owner + 标题` 归一化）与 `version`。显式 `conflicts_with` 或“同一显式 fact_key 的再次写入”会让新旧两条都保持 `active`、互指 `conflicts_with`，召回命中一侧时另一侧成对带回，注入成一张 200 字内的冲突卡（“未确认哪版为准”）。显式 `supersedes` 才是取代：旧条 `status=superseded`、`valid_to` 落日期、正文与标题不删不改。兼容补充仍走 `memu_private_update`，保留原 id，不增加版本。旧的无关系字段的冲突仍按原路径进入 `pending_review`，行为不变。
 
@@ -349,7 +351,7 @@ Fish memory provider 可通过公开处境对象提供只读 `projectionVersion:
 
 open_loop不派生commitment，事件日期不回填due；更新commitment采用patch，null明确清除，模型工具以clear_commitment_due/clear_commitment桥接宿主不支持联合类型的限制。ISO截止按瞬时，date-only按日历。
 
-**保留期边界（P6）。** 周期 retention 只回收超期已结案台账、废弃派生制品，以及用户显式开启的孤儿日志/绑定，不删除记忆条目。默认 `retentionDryRun=true`；孤儿 turnlog 含原始对话，另需 `retentionOrphanTurnLogsEnabled=true`，默认关闭、保留期 90 天，会话绑定回收也单独默认关闭。`applyIntent`、活租约、无可靠 `settledAt` 的台账保留；归档库仍算存在，注册表读失败不当成空名单。向量与 memory RT 共用派生制品开关和天数，词典 RT 暂保留；本 pass 不回收附件 blob。开关、锁内复验、journal 与备份恢复契约见 `docs/retention.md`。
+**保留期边界。** 周期 retention 只回收超期已结案台账、废弃派生制品，以及用户显式开启的孤儿日志/绑定，不删除记忆条目。默认 `retentionDryRun=true`；孤儿 turnlog 含原始对话，另需 `retentionOrphanTurnLogsEnabled=true`，默认关闭、保留期 90 天，会话绑定回收也单独默认关闭。`applyIntent`、活租约、无可靠 `settledAt` 的台账保留；归档库仍算存在，注册表读失败不当成空名单。向量代际清理受 `retentionVectorPruneEnabled` / `retentionVectorDays` 与 keep-generations 控制；词典真源不由此 pass 删除，本 pass 也不回收附件 blob。开关、锁内复验、journal 与备份恢复契约见 `docs/retention.md`。
 
 媒体byte pool按sha去重，消息occurrence按来源身份幂等，展示按同sha同描述合并。这三者不可互相替代。「人类消息」只由一个判定给出（`isHumanMessageEvent`）：宿主原生 `source.kind === 'user'`，或频道/inbound 桥显式声明的 `producer === 'host.user'`——插件自己新建的通知两者都没有，不会被当成人类输入。图片的引用窗口是「本批消息 + 上一条人类消息」（`selectMediaOccurrences` 的 `previousMessageIds`）：RP 对话里图常在一回合里只被聊天回应，旧口径会让 sha256 当场作废（实测 78 个 occurrence 只有 2 个到过模型），现在多留一条消息的窗口；带逐条 `context` 覆盖的条目不参与放宽，因为拿不到上一条消息的逐条 context。两注入入口共用完整行打包器，只消费host admission真正表示的occurrence IDs；跨进程最小凭据必须带media effect。失败/预算省略/并发新到不误消费，已接纳receipt可作为同scope附件写入授权。旧无来源pending不自动认领，原用户图片不改写。
 
@@ -375,7 +377,7 @@ open_loop不派生commitment，事件日期不回填due；更新commitment采用
 
 普通与 typed refs 注入入口的兼容字段 injectedAt 均跟随 injectedIds 的最近 400 项窗口，锚点仅由 anchorPushed 表示。裁剪只影响重复注入记账，不删除记忆正文。召回缓存在途请求共享 producer 计算，所有消费者分别克隆结果，避免某个回合修改嵌套结果污染其它等待者。
 
-### 8.21 只读索引与派生缓存（P1）
+### 8.21 只读索引与派生缓存
 
 纯读链路显式使用共享冻结视图，公开结果只复制返回部分；写入仍取可变快照并保留锁内逐条乐观并发校验。旧 visibility 规范化只改视图，单纯读取不落盘。`DSH_MEMU_INDEX_COW=0` 可回退；完整调用审计、容量/TTL、诊断与规模日志见 `docs/scale-performance.md`。
 
@@ -398,8 +400,18 @@ open_loop不派生commitment，事件日期不回填due；更新commitment采用
 - **证据层是旁路，不是第二真相源**：`index/<libraryId>.json` 仍是唯一记忆真相源；`evidence/<libraryId>/` 只追加保存宿主已准入的原生 user/assistant 文本与工具结果文本。插件注入消息、合成上下文、助手推理与工具入参不入证据。证据读取仍先过 `contextVisible` 等既有边界；关闭 `evidenceEnabled` 只停止新增。
 - **当前工作集只在窗口重建时补眼前对话**：仅当压缩/重建使绑定进入 `reinjectPending` 时，从本会话已持久化证据尾部倒序取最近人类/助手文本，排除本步 decision 已出现的消息（避免重复紧邻用户消息）；普通回合不重复复读已有窗口。成对裁剪、隐私过滤先于预算；不新增独立插件消息，全部在现有首步插件消息里作为 `<memory-working>` 子块并计入 `injectionTotalTokens`；连续性头不把工作集本身当作已有记忆内容的依据。没有历史时为空，旧库/测试不受影响。
 - **会话语用是软判断**：在场/告知账本四边界严格相等，不跨作用域推断；`knownTo` 只作发送前放行的辅助，永不替代 `visibility`/`disclosure`/`context`/`knownBy` 硬边界。
-- **发送前守护只拦受限来源近逐字外发**：阶段 A 归一化后 n-gram 覆盖率阈值可调，命中时返回固定不含秘密的理由；非公开渠道中受众被账本证明已知则放行，公开渠道永不放行；软淡化但可显式读取的受限条目仍受保护。同作用域普通对话证据不是秘密源；`outboundGuardEvidence` 默认关，开启也只检查显式受限/隐藏/保密标记的证据。阶段 B 仅公开渠道可开，复核失败默认 fail-closed；非公开渠道始终 fail-open。`tools.guard` 是可靠同步主面，`pre-execute` 同载供异步复核并去重；都缺失才降级警告，不改宿主源码。
+- **发送前守护只拦受限来源近逐字外发**：归一化后 n-gram 覆盖率阈值可调，命中时返回固定不含秘密的理由。只有非公开渠道中受众被账本证明已知才放行，公开与群聊不放行；`secret` / `never_say` 还须有告知记录或显式 `knownBy`。软淡化但可显式读取的受限条目仍受保护；同作用域普通对话证据不是秘密源，`outboundGuardEvidence` 默认关，开启也只检查显式受限/隐藏/保密标记的证据。`tools/pre-execute` 可异步读取证据并执行完整检查，`ctx.tools.guard` 是同步兜底且只覆盖受限记忆；同载时同一 execution 去重，都缺失才降级警告，不改宿主源码。当前实现不调用模型复核。
 - **注意力只乘入衰减 base，不改公式结构**：新条写入 `attentionWeight` 0.8–1.25，旧条缺省 1.0 完全兼容；软淡化默认关，开启后到期短期条目标 `faded`、正文保留、自动注入排除、后续清扫保持 `faded`（不再转 expired），显式高相关只在末尾出现并标「已淡化」。
 - **派生摘要失效不删除正文**：引用缺失/归档/隐藏/取代/过期/上下文或披露收紧时 stale，可回退最近有效旧版本，否则不注入；重算用 revision 栅栏。读取侧即时求值，不要求立即重写所有历史派生对象。
 - **写入核验对旧库中性**：引用存在性/说话人改判/助手回声只在证据层对该库/会话有记录时激活；回合污点按进程内回合过期，用户同/下一回合明确确认可豁免；越权规则进入 `pending_review`，待审不注入。
-- **即时信号只做旁路标注**：默认关闭，输出严格白名单且每条必须回放原话，预算/间隔/每日上限熔断；标注写侧车，不创建记忆、不进自动注入，模型失败无操作。
+
+### 8.24 RP 召回增强（非模型重排、置信度门控与延迟自适应）
+
+- **非模型重排**：`rerankMode` 取 `off` / `bounded`（默认）/ `precision`。因子包含精确锚点（版本号、错误码、驼峰标识、实体/日期）、否定极性、相对时间线索与标题覆盖；`bounded` 总乘积限制在 `[0.80, 1.30]`，`precision` 为 `[0.65, 1.60]` 且只用于显式/技术检索校准，不默认用于 RP 自动注入。无锚点命中时候选不会被抬到 1.0 以上；锚点与因子只写入 `trace.rerank`（前 3 条、不记录锚点原文），不改变公开 file 形状。异常一律 fail-open。
+- **置信度与显式拒答**：每次私有/全局召回都返回 `confidence`（level/score/signals/top1/margin/reason）。显式召回在 `explicitConfidenceGate` 开启且低于 `confidenceThreshold`（默认 0.40，按 RP 金标校准）或明确锚点全不命中且非 high 时返回 `abstained: true`，清空 `files/groups/conflictPairs`，保留 `confidence`、`trace` 与场景词典；工具文本显示「没有足够证据」。自动注入永不拒答，只在活动日志记录 confidence level/score。`port-memory` 透传 `confidence/abstained/abstainReason`。检索层拒答只证明证据信号，模型最终是否诚实作答需 E2E 另测。
+- **实体解析**：已确认（`confirmed`）实体的名字与别名进入查询解析与锚点；`provisional` 不参与；按库 mtime + 45s TTL 缓存，失败 fail-open，`DSH_MEMU_KNOWN_ENTITIES=0` 可关闭。实体原文不写入日志。
+- **延迟自适应**：`adaptiveVectorPolicy` 默认开启；`by_id` / `exact_symbol` / `negation_constraint` 跳过向量，语义/多跳按显式与自动预算分别使用 `vectorQueryTimeoutMs`（默认 1200）与 `automaticVectorTimeoutMs`（默认 400），不额外硬性截短（e5 + MemU 的真实往返需要该预算），候选上限由 `vectorCandidateK`、`rerankCandidateK` 控制。超时或不可用立即回退 `local-fallback`，不重试。查询 embedding 缓存在本地 embedding worker 内存中按哈希键 LRU 保存（默认 128 条、TTL 5 分钟、仅 query 角色、不存原文、不落盘），`queryEmbedCacheSize=0` 关闭；切换 profile 会重启 worker 自然清空。显式召回缓存命中时不再重复执行词法扫描与向量检索；`touchAccessMany` 的访问计数/时间属于观测字段，写入不递增召回修订号，避免每次显式召回都把缓存与语料键作废。`trace.latency` 记录各阶段耗时，不含 query 原文。
+- **RP 推荐配置**：`lib/rp-profile.js` 定义只含安全调参键的预设（`privateTopK=4`、`turnTokens=360`、`domainIsolation=true`、`relevanceThreshold=0.65`、`autoLinkMode='suggest'` 等），通过 `applyRpProfile` RPC 与设置页二次确认按钮应用，不自动执行、不触碰模型/路径/密钥。
+- **Top1 / MRR 校准**：小库（≤2000 条）所有核心查询词都被 BM25 df gate 丢弃时，按标题/标签命中补候选（避免「林眠是谁」丢失名字词）；否定查询把「不让/不许/不准/不能/不要/禁止」归一化追加 `不要` token 参与词法匹配；标题覆盖 token 过滤停用词与单字；向量融合路径下若强词法候选显著领先（`maxLexical>=4` 且 `>= second*1.3`），非模型重排按词法占比给 `[0.82, 1.30]` 因子，只在语义融合时生效，不改变既有 RRF 默认权重。`scripts/eval-golden-modes.mjs` 在每个模式开始前清零 access/inject 计数，避免跨模式反馈加成污染评测；RP 金标 16 条正例上词法与 e5 向量模式 Top1=100%、MRR@10=1.0。
+- **检索融合与主题粒度增强**：场景前缀（「…这边，」）在检索前剥离为焦点查询，避免世界背景词压过真正主题；词法-only 的检索份额由 `0.15/(rank+1) + 0.85*lexical/(lexical+4)` 混合，既保留词法强弱又让有界重排可翻转近邻名次；`fusionWeightsFor` 按 policy/intent 给结构化查询（stale/conflict/commitment/boundary/date）更高词法权重、多跳/实体查询略高语义权重，普通 semantic/general 保持 1:1 RRF；`metadataBoost` 仅在汇总/定义类查询启用标题/tag/fact_key 覆盖因子，避免通用查询抬高常见标题词；主题汇总查询会保留汇总条目不被融合去重折叠，并在 `recallScore` 给汇总条目 1.35 主题粒度偏置。`scripts/build-rp-hard-fixture.mjs` 可从 `memory-recall-bank` 的 `rp-1000` 生成 `tests/fixtures/rp-memory-hard.json`（275 条 hard/negative 查询、1159 条记忆）与双世界小样本；`scripts/eval-golden-modes.mjs` 支持 `context/now`、NDCG@10、must_not_retrieve 命中率、`--vector-k/--rerank-k/--reuse`。本机实测（e5-small）：全量 hard lexical Recall@5 57.4%→91.6%、Top1 37.0%→76.3%、MRR@10 0.451→0.826、NDCG@10 0.478→0.845；双世界 small vector Recall@5 77.0%→89.0%、Top1 62.0%→74.0%、MRR@10 0.680→0.799、NDCG@10 0.699→0.812；未增加自动召回超时预算，候选池默认值保持 24/40（32/48 实验无 Top-1 收益）。
+- **回归与验收**：`tests/fixtures/rp-memory-golden.json` + `scripts/eval-rp-golden.mjs` 覆盖称呼/别名、地点物品、承诺、否定禁忌、时间、秘密边界、冲突/取代、情绪连续性；`scripts/verify-rp-runtime.mjs` 只读输出证据层、整理/复核最近活动、`pending_review` 与隔离开关状态。

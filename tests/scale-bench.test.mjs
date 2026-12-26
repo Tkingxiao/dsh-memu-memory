@@ -24,7 +24,6 @@ test('scale bench isolates caller home and reports excluded or missing operation
     assert.equal(report.sourceStable, true)
     assert.equal(report.sourceFingerprintAfter, report.sourceFingerprint)
     assert.ok(report.sourceFiles.includes('lib/graph-adjacency-index.js'))
-    assert.ok(report.sourceFiles.includes('lib/lexicon-rt.js'))
     assert.ok(report.sourceFiles.includes('lib/webui/graph-view.bundle.js'))
     assert.equal(report.seed, 1444)
     assert.deepEqual(report.operations, ['hotRead'])

@@ -20,10 +20,11 @@ test.after(() => {
 // never asks `agents.get` for anything any more, so the recorder counts both sides:
 // followups handed to the user's own live agent (must stay 0) and followups handed
 // to a scratch fork (must be 1 per consolidated session).
-function fakeCtx({ live = [], forkable = null, gone = [], transcript = null, parentOptions = { provider: 'test-provider', model: 'test-model' }, turnReason = { kind: 'completed' } } = {}) {
+function fakeCtx({ live = [], forkable = null, gone = [], archived = [], transcript = null, parentOptions = { provider: 'test-provider', model: 'test-model' }, turnReason = { kind: 'completed' } } = {}) {
   const liveSet = new Set(live)
   const forkSet = new Set(forkable || live)
   const goneSet = new Set(gone)
+  const archivedSet = new Set(archived)
   const created = []
   const disposed = []
   const liveFollowups = []
@@ -47,6 +48,7 @@ function fakeCtx({ live = [], forkable = null, gone = [], transcript = null, par
       }
     },
     get: (name) => {
+      if (name === 'workspaceRegistry') return { archivedSessionIds: [...archivedSet] }
       if (name === 'agents') {
         return {
           get: (id) => (liveSet.has(id)
@@ -247,6 +249,24 @@ test('a session whose folder disabled private memory clears stale failure instea
   assert.equal(binding.lastSleepError, null)
   assert.equal(binding.sleepAttempts, 0)
   assert.ok(state.getLastSleepAt('cycle-policy-off'), 'the policy skip advances the covered point')
+})
+
+test('an archived session clears stale sleep failure instead of pinning diagnostics degraded', async () => {
+  state.updateSettings({ sleepConsolidation: true, sleepAfterIdleMinutes: 5 })
+  state.ensureSession('cycle-archived', { cwd: path.join(home, 'p-archived'), agentPreset: 'rp' })
+  touchAgo('cycle-archived', 60)
+  state.setSessionBinding('cycle-archived', {
+    lastSleepError: 'session is archived; unarchive it before consolidating',
+    sleepRetryAt: new Date().toISOString(), sleepAttempts: 2,
+  })
+  const ctx = fakeCtx({ live: ['cycle-archived'], archived: ['cycle-archived'] })
+  const out = await cycle.runSleepPass(ctx)
+  assert.equal(out.ran, 0)
+  assert.equal(ctx.created.length, 0, 'an archived session must not fork')
+  const binding = state.getSessionBinding('cycle-archived')
+  assert.equal(binding.lastSleepError, null)
+  assert.equal(binding.sleepRetryAt, null)
+  assert.equal(binding.sleepAttempts, 0)
 })
 
 test('a policy greeting skip does not claim a completed worker check', async () => {

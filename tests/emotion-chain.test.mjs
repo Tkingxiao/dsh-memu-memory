@@ -13,7 +13,6 @@ process.env.DSH_MEMU_MEMORY_HOME = home
 const state = await import('../lib/state.js')
 const memory = await import('../lib/memory.js')
 const rpc = await import('../lib/rpc.js')
-const remote = await import('../lib/remote-summary.js')
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
@@ -50,33 +49,13 @@ test('the rpc projection carries the composition, the control axis and the sourc
   assert.equal(Math.round(detail.entry.emotion.fear * 100) / 100, 0.2)
 })
 
-test('remote output keeps a valid composition, rejects a broken one, and invents nothing', () => {
-  const problems = []
-  const cleaned = remote.cleanMemories([
-    { title: 'ok', content: 'a', emotion: { joy: 0, anger: 1, sorrow: 0, fear: 0 }, dominance: -0.2, arousal: 0.8 },
-    { title: 'broken', content: 'b', emotion: { joy: 1, anger: -1, sorrow: 0, fear: 0 } },
-    { title: 'silent', content: 'c' },
-  ], problems)
-  const good = cleaned.find(item => item.title === 'ok')
-  assert.ok(good && good.emotion)
-  assert.equal(good.emotion.anger, 1)
-  assert.equal(good.dominance, -0.2)
-  // A remote model that returns an illegal share must be refused loudly: silently
-  // clamping it would put a fabricated composition into the library forever.
-  assert.equal(cleaned.some(item => item.title === 'broken'), false, 'an illegal composition is dropped, not repaired')
-  assert.ok(problems.some(problem => /emotion/.test(problem.error || '')), 'the rejection must be diagnosable')
-  // Omitted is not neutral: the entry keeps no composition rather than a made-up one.
-  const silent = cleaned.find(item => item.title === 'silent')
-  assert.ok(silent)
-  assert.equal(silent.emotion, null)
-})
 
 test('the consolidation fork does not inherit the parent conversation mood', () => {
   // Shape guard: the child binding is built inside requestPrivateConsolidation, which
   // needs a live host agent to run. The one thing that must not silently disappear is
   // the explicit `mood: null` — without it the fork inherits nothing and every entry it
   // writes falls back to neutral, which is the exact bug this guard exists for.
-  const source = fs.readFileSync(path.join(import.meta.dirname, '..', 'lib', 'private.js'), 'utf8')
+  const source = fs.readFileSync(path.join(import.meta.dirname, '..', 'lib', 'application', 'consolidation-execution-service.js'), 'utf8')
   const start = source.indexOf('setSessionBinding(childId')
   assert.ok(start > 0, 'the child binding block moved; update this guard')
   const block = source.slice(start, start + 1200)

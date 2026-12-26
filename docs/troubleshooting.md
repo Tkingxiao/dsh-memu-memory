@@ -24,8 +24,7 @@
 只剩锚点 / 召回从不出现 → §3.1     会话打不开 → §3.2, §3.7
 整库变空 → §3.3                    明明写了少一条 → §3.4
 面板不刷新 → §3.5                  UI 错位 / 悬停提示没了 → §3.6
-提示词改了不生效 → §3.7            引擎装不上 / 检索变差 → §3.8
-Linux 备份误报 venv 在 engine 外 / 修复后仍备份失败 → §3.8
+提示词改了不生效 → §3.7            内置引擎探测失败 / 检索降级 → §3.8
 Windows 完整备份显示 unknown / 删除误报 redirected path → §3.8
 诊断报告多次读取后丢失调用栈文件与行号 → §3.45
 待复核的记忆被用上 → §3.9          改了没反应 / 没有 memu_* → §3.10
@@ -57,7 +56,7 @@ worker 退役后永久撞旧编号 / 维护只报 review-failed → §3.57
 WebUI 开着 GPU 占用高 / 时钟钉高档 → §3.28
 长链跑批库不增长 / 考试大面积「不知道」→ §3.29
 同一条用户消息每轮注入两次 / 第二次召回 0 条或另一批正文 → §3.30
-mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3.31
+旧版 macOS Python 引擎的 dlopen 签名错（已退役）→ §3.31
 插件内部报错要取证与一键修复 / 启动弹窗 → §3.45
 库从列表消失但仍在写入 / 召回正常 → §3.46
 同名新会话整段没有规则消息 / 锚点迟到很久 → §3.47
@@ -76,6 +75,7 @@ mac 一键安装引擎报 dlopen 签名错 / 事后引擎目录是空的 → §3
 诊断长期 workers/rpc degraded、实体复核 observe-failed / 复查 JSON 解析失败 → §3.62
 证据层/工作集/时间线/软淡化没生效 → §3.63
 复核费用暴涨 / 未选对话默认全开 / 入站队列满 / 群聊或短回复被外发拦截 / 诊断红点常亮 → §3.64
+旧向量库缺 UNIQUE(name) 导致写入失败 / 同名重复行 → §3.65
 ```
 
 ## 3. 出过的问题：症状 → 落点 → 守卫
@@ -162,19 +162,17 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **守卫**：`tests/prompts.test.mjs`；看 `loadPrompt` 是否抛错、`prompts/manifest.json` 有没有用户覆盖挡住默认稿、渲染结果里是否残留 `{{变量}}`。
 
-### 3.8 引擎装不上 / 换版本后检索变差（S4 引擎后端）
+### 3.8 内置引擎探测失败 / 检索降级（S4 引擎后端）
 
-**症状**：安装失败；或换了引擎版本召回质量掉下来。
+**症状**：引擎页显示不可用或探测失败；SQLite/FTS5 路径降级，语义检索只剩关键词命中；或旧版遗留的 `engine/current.json` / `state.json` 让诊断报引擎元数据损坏。
 
-**落点，可能的原因**：`lib/engine.js` 的安装链（Python 顺序、镜像顺序、venv 残留 pip、`downloads/` 未清）；以及 `verifyEngine` 用的是 `os.tmpdir()` 里的**空库**，一个打不开真实 DB 的版本也能过它。修法：**切换前对真实库做只读 smoke**（`list-files --json --db <real>`）并**先备份**（含 `state.json` + `index/*.json`，只备 sqlite 等于没备）；备份存在前不跑任何可能触发 alembic 迁移的命令。
+**落点，可能的原因**：当前引擎在 `lib/builtin-engine.js` 中直接探测 Node 自带的 `node:sqlite` 与 FTS5（建立内存虚表并插入、匹配一条探针）；不再下载 Python、venv、pip 或 uv，也不存在“切换 Python 引擎版本”。探测失败先核对 Node 版本（要求 `>=22.13.0`）与运行进程是否真的带 `node:sqlite`/FTS5。SQLite 引擎只承载 JSON 真相源的镜像、FTS 预筛与向量 BLOB，索引 JSON 本身仍是真相；向量通路另见 §3.25。旧引擎残留若只是目录，由引擎页「旧环境」卡片预览后二次确认清理；若要修复损坏的旧元数据，先备份数据目录，再在引擎页触发安全重检（`ensureEngine({force:true})` 会把非法 `current.json`/`state.json` 改名隔离，不删除旧目录）。
 
-**守卫**：`tests/engine.test.mjs`、`tests/backup.test.mjs`；排查按 §9.3。
+**守卫**：`tests/sqlite-store.test.mjs`（内置探测、FTS5、旧表增量迁移）、`tests/backup.test.mjs`、`tests/environment-check.test.mjs`、`tests/legacy-runtime-cleanup.test.mjs`；排查按 `docs/env-and-commands.md` §9.5。
 
-**Linux 备份误拒绝正常 venv**：`venv/bin/python3` 常是指向系统基础解释器的符号链接，不能用解释器的 realpath 必须位于 `engine/` 来判定隔离。`lib/backup.js` 调用 venv 内路径，并校验 venv 目录 realpath 在 `engine/` 内、运行时 `sys.prefix` 与该候选 venv 一致且能导入 sqlite3；指向 engine 外的 venv 目录、全局 prefix 或其它候选的 prefix 仍拒绝。失败探测不缓存，解释器或 `pyvenv.cfg` 指纹改变、快照失败时丢弃成功缓存。守卫：`tests/backup.test.mjs` 的符号链接、越界目录、错误 prefix、原地修复与缓存失效用例；设置 `DSH_MEMU_BACKUP_REAL_ENGINE=1` 可验真实 venv + WAL 在线快照。无需复制 Python 二进制，也不退回直接复制非空数据库。
+**Windows 短路径别名误判为重定向**：临时目录可能经过 `RUNNER~1` 等 8.3 路径，native realpath 返回长名，不能与未解析的配置路径直接比字符串。`lib/backup.js:isBackupDirectoryPath` 只解析配置数据根目录，再要求备份位于其真实 `backups/<name>` 位置；`backups/` 和备份条目的符号链接或 junction 仍不计为完整，也不删除。重定向 `backups/` 时，创建、显式删除和恢复继续拒绝；定期 `pruneBackups()` 在取锁和写文件前返回空结果，不枚举或触碰链接目标。恢复顺序是「校验目标清单 → 检查受管根目录 → 生成安全快照 → 检查嵌套链接 → 替换文件」：嵌套链接仍在安全快照前拒绝，恢复不会读取或写入其外部目标；普通文件占据可选目录根不算链接，可先保存核心 state/index 快照，但恢复本身仍拒绝并报告 `DSH_MEMU_BACKUP_RESTORE_FAILED` 与安全快照位置。守卫：`tests/backup.test.mjs` 的 canonical aliases、redirected backups root 与 restore safety 用例。
 
-**Windows 短路径别名误判为重定向**：临时目录可能经过 `RUNNER~1` 等 8.3 路径，native realpath 返回长名，不能与未解析的配置路径直接比字符串。`lib/backup.js:isBackupDirectoryPath` 只解析配置数据根目录，再要求备份位于其真实 `backups/<name>` 位置；`backups/` 和备份条目的符号链接或 junction 仍不计为完整，也不删除。守卫：`tests/backup.test.mjs` 的 canonical aliases 与 redirected backups root 用例。
-
-**「fetch failed」怎么读（2026-12）**：`lib/managed-runtime.js` 下载 uv 用的是 Node 内置 fetch，`TypeError: fetch failed` 只是外壳，真实原因在 `cause.code`（`ECONNRESET` / `UND_ERR_CONNECT_TIMEOUT` / `ENOTFOUND` / 证书错误）。安装日志逐源打印结果并带 cause。国内镜像（USTC `github-release/astral-sh/uv`、`python-build-standalone`）**只保留最新 tag**，固定的 `0.13.6` / `3.12.14` 可能返回 404，官方回退又可能超时。现在默认允许镜像提供最新 uv / Python 3.12.x，uv 仍校验镜像 `sha256.sum`，MemU 引擎包仍锁定声明版本。全部下载设置都在 **MemU 引擎** 页；旧配置若明确关闭「允许镜像提供最新版本」，或环境中有 `DSH_MEMU_ALLOW_UNPINNED=0`，仍会走固定版本，应在该页开启或调整环境后重试。也可安装 Python 3.11+ 与 pip 后用 `DSH_MEMU_PYTHON` 指定解释器。平台/架构不对（比如 musl 被当成 glibc）用 `DSH_MEMU_LIBC` 纠正；不支持的架构会在下载前就报明确错误。**守卫**：`tests/engine-source-settings.test.mjs`（新旧配置默认开启、显式关闭持久化与重置）、`tests/engine-sources.test.mjs`（源顺序、开关与环境覆盖、平台与 musl、摘要/latest 解析、cause 透传）、`tests/managed-runtime.test.mjs`（默认 Linux 镜像安装、不访问 GitHub及逐源失败原因）、`tests/client-render.test.mjs` 与 `scripts/check-client-browser.mjs --engine-only`（引擎页独占控件、开关默认值、保存回读与窄屏）。
+**旧 Python 引擎已退役**：历史安装源、镜像、venv 与 `DSH_MEMU_PYTHON` 旁路不再参与当前运行路径。升级只保留旧目录识别与手动清理，不会自动删除旧引擎或当前向量运行时目录（`downloads/runtime`、`downloads/embeddings`）；守卫见 `tests/legacy-runtime-cleanup.test.mjs`。
 
 ### 3.9 待复核的记忆被用上（S4 状态过滤）
 
@@ -376,13 +374,13 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **症状**：设置页里某个模型点不动；或切到 `multilingual-e5-small` 后召回整段没有，日志里出现 `LOCAL_VECTOR_ROLE_REQUIRED` / `LOCAL_VECTOR_MODEL_MISMATCH`；或换了模型后检索明显变差。
 
-**落点**：三条 ModelScope 模型（BGE / MiniLM / e5）与两张 Qwen3 卡片（int8 / q4f16）都只从**固定 commit** 取制品，逐文件 `bytes/sha256` 是硬门槛，所以「下载按钮灰着」先跑 `node scripts/local-vector-verify.mjs` 看报的是 `manifest` 还是 `source`。Qwen3 的导出仓库在 ModelScope 上没有对应条目，默认来源是 hf-mirror、可切 huggingface 源站（同一 commit、同一份 sha256，换源不换向量空间）；注意 hf-mirror 对小文件用 chunked 传输、不发 `content-length`，这条已被当作「未知」而不是 0 处理。e5 与 Qwen3 都是**非对称前缀**模型（`query: `/`passage: `、官方 `Instruct: …\nQuery:`），角色由插件写在发给 worker 的 model 字符串后缀上（`retrieve` → `:query`，`commit` / `list-files` → `:passage`）；这种 profile 对**裸 model id 直接 400** `LOCAL_VECTOR_ROLE_REQUIRED`，绝不"默认成文档"——默认错一边等于换一个向量空间而 HTTP 还是 200。绕过插件 env 直接手起一个 MemU 进程（自己 export `MEMU_EMBED_MODEL`）就会撞上这条 400，这是设计而不是 bug。
+**落点**：三条 ModelScope 模型（BGE / MiniLM / e5）与两张 Qwen3 卡片（int8 / q4f16）都只从**固定 commit** 取制品，逐文件 `bytes/sha256` 是硬门槛，所以「下载按钮灰着」先跑 `node scripts/local-vector-verify.mjs` 看报的是 `manifest` 还是 `source`。Qwen3 的导出仓库在 ModelScope 上没有对应条目，默认来源是 hf-mirror、可切 huggingface 源站（同一 commit、同一份 sha256，换源不换向量空间）；注意 hf-mirror 对小文件用 chunked 传输、不发 `content-length`，这条已被当作「未知」而不是 0 处理。e5 与 Qwen3 都是**非对称前缀**模型（`query: `/`passage: `、官方 `Instruct: …\nQuery:`），角色由插件写在发给 worker 的 model 字符串后缀上（`retrieve` → `:query`，`commit` / `list-files` → `:passage`）；这种 profile 对**裸 model id 直接 400** `LOCAL_VECTOR_ROLE_REQUIRED`，绝不"默认成文档"——默认错一边等于换一个向量空间而 HTTP 还是 200。绕过插件的 profile/role 包装，直接向本地 worker 或兼容 `/embeddings` 端点发送裸 model id，就会撞上这条 400，这是设计而不是 bug。
 
 **Qwen3 专属**：它是因果 LM，`pooling=last`（取最后一个非 pad token，opset 21），图导出时**固定 batch=1**，所以一次只能喂一行——worker 的 adapter 本来就逐行编码。int8 与 q4f16 是**两个向量空间**（量化方式进指纹），两张卡各自下载、各自重建，切过去不会复用对方的库。q4f16 依赖 `com.microsoft` 贡献算子域且实测**更慢**（加载 11.4 s vs 2.06 s）。延迟口径：短句一次编码 int8 91 ms / q4f16 110 ms，1520 字 4.29 s / 5.86 s，比另外三个模型慢一到两个数量级——「切换后感觉变卡」先看是不是切到了 Qwen3 卡片，分窗也因此只取 4096（制品支持 32k）。
 
 **换了模型不等于换得对**：MiniLM 是英文模型，中文锚点召回实测弱于 BGE/e5（同一份合成草稿 R@1 0.5455 对 0.6667），"检索变差"先看设置页当前生效的 `catalogId` 而不是先怀疑注入。口径与实测数字在 `docs/env-and-commands.md` §9.5.1。
 
-**运行时下载慢 / 重启后从 0 重下 / 切换没重建**：运行时和模型是两件制品，切换还要求 MemU 引擎已就绪——三件事缺一件，`切换并重建` 就是灰的或直接失败。旧版本曾在引擎安装完成前启动迁移，留下 `MEMU_ENGINE_NOT_READY` 的失败 pending；引擎就绪后重新点一次切换即可（会覆盖旧 pending）。运行时下载现在有 `npmjs` / `npmmirror` 两个源、进度里显示 MB/s，支持暂停/停止；部分字节在 `<runtimeRoot>/.cache/*.part`，停止换源或重启后从该偏移续传，不会重新下载已完成的 115 MB。若仍被 `LOCAL_VECTOR_RUNTIME_BUSY` 挡住，先看 `install.lock` 的 pid 是否还活着；进程还活着时不要手删锁。
+**运行时下载慢 / 重启后从 0 重下 / 切换没重建**：本地向量运行时和模型是两件制品；两者都已安装并校验通过后，选择模型会立即自动重建。启动代际存在可准入的 `vectorPending`、缺库，或请求模型与当前模型不同，也会自动触发一次受控重建；失败后由按钮显式重试，避免无界重试。运行时下载有 `npmjs` / `npmmirror` 两个源，进度显示 MB/s，支持暂停/停止；已下载分片在 `<runtimeRoot>/.cache/*.part`，换源或重启后按偏移续传。若仍被 `LOCAL_VECTOR_RUNTIME_BUSY` 挡住，先看 `install.lock` 的 pid 是否还活着；进程还活着时不要手删锁。
 
 **模型卡片不显示 ModelScope / 出现 absent / 操作状态不对应（2026-12-11 已修）**：旧界面只在可选来源多于一个时显示来源控件，前三款固定 ModelScope 的模型因此隐藏了来源。现在单一来源也显示为文字，多来源仍可选择。`absent` 显示「未下载」；下载/校验期间禁用重复下载、选择、切换与运行时安装，错误显示「下载失败」与重试按钮；已选待切换模型不再重复提交。更换来源会清除已点过的确认，最终请求明确携带所选 provider。按钮 className 透传后，大按钮尺寸样式也正确生效。守卫：`tests/client-render.test.mjs` 与 `scripts/check-client-browser.mjs --vector-only`；隔离 zh/en 桌面及窄屏截图和报告在 `logs/model-buttons-browser-report.json`，该流程模拟下载响应，不代表重新下载或推理已通过。
 
@@ -402,7 +400,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **预算**：`consolidationWaitBudget(windowEvents)`，政策 `120 s + 0.35 s/事件`，但下限与封顶齐平为 **600 s**——预算恒为 600 s（10 分钟），不再随事件数缩放（2026-11-15：慢推理模型 + 500 事件窗需要完整 10 分钟余量）。显式传 `maxWaitMs` 的调用方（测试、工具）仍然完全由调用方决定。「整理已开始」日志会写「窗口 N 条 / 父会话 M 条 / 新 F 条 / 还余 R / 预算 Ns」，失败行写「over N events」。**超时仍然不会推进 `lastSleepSeq`**（没有回执就不算整理过），重试只重跑当前窗口（重试窗减半到 250），不会再重读整段历史。
 
-**常驻 MemU 进程（2026-11-05）**：本地向量模式（`memoryBackend=api` + `vectorSource=local`）下只起一个 Python 解释器，`import memu.cli` 只付一次，`retrieve` / `list-files` / `commit` 走 JSON 行协议复用；每条命令结束显式关闭 database，不把 sqlite 句柄留到空闲期。远端 API 路由仍是每命令一个进程。插件卸载与引擎安装/切换前会关闭常驻进程；进程异常退出后下一条命令冷启动，召回照旧 fail-open。
+**内置引擎与本地 worker**：当前向量检索不再有常驻 MemU/Python 进程。内置 `node:sqlite` 引擎在进程内打开并按库关闭数据库句柄；本地向量推理由 `lib/local-embedding-worker.js` 的子进程 worker 承担，失败时按宿主能力降级并记录诊断，不阻塞对话。旧 `engine/` 下的 Python 目录只按 §3.8 / §3.49 手动清理。
 
 **守卫**：`tests/consolidation-fork.test.mjs` 的 `the consolidation wait budget scales with the transcript`、`the seed keeps conversation only, renumbers from zero, and strips replay/stream noise`、`a long tail is cut to one closed-turn window with a remainder`、`the same failed snapshot stops re-forking after the failure cap`，以及 `a fork still running at the deadline reports a timeout instead of silence`。
 
@@ -413,7 +411,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 **症状**：① 明明改了 `lib/webui/graph-view.js`，页面行为一点没变；② 进入关系图谱、缩到最小、点「重新布局」，节点开始互相顶、位置反复闪；③ 在宿主设置页点「关系图谱」，左侧导航整片变成 158px 竖排；⑤ 拖一个节点只有拖点移动、簇不跟随，或按住拖动时物理突然停下；⑥ 中心花瓣与外围圆环之间留出整圈空白。
 
 **落点**：
-- ①**产物不同步**。图谱引擎是全仓库唯一有构建产物模块：浏览器注入的是 `lib/webui/graph-view.bundle.js`，而 `tests/graph-view.test.mjs` import 的是**源码**——所以「测试全绿 + 页面照旧」是这条路的特征签名。改完必须 `npm run build:graph`；`npm run check` 的 `graph bundle` 项比对两者字节，漂移即红（生产安装没有 esbuild，该项自动 skip，不算失败）。
+- ①**产物不同步**。仓库有两个浏览器产物：图谱引擎 `lib/webui/graph-view.bundle.js`（由 `lib/webui/graph-view.js` 构建）与前端单闭包 `lib/client.js`（由 `lib/client-src/` 构建）。测试可能 import 源码或读产物，所以「测试全绿 + 页面照旧」是这条路的特征签名。改图谱必须先 `npm run build:graph`，改客户端必须先 `npm run build:client`；`npm run check` 比对产物漂移，漂移即红（生产安装没有 esbuild 时构建比对项自动 skip，不算失败）。
 - ②**缩放被塞进了物理**。硬分离阈值当年写成 `24 / clamp(viewScale, .06, 5)`：k=.06 时等于命令每对节点保持 400 世界像素，弹簧与斥力在 alpha 落地板后已经没了，于是每帧只剩分离力在互推，整图永远收敛不了。现在阈值只看世界坐标与节点半径（`own = radius + 8`，`minSep = own + other.radius`），重合到 `<.01` 时用 id 哈希给确定方向岔开；`relayout()` 同时重记弹簧原长，否则新位置配旧原长，松手后又拉回一团。`viewScale`/`setScale` 已删——物理拿不到相机才是根本解。
 - ③**全屏外壳没分家**。`.dshm-root.is-graph-wide` 是为独立 WebUI 的全屏画布写的，判定要 `standalone && page === PAGE.graph`；只看 page 就会连宿主设置页一起改竖排。
 - ④**聚合网格替代了旧圆环，或外圈仍按未压缩的整簇盘半径定位**。大库默认只取 200 个簇，放大后用 bbox 子图替换当前图，服务端／Worker 的网格坐标又绕过 `layoutFlower`，导致节点呈矩形排布且无法缩回完整圆环。经典模式自动拼完授权分页并保留跨页边；最多12簇时外围弧段从中心花瓣实际节点外缘起算，按各簇节点数与节点半径分配弧长并由内向外装圈，不再为压成圆弧后的空簇盘预留大段半径。缩放和平移不换数据，实体和远景点也画圆形；适应全图与最小缩放按实际范围计算，大图可以低于旧的 k=.06。中心簇自身的大规模密集节点仍可能重叠，外围布局不等同于大图自动聚合。管理列表继续有界分页。修改引擎后必须重打 bundle，并在用户手动重启宿主后刷新 WebUI。
@@ -469,7 +467,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 | §3.5 | 面板不自动刷新 | `tests/sidebar-beat.test.mjs`；入口是 `memu_status` 的 `sync:` 行——`heartbeat never` = 没有面板在轮询，`last write` 太久远 = 没人写。边界：2.5 秒上限、面板隐藏不轮询、指纹不覆盖正文。 |
 | §3.6 | UI 错位 / 样式异常 | `tests/client-render.test.mjs` 逐页渲染（抛错或 `[object Object]` 即失败）、`tests/webui.test.mjs` 静态拦 `ctx.standalone`；UI 改动须重新看图确认。 |
 | §3.7 | 提示词改了不生效 / 会话打不开 | `tests/prompts.test.mjs`；看 `loadPrompt` 是否抛错、`prompts/manifest.json` 有没有用户覆盖挡住默认稿、渲染结果里是否残留 `{{变量}}`。 |
-| §3.8 | 引擎装不上 / 换版本后检索变差 | `tests/engine.test.mjs`、`tests/backup.test.mjs`；排查按 §9.3。 |
+| §3.8 | 内置引擎探测失败 / 检索降级 | `tests/sqlite-store.test.mjs`（`node:sqlite` + FTS5 探测、旧表迁移）、`tests/backup.test.mjs`、`tests/environment-check.test.mjs`；排查按 `docs/env-and-commands.md` §9.5。 |
 | §3.9 | 待复核的记忆被用上 | `tests/audit-regression.test.mjs` 断言锚点与召回两处都不出现它。 |
 | §3.10 | 改了没反应 | `tests/activation.test.mjs`；部署自检用 `lstat` + 一次工具面清点。 |
 | §3.11 | 输入框上方冒出整理提示 | `tests/consolidation-fork.test.mjs` 断言 `liveFollowups` 为 0。 |
@@ -491,20 +489,21 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 | §3.27 | 图谱改了没生效 / 缩到最小打架 / 导航被掰竖 | `npm run check` 的 `graph bundle`（源码与 bundle 逐字节比对）；`tests/graph-view.test.mjs` 的 relayout 收敛、冷启动零帧、最小缩放命中迟滞；`tests/client-render.test.mjs` 的独立外壳归属。 |
 | §3.28 | WebUI 开着 GPU 占用高 / 时钟钉高档 | `tests/webui.test.mjs` 的 `the shell keeps no always-on compositor drivers`（无限动画只许 boot、ambient 静态、模糊只许小 chrome、缩略图不轮询）；`scripts/check-idle-compositing.mjs` 真机数帧（空闲 fps > 2 即 FAIL）。 |
 | §3.30 | 同一条用户消息每轮注入两次 | `tests/injection-rollback.test.mjs` 的 one-pass 幂等与回滚清标记两条（同一消息 id 只注入一次；回滚后重试重投）。 |
-| §3.31 | mac 引擎装不上（dlopen 签名错） | `tests/engine.test.mjs` 断言 `isMacOSLibraryValidationError` 认得 issue #1 的原文错误、不误报普通 ImportError；真机验收：mac 上安装成功，install.log 出现 `re-signing interpreter ad-hoc`。 |
+| §3.31 | 旧版 macOS Python 引擎签名错（已退役） | 当前无 Python 安装链；旧目录清理守卫见 `tests/legacy-runtime-cleanup.test.mjs`。 |
 | §3.62 | 诊断长期 workers/rpc degraded、旧错误顶住健康 | `tests/diagnostic-report.test.mjs`、`tests/diagnostic-wiring.test.mjs`、`tests/cycle.test.mjs`、`tests/anchor-review.test.mjs`；看条目 `versions.plugin` 与 `lastAt`，别拿旧版本的条目当当前故障。 |
 | §3.63 | 1.6.0 增强项（证据层/工作集/外发守护/时间线）症状 | 正文逐条列出；证据层集中在 `tests/evidence-layer.test.mjs`、`tests/derived-evidence.test.mjs`、`tests/observed-evidence.test.mjs`。 |
 | §3.64 | 复核费用暴涨 / 未选对话默认全开 / 入站队列满 / 外发误拦 / 诊断红点常亮 | `tests/maintenance.test.mjs`、`tests/anchor-review.test.mjs`、`tests/new-session-gate.test.mjs`、`tests/issue2-chain.test.mjs`、`tests/inbound.test.mjs`、`tests/outbound-guard.test.mjs`、`tests/consolidation-fork.test.mjs`、`tests/diagnostics.test.mjs`、`tests/environment-check.test.mjs`。 |
+| §3.65 | 旧向量库缺 `UNIQUE(name)` 导致写入失败或重复行 | `tests/sqlite-store.test.mjs`：补唯一索引保留 id；有重复名时读取最新行，下一次写入清理被取代的重复行与 segments。 |
 
 ## 附录 A · 模块地图（原 §2.1）
 
 ### 2.1 模块地图
 
-<!-- rpc-method-count: 114 -->
+<!-- rpc-method-count: 117 -->
 
 | 文件 | 职责 / 什么时候碰它 |
 |---|---|
-| `lib/index.js` | 宿主入口 `apply()`：注册工具/RPC/slot、激活日志、装引擎 |
+| `lib/index.js` | 宿主入口 `apply()`：注册工具/RPC/slot、激活日志、探测内置引擎 |
 | `lib/inject.js` | 锚点与回合注入、检索门、类人偏置应用、`formatPrivate`/`dateTag` |
 | `lib/inbound.js` | 外部人类消息批次协议、排队去重与逻辑时钟；公开 `./integration` |
 | `lib/memory.js` | 分层、`decayStrength`、`recallScore`、边缘化、领域过滤、`privateRemember/Recall/Update`（改语义最需小心） |
@@ -514,15 +513,15 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 | `lib/private.js` | 私有整理：当前对话、历史 fork、notice 消息 |
 | `lib/curator.js` / `lib/cycle.js` | 全局 curator 与 `pending_review`；空闲整理 pass（过期/降级/晋升/自动整理） |
 | `lib/mood.js` / `lib/budget.js` / `lib/snippet.js` | 情绪价与峰值；token 换算（中文≈1 字符/token、英文≈3.4，任何 token 都走它）；注入片段裁剪 |
-| `lib/rpc.js` / `lib/client.js` / `lib/webui.js` + `lib/webui/standalone.js` | `/dsh-memu-memory` 的 114 个方法（旧路由别名同一鉴权）；九页设置 + 侧边栏 `MemoryTab` + `useMemoryBeat`；独立壳挂载同一 SettingsPage，不复制实现 |
+| `lib/rpc.js` / `lib/client.js` / `lib/webui.js` + `lib/webui/standalone.js` | `/dsh-memu-memory` 的 117 个方法（旧路由别名同一鉴权）；九页设置 + 侧边栏 `MemoryTab` + `useMemoryBeat`；独立壳挂载同一 SettingsPage，不复制实现 |
 | `lib/graph.js` / `lib/context.js` / `lib/media.js` | 关系边与实体；说话人/频道/角色/世界线/知情边界；附件采集、缩略图、受保护路由、ZIP |
 | `lib/prompts.js` + `lib/prompts/` | 提示词加载/覆盖/恢复/domain 变体解析 |
-| `lib/engine.js` / `lib/memu.js` / `lib/memu-config.js` | Python 引擎安装探测切换回滚；MemU CLI 适配（**所有 CLI 字符串只在这里**）；`~/.memu/config.env` 的 embedding |
+| `lib/builtin-engine.js` / `lib/sqlite-store.js` / `lib/memu.js` / `lib/memu-config.js` | 内置 `node:sqlite` + FTS5 探测；JSON→SQLite 镜像、FTS 预筛与向量存取；旧引擎只保留元数据识别；embedding/摘要配置与环境文件 |
+| `lib/legacy-runtime.js` | 旧 Python/uv 目录预览与二次确认手动清理；不触碰当前向量运行时 |
 | `lib/stats.js` | 私有库旁路计数（`written/injected/recalled/archived`，90 天滚动）；读失败只降级页面，不碰记忆 |
 | `lib/lexicon.js` / `lib/private-links.js` | 词典条目与 `active/archived` 生命周期、注入行渲染；私有自动关联的旧候选纯函数（统计不再写边） |
 | `lib/auto-link/` / `scripts/rebuild-auto-links.mjs` | 确定性判定（confirmed 实体提及 / 字段证据）、suppression、候选队列与旧实体分级；迁移脚本（dry-run/apply，apply 先备份） |
 | `lib/freshness.js` / `lib/salient-wake.js` | 时间敏感信号的只读判定（喂 `<memory-freshness>` 提示）；用宿主 `ctx.schedule` 排「到点唤醒」一次性任务（默认关闭） |
-| `lib/remote-summary.js` | 远程摘要 |
 
 ## 附录 B · 一次注入的调用链（原 §2.2）
 
@@ -552,8 +551,9 @@ agent/pre-step（source.kind=user, decision=enter, 每回合第一步）
 ├─ state.json               设置 + 文件夹策略 + 会话绑定（记账字段可合并写）
 ├─ index/<libId>.json       私有记忆全文（唯一真相源，同步落盘）
 ├─ index/global.json        全局记忆
-├─ engine/<version>/venv    + current.json + history.json
-├─ libraries/<libId>.sqlite3  仅 api 后端的向量层（加速，不是真相）
+├─ memu-unified.sqlite3     JSON 索引的增量镜像 + FTS5 预筛（不替代 JSON 真相源）
+├─ libraries/<libId>.sqlite3  按库向量 BLOB（加速层，不是真相）
+├─ engine/<version>/        旧 Python 引擎遗留目录（只识别/手动清理）
 ├─ prompts/                 用户覆盖 + manifest.json（变体 <name>.<domain>.md）
 └─ downloads/ logs/ backups/
 ```
@@ -604,14 +604,16 @@ section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **�
 3. **记忆规则与动态记忆都走 plugin 消息**：当前版本不再注册 system prompt 段；静态 guide 在回合首步以 `<memory-guide rules="…">` 投放（`rulesKey` 处理切域/改稿/压缩丢失），动态记忆走独立 plugin 消息，保护 KV cache 并让注入可折叠。
 4. **不每步注入**：普通回合首步注入，记忆块紧跟人类消息之后；长工具回合只在出现尚未处理的真实人类消息批次时追加一次，另有受控的「回合中途补充召回」（默认每回合 ≤2 次、独立子上限并服从同 turn 总额，见 `docs/memory-semantics.md` §8.4）。工具日志、心跳不算人类消息。
 5. **不自动删除记忆**：永久记忆移出 = 边缘化；删库必须显式确认；删会话默认只解绑。
-6. **Python 不装进系统解释器 / 用户 site-packages**，只装 `engine/<version>/venv`，且 venv 里不留 pip（`--without-pip` 建，再用基础 Python 的 `pip --python` 指进去装）。
-7. **不自动追最新 MemU**：只装声明版本，升级走新 venv + smoke + 切换 + 保留旧版。
+6. **内置引擎为 `node:sqlite`，不再安装或调用 Python 引擎**：向量计算走本地 ONNX worker（`onnxruntime-node`）或远程 HTTP `/embeddings`；禁止重新引入 Python venv / uv 自动安装链。
+7. **不自动删除旧环境文件**：遗留 Python venv / uv 只经引擎页旧环境卡片的预览 + 二次确认手动清理；升级与启动路径绝不自动删除，也绝不触碰当前向量运行时目录（`downloads/embeddings` 或 `vector-profile` 扫描到的运行时）。
 8. **不碰共享 `/api`**：RPC 只走 `/dsh-memu-memory` 前缀（`webServer.register` + `connection.requestRejection`）。
 9. **日志与提示词里不放 API key。**
 10. **注入失败 fail-open，但必须留可观测信号。** 抛错不许改变宿主的 turn 错误语义（吞掉是允许的），代价是真实故障一起被吞：`inject.js` 若把 pre-step 的 `agent` 当 `exec` 传给 `buildRecall`（正确形状 `{ agent }`，§6.3），`no bound session` 就只被空 catch 吃掉——**每回合召回静默失效、只剩锚点、日志一个字都没有**。所以 fail-open 必配 `logger.warn` + binding 上的 `lastRecallError`（侧边栏可见），单测断言**召回到的 id**，不能只断言「消息插进去了」。**不能靠「没报错就是好了」。**
 11. **跑批与复测的输出一律重定向文件**（`> logs/x.log 2>&1`），禁用 `| tail` 管道——管道只留尾巴，故障段不可回查。清理宿主数据必须先确认宿主进程完全退出（活宿主的内存态会回写覆盖清理结果）。
 12. **整理快照必须做持久日志交叉核对**：`captureSessionSnapshot` 的活视图（observeSession/readSession）落后于持久日志时，用 `sessionPersistence` + `readColdSessionLog` 冷读并取更长的日志（source `persisted-ahead`）；只信活视图 = 外部追加不可见 → 快照冻结/整理洪水。`host`/`custom` 模型模式也不得探测父会话 route（resume 会把父会话钉成活视图）。成因链与排错路线 → §3.29。
 13. **整理 worker 工具面与租约口径（2026-11-15）**：link 两件（`memu_private_link` / `memu_private_link_suggest`）挂回 worker 写面——auto-link 的不确定候选本来就是留给整理回合逐条裁决的，裁掉它们让「模型不做 link 维护」成了结构性缺口；裁决步骤与触发时机写进任务书 `buildWorkerBrief`，工具描述同步加触发时机行，但 `prompts/private-consolidation*.md` 的共享正文**故意不写工具名**（与远程 JSON 路径共用，`tests/prompts.test.mjs` 有 doesNotMatch 守卫）。整理窗 `CONSOLIDATION_WINDOW_EVENTS` 500（重试窗减半到 250），`CONSOLIDATION_WAIT_POLICY` 下限与封顶齐平为 600s——预算恒为 600s，慢推理模型靠加时长而非砍窗；剩余区间留在 pending 由游标推进。整理租约 `beginJob` 的 `leaseMs` 跟随本次预算 +90s 余量，不再固定 15 分钟——走不到超时路径就死的任务（插件重启 / fork 被外力杀）不调 `failJob`，固定长租约让该会话重试一直撞 lease-held；每次整理请求开头 `recoverStaleJobs` 回收过期租约，最迟真死后 ~90s 自愈。召回 no-database（库的向量库不在当前代际 databases 里）是持久状态，`managedRecall` 静默降级 local-only + vector 域诊断记录，不再进 errors 教模型无谓重试。`childEnvironment` 凭据剥离按意图泛化：`*_API_KEY` / `API_KEY` 一律不进 worker 环境，厂商前缀清单追不完（`glm_` 曾漏）。向量代际缺库自动探测：索引非空但不在当前代际 databases 里的私有库 → `getLocalVectorState` 的 `missingLibraries` 显式提示，召回降级分支动态 import 触发 `maybeAutoRebuildVectorGeneration` 每代际自动 force 重建 ≤2 次（幂等护栏：未激活/迁移在途/已在跑/试过 2 次都跳过），把缺库索引补进向量库——静默降级治标，自动追平治本。成因与守卫 → §3.32。
+14. **发布版本号必须紧跟 git tag**：当前最新 tag 为 `vX.Y.Z` 时，下一个发布只能是 `X.Y.(Z+1)`，禁止跳号；一个发布对应一个 tag 与一条 CHANGELOG 条目，**绝不把多个提交拆成多个版本连续发布**，也不擅自补写未发布版本的历史条目。推送前核对 `package.json` / `package-lock.json` / `README` / `README.zh` / `CHANGELOG` 版本一致（→ `docs/contributing.md` §10）。
+15. **新旧插件升级兼容**：旧数据目录（无新 `state.json` 时沿用 `~/.dsh/dsh-memu`）与旧 `/dsh-memu` 路由继续兼容；旧 `state.json` 缺设置键按 `DEFAULT_SETTINGS` 合并，旧索引缺字段按中性默认值、绝不历史回填；`visibility: 'session'` 读取归一化为 `shared` 并幂等迁移，保留 `context` 边界；旧 lexicon pending、旧全局证据、旧关系快照、旧 `quoteSpan.textHash` 均中性兼容；向量 profile 仅身份不变时接受 metadata drift，身份变化必须重建；不得自动升级/删除旧 MemU venv；每次升级/改持久化字段必读并更新 `docs/plugin-upgrade-compat.md`，并跑 `tests/legacy-upgrade-compat.test.mjs` 与全量验证。
 
 ---
 
@@ -701,13 +703,11 @@ section 的 `text(context)` 能拿到 `context.agent`，所以 system prompt **�
 
 **守卫**：`tests/injection-dedupe.test.mjs`（记忆消息先被接纳、人类消息事件后到，下一步不得再投第二个记忆块；未接纳的提案也不重投）。该用例把 `dedupeTurns` 设为 0——默认 16 会把第二次召回吃空，把「投了两次」伪装成「第二次 0 条」，缺陷就测不出来。把 `markInjectedRefs` 改回无条件删标记，断言 `the next step must not add a second memory block` 立即变红。
 
-### 3.31 macOS 一键安装引擎失败：dlopen 报「different Team IDs」（引擎安装 → macOS 签名校验）
+### 3.31 旧版 macOS Python 引擎的 dlopen 签名错（已退役）
 
-**症状**：mac 上一键安装 MemU 引擎，安装日志里 `import memu` 在 `import pydantic_core` 处崩：`dlopen(..._pydantic_core.cpython-312-darwin.so): code signature ... not valid for use in process: mapping process and mapped file (non-platform) have different Team IDs`，最终 `no Python candidate could install MemU`。事后按网上教程想去 `engine/0.11.0b3/` 手动 codesign，却发现目录是空的。
+**历史症状**：旧版一键安装 MemU 引擎时，受管 Python 与自带 runtime 的 hardened runtime 签名导致 PyPI wheel 中的 `pydantic_core` 动态库在 macOS 被拒载；旧修法是对 venv 内解释器做 ad-hoc 重签。
 
-**落点，可能的原因**：uv 受管 Python 与 DSH 自带 runtime 都是 python-build-standalone 构建，macOS 上带 **Developer ID 签名 + hardened runtime**；macOS 库校验因此拒绝加载 PyPI wheel 里 ad-hoc 签名的 `.so`——pydantic_core 是纯二进制扩展，必撞。修复对象不是 `.so` 而是解释器本身：`codesign --force --sign -` 重签会同时去掉 hardened runtime 标志，之后所有 wheel 都能加载（Homebrew / python.org 官方安装器没有这个签名组合，所以多数 mac 用户遇不到）。**空目录是正常现象**：verify 失败后 `installEngine` 会清掉失败的 tmp venv（`cleanupDir`），所以“到那个目录里 codesign”无从下手，只能靠插件自己修。修法：`installEngine` / `switchEngineVersion` / `ensureEngine` 的 verify 统一走 `verifyEngineRepaired`——错误文本命中 `isMacOSLibraryValidationError` 时，对 venv 解释器的 realpath 做 ad-hoc 重签并重试一次；`ensureManagedPython` 对自己的受管解释器装完即主动重签（是插件下载的产物，随便签）。所有候选都失败时，错误末尾带用户侧旁路提示：`DSH_MEMU_PYTHON` 指向 Homebrew/官方 Python。
-
-**守卫**：`tests/engine.test.mjs` 的 `the macOS library-validation dlopen error is recognized for the signing repair`（issue #1 原文错误命中、普通 ImportError 不误触发重签）；真机验收项：mac + 受管 Python 安装成功，install.log 里出现 `re-signing interpreter ad-hoc` 一行。
+**当前处理**：该安装链已随 Python 引擎一起退役，当前版本不含 `lib/engine.js`、`lib/managed-runtime.js` 或对应的 macOS 重签逻辑，也不会再下载 Python/venv。升级后若 `engine/` 还留有旧版本目录，按 §3.49 的旧环境卡片流程预览并二次确认清理；不要手工修改当前 `node:sqlite` 运行时。
 
 ### 3.32 2026-11-15 联合扫雷：link 断链、整理超时、租约卡死、召回常驻错误（四族）
 
@@ -742,16 +742,13 @@ local-only + vector 域诊断记录，不再进 errors；该库向量生成入�
 + `maybeAutoRebuildVectorGeneration()`（向量已启用且无迁移在途时自动 `switchLocalVectorProfile({force:true})`；
 每代际 ≤2 次、进程内并发闸、失败记 vector 域诊断）。触发点：managedRecall 的 no-database 降级分支（动态 import 防模块环）。
 显式出口：`memu_status` 增 `vector_missing:` 行、`getLocalVectorState().vector.missingLibraries` 给 WebUI/RPC。
-守卫：`tests/vector-missing-libraries.test.mjs`（探测语义/护栏分支/worker link 面）。
+守卫：`tests/managed-memory.test.mjs`（缺库判定、静默降级与自动追平调用面）。
 **S5 childEnvironment 凭据剥离按名单追**：厂商前缀清单漏 `glm_` 等新厂商——按意图泛化为
 `*_API_KEY` / `API_KEY` 一律不进 worker 环境（`lib/local-embedding-manager.js`）。
 
-**契约测试同步**：worker 工具清单断言（consolidation-fork.test.mjs ×9）、brief 教学契约
-（consolidation-snapshot.test.mjs：link_suggest 从 doesNotMatch 改为 match——旧断言是
-"被裁掉时代"的遗迹）、`RUNTIME_STATE` 行号契约（binding-diagnostics：inFlight 982→986）。
-**教训**：改 private.js 行号后要同步 `binding-diagnostics.js` 的行号契约；改工具面后先
-grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0 fail / 2 skipped
-（2026-11-15 快照）+ `npm run check` 全过。
+**契约测试同步**：worker 工具清单断言（`tests/consolidation-fork.test.mjs` ×9）与 brief 教学契约
+（`tests/consolidation-snapshot.test.mjs`：`link_suggest` 从 `doesNotMatch` 改为 `match`）需要一起更新。
+改工具面后先搜测试里的硬编码清单，以当次 `npm test` 与 `npm run check` 的退出码为准。
 
 ### 3.33 同一会话整理连续失败后每 5 分钟「snapshot-failed-too-many」循环（2026-11-15）
 
@@ -895,7 +892,7 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 | 整理 84 次 `lease could not be persisted` | `consolidation.json.lock` 是 0 字节（写锁时崩在 `writeFileSync` 之前），旧 `withFileLock` 把锁内容当 pid，`Number('')===0` 永远进不了清理分支 → 每次都等到超时 | `DSH_MEMU_STORE_BUSY` | `release-stale-locks` |
 
 **现在**：
-- **诊断页**：设置 → 诊断（`#/settings/diagnostics`），或独立 WebUI 的「诊断」。上半张是**环境自检**（数据目录可写 / 遗留锁 / 引擎 python / 向量 profile 摘要 / 向量运行时 / 模型目录 / embedding worker），每项给状态、证据、怎么办，能自动修的给按钮、破坏性的标"需手动"；下半张是**诊断记录**，按 level 与关键词过滤，`detail` 里是结构化证据（脱敏后的 stderr 尾巴、路径、changedFields），可整页复制。
+- **诊断页**：设置 → 诊断（`#/settings/diagnostics`），或独立 WebUI 的「诊断」。上半张是**环境自检**（数据目录可写 / 遗留锁 / 内置 `node:sqlite` + FTS5 / 旧引擎元数据 / 向量 profile 摘要 / 向量运行时 / 模型目录 / embedding worker），每项给状态、证据、怎么办，能自动修的给按钮、破坏性的标"需手动"；下半张是**诊断记录**，按 level 与关键词过滤，`detail` 里是结构化证据（脱敏后的 stderr 尾巴、路径、changedFields），可整页复制。
 - **主页启动弹窗**：启动引导自检发现 error/warn 级问题时，主页顶部弹一张卡（最多 4 条，按 code 汇总"×N"）。点"稍后"或"打开诊断"都会 `acknowledgeDiagnostics`，**同一问题不再天天弹**，只有再次发生（count 增长）才重新提醒。
 - **启动自动修复**：`autoInstallEngine` 打开时，启动 6 秒后跑一次自检，只自动执行**安全且幂等**的三件事（清遗弃锁 / 重签摘要 / 重指运行时目录）；重建索引、重装运行时/模型/引擎一律留手动入口——它们会动用户数据或几十 MB 下载，不该静默发生。
 - **落盘位置**：`~/.dsh/dsh-memu-memory/diagnostics/events.jsonl`，内存和原子替换的磁盘快照均最多 100 条，不再保留 `events.1.jsonl`。插件启动或下一次写入时裁剪旧记录并清理旧轮转文件；单纯读取报告不改文件。同一 `(scope, code, message)` 60 秒内合并 `count`，同时保存最新 detail、上下文及时间并移到最新位置；维修动作无论成功失败都记 `MEMU_DIAGNOSTIC_REPAIRED` / `MEMU_DIAGNOSTIC_REPAIR_FAILED`。
@@ -904,7 +901,7 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **事故诊断补充（2026-12-06）**：固定技术签名（例如 `session header agentPreset must be a string`、`RT_*`）只保留匹配的固定片段，不放行其后的外部正文；未知短异常同样可能含用户内容，仍隐藏正文，但保留 name/code/status、messageLength 与实际捕获的调用位置。旧 binding 字符串没有原始栈，报告的 stack 必须为 null，不能在导出时 new Error 伪造。token 观测的重复窗口单独延长为 24 小时，累计 count 并更新最新回合数据，故障记录仍用 60 秒窗口，总量仍为最近 100 条。宿主身份仅认运行入口的 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-desktop-host` 包祖先，包含限大小、只读的 ASAR 元数据；无法证明时保持 unknown，不扫描 profile 的安装副本猜版本。
 
-`RT_COMPACTION_REQUIRED` 是增量段上限的常规重建请求，服务内按 info 记一次，成功重建后复位；shadow 与 on 都会排队。`queuedRebuilds / startedBuilds / skippedBuilds / builds / failedBuilds / lastRebuildAt / lastRebuildError` 区分排队、执行和结果；均为当前进程观测，不能用重启后的 0 推断历史从未成功。退避期间的新请求保留在队列，到期后自动运行；手动重建成功会移除同库尚未开始的重复任务。支持报告里的 worker degraded 还可能来自持久化 `lastSleepError`，不能单凭旧 RT 告警推断降级来源。守卫：`tests/rt-index-integration.test.mjs` 段满后台重建与实际召回 ID；`tests/diagnostic-report.test.mjs` 的 ASAR、身份、原始栈及隐私守卫。
+旧的 RT 持久索引与增量段告警已退役；诊断列表里遗留的历史 `RT_*` 条目只作历史记录，不会再触发生成或重建。当前索引诊断以 JSON 真相源、SQLite 镜像与 FTS5 预筛、向量代际缺失为准：`memu_status` 的 `vector_missing:` 行和 `getLocalVectorState().vector.missingLibraries` 会列出需要重建的库，自动追平最多每代际两次；守卫：`tests/sqlite-store.test.mjs`、`tests/managed-memory.test.mjs`，以及 `tests/diagnostic-report.test.mjs` 的 ASAR、身份、原始栈及隐私守卫。
 
 **自己查的顺序**：先看诊断页环境自检的红项（它们决定"能不能修"），再看诊断记录里最新一条的 `detail`——`stderrTail` / `changedFields` / `busy.owner`+`busy.ageMs` 通常直接点名坏在哪。锁类问题不要手动删 `*.lock`：诊断页的「释放遗留锁」会先核对 pid 是否还活着、锁是否超过 60 秒，只清能证明是遗弃的（手动删可能拆掉另一个插件副本正在用的事务）。
 
@@ -954,19 +951,13 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **守卫** `tests/short-term.test.mjs`、`tests/stale-maintenance.test.mjs`、`tests/reminder-fairness.test.mjs` 覆盖回顾资格、未结案保护、归档和两种提醒节奏。
 
-### 3.49 引擎安装卡在 installing 几天不动（current=none）
+### 3.49 内置引擎探测失败 / 旧引擎安装残留（current 为空或 installing）
 
-**症状**：引擎长期停在 installing、current 为空，语义召回降级为关键词，重启后仍未恢复。检查安装锁、进程状态与最近更新时间。
+**症状**：升级后仍看到旧的 `installing` / `current=none` 提示或残留 `engine/<version>/venv`；或内置引擎探测报 `node:sqlite`/FTS5 不可用。内置引擎本身不需要安装步骤。
 
-**落点**：安装进程被杀（宿主重启、断电、任务管理器结束进程）时，`state.json` 永久停在 `installing`——没有 error、没有 `current.json`、`venv.tmp-*` 残骸留在版本目录里。`engineStatus` 的判据是 `current ? 'ready' : state.status || 'idle'`，于是界面只能反复显示 "installing"，没有任何「它其实已经死了」的信号。
+**落点与处理**：当前 `engineStatus()` 只报告 `node:sqlite` + FTS5 探测结果，不再读取旧 `state.json` 的 `installing` 作为当前引擎状态。内置探测失败时核对 Node 版本、运行进程和 `probeBuiltinSqlite()` 错误；损坏的遗留 `engine/current.json` / `state.json` 会在 `ensureEngine({force:true})` 时改名隔离为 `*.repaired-*`，保留原目录便于核对。该修复只处理位于受信 `engine/` 真实目录内的普通文件；`engine/` 本身是符号链接或 junction 时跳过。旧 Python/uv 目录（`engine/<version>/venv`、`engine/runtime/uv`、`engine/runtime/python`）只能经 DSH 主界面或引擎页旧环境卡片的预览 + 二次确认清理；清理令牌一次性、五分钟过期，候选与删除前都会校验真实路径，**不自动执行**，绝不触碰 `downloads/runtime` 或 `downloads/embeddings`。
 
-**现在（1.4.1 起）**：`engineStatus()` 与 `ensureEngine()` 都先跑 `reconcileInterruptedInstall()`。三条判据同时成立才收尾：`status === 'installing'`、本进程没有持锁且 `install.lock` 不存在、`updatedAt` 超过 30 分钟没变（与 `acquireLock` 的过期锁阈值同一个数）。收尾动作：落成 `failed` + `step=interrupted` + 可读原因（中文，带卡住步骤与分钟数），并删除 `venv.tmp-*` 残骸——**只删 tmp，绝不碰正式 `venv-*`**（那可能正是 `current.json` 指向的可用引擎）。收尾后重装从干净状态开始。
-
-**怎么确认**：`engine/state.json` 的 `status` / `step` / `error`；`logs/install.log` 最后一行是否停在 `Installing collected packages`（那就是 pip 中途被杀的现场）；`engine/<version>/venv.tmp-*` 是否还在。
-
-**应急恢复**：若不想等重装，可复用另一个 home 已装好的 venv——把 `engine/<版本>/venv-*` 整目录复制过来，写 `current.json`（`version` / `venv` / `python` / `commands`），再把 `state.json` 置 `ready`，最后用 `verifyEngine(current.python, { expectedVersion })` 验证。注意两个 home 用的 Python 可能不同（受管运行时 3.12.14 vs 系统 Python），`requirements.lock` 的实测基准是 **3.12.14**。
-
-**守卫**：`tests/engine.test.mjs` 四条用例 —— 死安装被收尾成 `failed` 且 tmp 被清理（同时断言正式 venv 不被误删）、新鲜安装不被误判、持锁时不收尾、`ready` 引擎不被降级。
+**守卫**：`tests/sqlite-store.test.mjs`（内置 SQLite/FTS5 探测）、`tests/environment-check.test.mjs`（损坏元数据诊断与手动修复边界）、`tests/legacy-runtime-cleanup.test.mjs`（候选范围、二次确认、单次令牌、不碰活动运行时）。
 
 ### 3.50 侧栏「使用私有记忆 / 使用全局记忆」关掉没效果（刷新又变回开，对话照样注入）
 
@@ -1004,7 +995,7 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 **现在（1.4.3 起）**：①`visibleToSession` 接受可选第三参 `binding`，调用方把已有的 binding 传进来（仅在 `sessionIdOf(exec) === memorySessionId(exec)` 时复用，consolidation fork 经 `memoryOwnerSessionId` 读的那条不顶替）；②附件预览空附件早退；③库名提到来源层查一次；④深校验按「文件 size + mtime + 记录 sha256」指纹缓存，磁盘改过就重算；⑤`getLocalVectorState` 1.5s TTL，安装/切换/回滚/运行时安装立即失效，有任务在跑不缓存；⑥记忆墙当前首批 100 张、其余按 300 追加，侧栏默认预览 60 条，完整计数不截断。
 
-**P1 大库诊断**：纯读改用共享冻结索引，词法正文修订在冷载/写入计算，衰减只缓存派生值。`getState.recallCache.caches` 提供 index / lexicalCorpus / recall 的估算 bytes、maxBytes、TTL、驱逐与 oversized；不含正文，bytes 不等于 RSS。单索引超预算会拒收并在后续反复冷载，不能用热只读 API 的小延迟推断 browseWall/getGraph 达标。`DSH_MEMU_INDEX_COW=0` 可回退快照行为；复现命令、1k–100k 实测及未测范围见 `docs/scale-performance.md`，守卫见 `tests/index-read-view.test.mjs`、`tests/scale-bench.test.mjs`。
+**大库诊断**：纯读改用共享冻结索引，词法正文修订在冷载/写入计算，衰减只缓存派生值。`getState.recallCache.caches` 提供 index / lexicalCorpus / recall 的估算 bytes、maxBytes、TTL、驱逐与 oversized；不含正文，bytes 不等于 RSS。单索引超预算会拒收并在后续反复冷载，不能用热只读 API 的小延迟推断 browseWall/getGraph 达标。`DSH_MEMU_INDEX_COW=0` 可回退快照行为；复现命令、1k–100k 实测及未测范围见 `docs/scale-performance.md`，守卫见 `tests/index-read-view.test.mjs`、`tests/scale-bench.test.mjs`。
 
 **归档/删除与首屏的重复开销（2026-12-02）**：侧栏曾先复制并投影全部可见正文，再截取 120 条；关闭域隔离时还会等第二次列表 RPC。现在复用只读分页目录及完整授权计数，只展开当前页，并明确已解析会话作用域。归档锁内只复制目标条目，重复归档不重写索引；记忆墙 `updateMemory` 只改 `status=archived` 时同样不再提交向量，但保留编辑路径的复核、修订、作用域门和写队列。附件对账与删除后的孤儿实体检查改读冻结视图，不重复克隆正文；图片共享/归档引用与 pending 清理意图不变。
 
@@ -1034,7 +1025,7 @@ grep tests 里的硬编码清单。守卫：全量 `npm test` 1676/1674 pass / 0
 
 ### 3.53 逾期约定长期挂着、同块图片引用重复或预算省略后失踪
 
-定位链路：cycle.runMaintenancePass → maintenance-ledger → sourceEvidence → tool-free review → 逐项证据/内容与父作用域版本验收 → privateUpdate → 回读/intent恢复。memu_status的maintenance行显示当前绑定库pending/deferred/blocked/retry及原因；缺证据不是已兑现。历史审计先运行 scripts/audit-memory-lifecycle.mjs --help，明确指定home，仅读不写。
+定位链路：`cycle.runMaintenancePass` → `maintenance-ledger` → `sourceEvidence` → tool-free review → 逐项证据/内容与父作用域版本验收 → `privateUpdate` → 回读/intent 恢复。`memu_status` 的 `maintenance` 行显示当前绑定库 `pending` / `deferred` / `blocked` / `retry` 及原因；缺证据不是已兑现。历史核对先看 `logs/activity.jsonl` 的维护记录与诊断页导出的支持报告，按明确的数据目录只读核对；当前仓库没有独立的生命周期审计脚本。
 
 **活动日志判读（2026-12-02）**：`reason: commitment-overdue` 是入队原因，不是复查受阻的原因。新的「维护复查」活动同时带 `blockedReason`、`reviewResult`、`nextReviewAt` 与 `retryAt`，例如 `read-only-restriction-unproven` 表示不能证明子代理的空工具限制已安装，`no-inherited-route` 表示没有可继承的模型路由。原日志只显示 `blocked` 时，不能据此反推具体宿主故障；查当前库的 maintenance 状态或等待下一次带原因的记录。`deferred` 的细分结果区分没有证据与证据未变；按持久化时间退避，不会标成已完成，也不因每次扫描重建子代理。日志不记录源对话或模型异常正文。
 
@@ -1164,22 +1155,21 @@ MemU 1.5.1 会在当前回调中核对授权范围、会话、消息与批次编
 
 **症状**：底层记忆库、引擎和向量都正常，但诊断报告长期 `workers=degraded`；`state.json` 里大量 `lastSleepError` 属于已标记 `sessionGone` 的旧会话或 `memoryOwnerSessionId` 的内部子会话；`rpc=degraded` 却只在诊断环底部看到数天前旧插件版本的 RPC 错误；实体复核给大量旧会话留下 `lastAnchorReviewError=observe-failed` 并约每小时重试；修复思考强度拒绝后仍偶发 `MAINTENANCE_REVIEW_FAILED` 的 parse 阶段 `SyntaxError`（栈在 `maintenance-review.js` 的 `JSON.parse`）。
 
-**落点与修复**：`cycle.js` 的 `sessionGone` 分支改为清空 `lastSleepError`，`environment-check.js reportState` 不再把 `sessionGone` 或内部 worker 绑定的旧错误/旧 epoch 计入健康；`inbound.js` 在复活已删绑定时清掉这些旧字段。`state.js isInternalSessionBinding` 同时识别显式 `consolidationFork`、`memoryOwnerSessionId` 和内部 id 前缀，睡眠、自动提炼、实体复核、维护候选均据此过滤丢失 flag 的旧 fork。`auto-link/review.js` 对快照的 session-not-found 标记 `sessionGone` 并清除重试/错误字段；临时租约失败仍按小时退避。`maintenance-review.js parseMaintenanceReview` 容忍围栏和前后说明，并在同一个超时预算内对非法 schema/JSON 重试一次格式纠正；第二次仍失败才保留原诊断。`collectDiagnosticReport` 的 RPC 健康只按最近 24 小时内的 `RPC_HANDLER_FAILED` 降级，旧记录保留在诊断列表并计入 `historicalFailures`。`cycle.js` 的禁用库判定改用 `effectiveScope`，跳过并清理旧的策略错误，不再把“私有记忆已禁用”记为整理失败。
+**落点与修复**：`cycle.js` 的 `sessionGone` 分支改为清空 `lastSleepError`，`environment-check.js reportState` 不再把 `sessionGone` 或内部 worker 绑定的旧错误/旧 epoch 计入健康；`inbound.js` 在复活已删绑定时清掉这些旧字段。`state.js isInternalSessionBinding` 同时识别显式 `consolidationFork`、`memoryOwnerSessionId` 和内部 id 前缀，睡眠、自动提炼、实体复核、维护候选均据此过滤丢失 flag 的旧 fork。`auto-link/review.js` 对快照的 session-not-found 标记 `sessionGone` 并清除重试/错误字段；临时租约失败仍按小时退避。`maintenance-review.js parseMaintenanceReview` 容忍围栏和前后说明，并在同一个超时预算内对非法 schema/JSON 重试一次格式纠正；第二次仍失败才保留原诊断。`collectDiagnosticReport` 的 RPC 健康只按**当前运行插件版本、当前 RPC 实现指纹与最近 24 小时**内可归因的 `RPC_HANDLER_FAILED` 降级；旧版本、同版本号的旧构建、无构建凭据、无版本与过期记录保留在诊断列表，并计入 `historicalFailures` / `otherVersionFailures` / `unattributedFailures` / `expiredFailures`，因此重新发布同一版本号也不会继承旧本地构建的误报。`cycle.js` 的禁用库判定改用 `effectiveScope`，跳过并清理旧的策略错误，不再把“私有记忆已禁用”记为整理失败。
 
-**守卫**：`tests/cycle.test.mjs` 覆盖已删会话不保留错误、文件夹禁用策略清理旧错；`tests/anchor-review.test.mjs` 与 `tests/entity-review.test.mjs` 覆盖遗留内部 worker 过滤、快照 not-found 退役与临时失败退避；`tests/diagnostic-report.test.mjs` 覆盖已删/内部绑定不顶住 workers 健康；`tests/diagnostic-wiring.test.mjs` 覆盖超过 24 小时的 RPC 错误不降级但仍保留；`tests/maintenance.test.mjs` 覆盖围栏/前后说明解析和畸形首次回复的单次纠错成功。`tests/binding-diagnostics.test.mjs` 固化新增代码后的运行时状态行号。
+**守卫**：`tests/cycle.test.mjs` 覆盖已删会话不保留错误、文件夹禁用策略清理旧错；`tests/anchor-review.test.mjs` 与 `tests/entity-review.test.mjs` 覆盖遗留内部 worker 过滤、快照 not-found 退役与临时失败退避；`tests/diagnostic-report.test.mjs` 覆盖已删/内部绑定不顶住 workers 健康；`tests/environment-check.test.mjs` 覆盖当前版本、当前实现指纹与 24 小时窗口归因；`tests/diagnostic-wiring.test.mjs` 覆盖当前构建近期 RPC 错误降级、过期错误不降级但仍保留；`tests/maintenance.test.mjs` 覆盖围栏/前后说明解析和畸形首次回复的单次纠错成功。
 
-**用户侧**：新版本加载后，旧已删会话与遗留内部 worker 的计数不再使 `workers` 变黄；真实仍在活动会话上的 `lastSleepError` 和最近 24 小时 RPC 故障仍会如实报告。旧 `lastRecallError` 与过时 RPC 记录仍可在诊断列表中查看，不等于当前召回/通信失败。
+**用户侧**：新版本加载后，旧已删会话与遗留内部 worker 的计数不再使 `workers` 变黄；真实仍在活动会话上的 `lastSleepError` 和当前实现最近 24 小时的 RPC 故障仍会如实报告。旧 `lastRecallError`、旧版本、同版本号的旧构建或过时 RPC 记录仍可在诊断列表中查看，不等于当前召回/通信失败。
 
 ### 3.63 记忆能力增强（1.6.0）常见症状与守卫
 
 - **证据目录不增长 / 时间线没有原话**：先确认会话已绑定私库且 `evidenceEnabled !== false`；只有宿主已准入的原生 `user/message`（`source.kind === 'user'` 且通过 `integrationHumanAllowed`）、assistant 文本与 `tool/result` 文本会入库，插件注入消息与合成上下文按设计不入证据。写入失败 fail-open，诊断码 `EVIDENCE_APPEND_FAILED`，不阻断聊天。
 - **工作集块没出现**：普通回合不注入是修复后的正常行为，只在压缩/重建触发 `reinjectPending` 时补齐；首轮或证据层无历史时也为空；必须已有本会话已持久化的先前 user/assistant 证据且排除本步 decision 消息后仍有内容；预算不足或开关 `workingSetEnabled=false` 也省略；异常留 `WORKING_SET_FAILED` 诊断，不影响锚点/召回。
-- **发送前守护没拦截 / 误拦**：确认宿主公开了 `tools/pre-execute` 或 `ctx.tools.guard`（缺失会警告并禁用；两者都有时都会注册，同一调用只判定一次）；工具名需被识别（默认含 `qq_send`/`send_message` 等，可用 `outboundGuardTools` 追加）。默认只对受限记忆（secret/never_say/only_if_asked/带第三方 context）的近逐字覆盖拦截；同作用域普通对话证据绝不自动当秘密源，`outboundGuardEvidence` 默认关且开启也只检查带受限/隐藏/保密标记的证据。受众被账本证明已知则放行；拒绝理由固定不含秘密，审计只记分数/决策；异常 fail-open，公开渠道模型复核失败按配置 fail-closed。
+- **发送前守护没拦截 / 误拦**：确认宿主公开了 `tools/pre-execute` 或 `ctx.tools.guard`（缺失会警告并禁用；两者都有时都会注册，同一调用只判定一次）；工具名需被识别（默认含 `qq_send`/`send_message` 等，可用 `outboundGuardTools` 追加）。默认只对受限记忆（`secret` / `never_say` / `only_if_asked` / 带第三方 context）的近逐字覆盖拦截；同作用域普通对话证据绝不自动当秘密源，`outboundGuardEvidence` 默认关且开启也只检查带受限/隐藏/保密标记的证据。受众被账本证明已知则放行；拒绝理由固定不含秘密，审计只记分数/决策。当前实现为零模型检查，不做模型复核；两条接入路径命中同一 execution 时去重，异常 fail-open。
 - **时间线返回 MEMORY_CHANGED**：翻页期间库索引或证据清单变化，游标 revision 失效，从第一页重读；`action:"timeline"` 的骨架不含正文，展开用精确 id 读取或 `action:"evidence"`。
 - **写入被拒 QUOTE_NOT_FOUND / ASSISTANT_ECHO_REJECTED**：证据层已有本会话记录时，引用片段必须能在证据原文归一化匹配，匹配范围是新近 2,000 条而非最旧一页；助手消息不能记成用户事实，改用 `source=assistant_said`/`inferred`。外部工具回合污点导致 `source_kind` 降为 `inferred` 时，需用户同/下一回合明确确认才可记 `user_said`；`memu_private_recall` 等只读记忆查询，以及已核实全部来自用户逐字原话的引用，不会被该污点降级。旧库/无证据记录时这些证据项保持中性。
 - **派生摘要不注入**：证据被归档/隐藏/删除/取代/过期或上下文/披露收紧后，关系快照读取会重算并回退有效旧版或隐藏；`stale=true` / `injectable=false` 的条目退出召回与注入。正文与历史不会被删除。
 - **软淡化没有生效**：`retentionSoftFade` 默认 false；开启后仅到期 short_term 且非未结承诺/开放事项会变 `faded`，不参与自动注入/锚点，显式高相关只在末尾并标「已淡化」；晋升/再激活恢复 active。
-- **即时信号没有调用模型**：`quickSignalsEnabled` 默认 false；开启后还需集成层通过 `setQuickSignalsModelCall` 注入模型 runner；未注入会以 `model-unavailable` 跳过。预算/间隔/每分钟/每日上限跳过时保留队列，模型超时/非法输出无操作；标注只写 `quick-signals/` 侧车，不创建记忆。
 
 ### 3.64 复核费用、未选对话默认全开、入站队列满、外发误拦与诊断红点（1.6.1）
 
@@ -1190,10 +1180,32 @@ MemU 1.5.1 会在当前回调中核对授权范围、会话、消息与批次编
 - 未选对话默认关闭：`newSessionDefault` 默认 `off`，`ensureSession` 首次绑定就写两层 false（库仍按文件夹策略挂载）；询问弹窗默认卡为「关闭」，且弹窗一发出先写 `source:'default-off'`——这条写入**不留下 `chosen` 凭据**，避免顶掉「不再询问时的默认范围」；无当前对话时记忆面板显示空态而不是骨架屏或全量记忆。测试基线由 `tests/loader-register.mjs` 的 `DSH_MEMU_TEST_DEFAULT_SCOPE=both` 拨回，生产默认仍是 off。
 - 入站队列死锁：`injectForStep` 在 `admissionFor` 为 null 时直接返回，但这一步之前已把原生消息写进 journal；`finishInbound` 只在注入路径调用且只放行 `nativeAdmitted` 的条目，于是队列只进不出。新增 `settleNativeInbound`，在两条「关闭」早退分支把 `host.user` 条目按已读入 `seen` 结算，外部 producer 保持原重试语义。
 - 手机壳样式：窄屏 `.dshm-nav` 吸顶底从 `color-mix(--dsw-alias-bg-base 96%)` 改为 `transparent`（标签胶囊自带底色）；`.dshm-brand-tile` 不再铺 `brand-primary`，图标加载失败时隐藏破图占位（宿主侧栏没有 `ui-assets` 路由）。
-- 外发守护：`classifyOutboundTool` 的渠道由两档改三档 `public | group | non-public`，`isGroup` 不再并进 public（否则跳过受众已知放行、并把群发交给公开渠道模型复核）；`containmentScore` 的「草稿覆盖率」方向要求草稿 ≥24 字且命中 ≥8 个 trigram，短回复只按「秘密被覆盖比例」判定。同步 `ctx.tools.guard` 路径补 `stats.checked/allowed`，启用 `outboundGuardEvidence` 或公开模型复核时打一条一次性 warn 说明覆盖面。
+- 外发守护：`classifyOutboundTool` 的渠道为 `public | group | non-public` 三档，`isGroup` 不并进 public；`containmentScore` 的「草稿覆盖率」方向要求草稿 ≥24 字且命中 ≥8 个 trigram，短回复只按「秘密被覆盖比例」判定。同步 `ctx.tools.guard` 路径补 `stats.checked/allowed`；启用 `outboundGuardEvidence` 时打一条一次性 warn 说明覆盖面。当前实现为零模型检查，不做模型复核。
 - 回退落盘：`private.js` 的 fork→worker 自动回退改为 `second.ok === true` 之后才写 `consolidationRunnerAuto`，失败时日志明写「本次未成功，不写入会话级回退标记」，`runnerFallback.persisted` 如实为 false。
 - 诊断红点：`health.attention` 只统计**当前插件版本 + 最近 7 天 + error 级**条目（不再用 `recentErrors.length > 0` 与永不清零的 `recallFailures`）；`MEMU_WARNING` 去重窗口改 24 小时（同 hash 只累加 count）；`warn()` 附带调用点写进条目 `hint`（如「warn 来源：activity-log.js:86」），脱敏后仍可定位。
 
 **守卫**：`tests/maintenance.test.mjs`（12 小时间隔、攒批合并成一次调用、`reviewModel` 生效/非法值拒绝/跟随宿主、route 熔断只记一次、空批不建子会话、无上限校验）；`tests/anchor-review.test.mjs`（无待确认项不调模型、证据改变等间隔才重开）；`tests/new-session-gate.test.mjs`（默认卡为关闭、未作答只写 `default-off`）；`tests/issue2-chain.test.mjs`（未弹窗的新会话默认关闭但库仍挂载、默认关闭不写 `chosen`）；`tests/inbound.test.mjs`（关闭记忆 40 步不撑满队列）；`tests/outbound-guard.test.mjs`（群聊独立档、短回复不误拦、sync 路径计数）；`tests/consolidation-fork.test.mjs`（worker 失败不落盘）；`tests/diagnostics.test.mjs` 与 `tests/environment-check.test.mjs`（按天合并、warn 调用点、红点口径）。
 
-**用户侧**：升级后旧的 `CONSOLIDATION_GUARDED_TOOLS`、`MAINTENANCE_REVIEW_FAILED`、`RT_*` 等历史条目仍留在诊断列表里，但不再点亮红点；想让新会话默认开启记忆，把「不再询问时的新会话默认范围」改成私有/共享/两者即可，无需改代码。复核节奏与复核模型在「记忆维护」组；遇到「无端提示受限来源」，先看诊断里的 `OUTBOUND_RESTRICTED_SOURCE` 分数，必要时临时关闭 `outboundGuardEnabled`，并把草稿与分数一起反馈。
+**用户侧**：升级后旧的 `CONSOLIDATION_GUARDED_TOOLS`、`MAINTENANCE_REVIEW_FAILED` 与旧增量索引告警等历史条目仍留在诊断列表里，但不再点亮红点；想让新会话默认开启记忆，把「不再询问时的新会话默认范围」改成私有/共享/两者即可，无需改代码。复核节奏与复核模型在「记忆维护」组；遇到「无端提示受限来源」，先看诊断里的 `OUTBOUND_RESTRICTED_SOURCE` 分数，必要时临时关闭 `outboundGuardEnabled`，并把草稿与分数一起反馈。
+
+### 3.65 旧向量库缺 `UNIQUE(name)` 导致写入失败或同名重复行
+
+**症状**：升级后首次向量写入报 `ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint`，或旧 `libraries/<id>.sqlite3` 的 `memu_recall_files` 里同一个 `name` 出现多行；`memu_status` / JSON 索引仍可读，但重复写入表现不稳定。
+
+**落点与处理**：旧 Python MemU 创建的 SQLite 表可能缺 `UNIQUE(name)`。`lib/sqlite-store.js:ensureRecallSchema()` 在每个库打开时做无损升级：
+
+- 没有重复 `name` 时，创建 `memu_recall_files_name_unique_idx` 唯一索引，后续走 `ON CONFLICT(name) DO UPDATE`，保留原行 id；
+- 已有重复 `name` 时先不强行建唯一索引；读取侧按 `updated_at DESC, id DESC` 只取同名最新行。下一次提交该名称时，在事务内更新最新行并删除其它被取代的重复行及其 segments；其它名称不受影响，之后可补建唯一索引；
+- 该降级只影响本地向量提交，JSON 索引始终保存记忆。若提交仍失败，条目会带 `vectorPending`；设置页读取到可准入的待补条目后会自动 force 重建，失败时保留手动重试入口，不能用手工删库代替。
+
+**守卫**：`tests/sqlite-store.test.mjs` 的 legacy no-unique upsert、defensive latest-row read 与 duplicate-row cleanup 用例；兼容矩阵见 `docs/plugin-upgrade-compat.md`。
+
+### 3.66 跨分支恢复、旧上下文关联与受管目录重定向
+
+**症状**：另一分支或角色能恢复并读到删除暂存正文；改分支、改说话人或清边界后，冲突候选仍按旧上下文判断；旧条目只有顶层 `branch_id` / `known_by` 时出现跨分支事实键、实体提及或候选；关闭私有记忆后仍能经导入或待复核列表访问私库。另有 `index/`、`evidence/`、`sessions/`、`attachments/`、`lexicon/` 被替换为符号链接或 Windows junction 时，插件读写、导出、隔离或删除到数据根之外的文件。
+
+**落点与处理**：删除恢复在 `lib/application/memory-delete-service.js` 内按暂存条目重新授权，并在任何索引、向量或暂存写入之前完成；路由不再用活索引中已删除的 id 阻挡合法恢复。`lib/memory.js` 的冲突候选固定使用更新后的有效上下文，同时保留条目中未被编辑的身份字段。`lib/private-links.js` 与 `lib/core/auto-link/decide.js` 统一使用 `effectiveEntryContext`，无需迁移或回填旧数据。导入、批次撤销和私有待复核列表复用会话作用域校验，无 `sessionId` 的管理面行为不变。
+
+受管路径在读写、导出、隔离或删除前核验真实路径，拒绝符号链接、junction 与越界目标，不自动改链、迁移或清理目标。证据主要入口报 `EVIDENCE_UNSAFE_ROOT` / `EVIDENCE_UNSAFE_DIR`；无副作用的 manifest 快照读取保留 `null` 返回并记录警告。SQLite 镜像不扫描重定向的 `index/` 或 `lexicon/`，缺源跳过期间不会把既有镜像行当已消失删除。移动整个数据根、使用正常真实目录、直接编辑根内 JSON 与首次写入仍受支持。
+
+**守卫**：`tests/memory-delete-service.test.mjs`、`tests/ops-hardening.test.mjs`、`tests/context-scope.test.mjs`、`tests/auto-link-decide.test.mjs` 与 `tests/core-bugfix-regressions.test.mjs` 覆盖权限、更新冲突、候选和管理面兼容；`tests/managed-root-escape-storage.test.mjs` 与 `tests/managed-root-escape-transfer-index.test.mjs` 在隔离临时目录创建 junction，断言外部文件不被读取、改写、隔离或删除，并覆盖正常迁移与首次写入。

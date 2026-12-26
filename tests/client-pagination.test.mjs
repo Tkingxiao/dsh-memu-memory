@@ -59,7 +59,7 @@ function client() {
     window: { addEventListener() {}, removeEventListener() {}, location: { hash: '', search: '' },
       __ModuleLoader__: { load: ({ factory }) => { internals = factory(name => { if (name === 'react') return React; throw new Error(name) }).__test } } },
   }
-  vm.runInNewContext(source.replace('return module.exports', 'exports.__test = { useMemoryPages, useDebouncedValue, MemoryPageMore, MemoryWallPanel, MemoryAttachments, EntityMergeReviewPanel, LexiconPanel, GraphStudioPanel, GraphCanvas, GraphActionsPanel, SessionActionsPanel, PipIndexesInput, BrowserMemoryCard }; return module.exports'), context)
+  vm.runInNewContext(source.replace('return module.exports', 'exports.__test = { useMemoryPages, useDebouncedValue, MemoryPageMore, MemoryWallPanel, MemoryAttachments, EntityMergeReviewPanel, LexiconPanel, GraphStudioPanel, GraphCanvas, GraphActionsPanel, SessionActionsPanel, BrowserMemoryCard }; return module.exports'), context)
   const render = (component, initialProps) => {
     const owner = { hooks: [], pending: [], dirty: false, cursor: 0, props: initialProps, value: null }
     owner.draw = (props = owner.props) => {
@@ -1972,26 +1972,5 @@ test('standalone session rebind uses setLibrary and a consolidation failure stay
   pick(tree, node => node.type?.name === 'Button' && node.props.children === 'organize')[0].props.onClick()
   tree = await panel.flush()
   assert.equal(pick(tree, node => node.props?.role === 'status')[0].props.children, 'fork unavailable')
-  panel.close()
-})
-
-test('package index drafts retain separators and reject credential-bearing or invalid URLs', async () => {
-  const ui = client(), saved = []
-  const panel = ui.render(ui.PipIndexesInput, { values: [], t: key => key, onChange: value => saved.push(Array.from(value)) })
-  let tree = await panel.flush()
-  let input = () => pick(tree, node => node.type === 'input')[0]
-  input().props.onFocus()
-  input().props.onChange({ target: { value: 'https://pypi.org/simple, ' } }); tree = await panel.flush()
-  assert.equal(input().props.value, 'https://pypi.org/simple, ')
-  assert.deepEqual(saved.at(-1), ['https://pypi.org/simple'])
-  for (const value of ['https://user:secret@mirror.invalid/simple', 'https://mirror.invalid/simple?token=secret', 'file:///private', 'unfinished']) {
-    const before = saved.length
-    input().props.onChange({ target: { value } }); tree = await panel.flush()
-    assert.equal(saved.length, before)
-    assert.equal(input().props['aria-invalid'], true)
-    assert.ok(pick(tree, node => node.props?.role === 'alert').length)
-  }
-  input().props.onChange({ target: { value: '' } }); tree = await panel.flush()
-  assert.deepEqual(saved.at(-1), [])
   panel.close()
 })

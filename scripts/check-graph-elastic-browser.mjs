@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { chromium } from 'playwright'
+import { resolveBrowserLaunchOptions } from './browser-launch.mjs'
 import { graphGeometry } from './graph-geometry-fixture.mjs'
 import { graphArtifactProvenance, verifyGraphArtifacts } from './graph-artifact-provenance.mjs'
 
@@ -26,7 +27,7 @@ const server = http.createServer((req, res) => {
 let browser
 try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  browser = await chromium.launch({ headless: true, channel: process.env.GRAPH_BROWSER_CHANNEL || 'msedge' })
+  browser = await chromium.launch(resolveBrowserLaunchOptions({ channelEnv: 'GRAPH_BROWSER_CHANNEL', defaultWindowsChannel: 'msedge' }))
   for (const [width, height, reduced] of [[1440, 900, false], [390, 844, false], [390, 844, true]]) {
     const context = await browser.newContext({ viewport: { width, height }, reducedMotion: reduced ? 'reduce' : 'no-preference' })
     const page = await context.newPage(), errors = []

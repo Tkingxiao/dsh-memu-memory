@@ -54,7 +54,7 @@ globalThis.__managedMemoryTest = {
   },
 }
 const vectorServiceUrl = 'data:text/javascript,' + encodeURIComponent('export const maybeAutoRebuildVectorGeneration = globalThis.__managedMemoryTest.maybeAutoRebuildVectorGeneration;')
-const engineSource = 'const bridge = globalThis.__managedMemoryTest; export const commit = bridge.commit, retrieve = bridge.retrieve, forget = bridge.forget, listFiles = bridge.listFiles, closeMemuResident = () => 0, prewarmMemuResident = async () => false;'
+const engineSource = 'const bridge = globalThis.__managedMemoryTest; export const commit = bridge.commit, retrieve = bridge.retrieve, forget = bridge.forget, listFiles = bridge.listFiles, closeMemuResident = () => 0, prewarmMemuResident = async () => false, memoryCommitPayload = (files) => ({ recall_files: (files || []).map(f => ({ name: f.name, track: "memory", description: String(f.description ?? "").slice(0, 180), content: String(f.content ?? "") })), resource: [], user: {} });'
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === './memu.js') {
@@ -77,6 +77,7 @@ state.updateSettings({ domainIsolation: false })
 vp = await import('../lib/vector-profile.js')
 const paths = await import('../lib/paths.js')
 const memory = await import('../lib/memory.js')
+const { registerTools } = await import('../lib/tools.js')
 const curator = await import('../lib/curator.js')
 const activity = await import('../lib/activity-log.js')
 const { buildCorpus, bm25, tokenize } = await import('../lib/text-retrieval.js')
@@ -529,6 +530,49 @@ test('post-CAS update failure deletes the new row and restores the old backend p
   assert.equal(Object.keys(vp.activeVectorState().writeGuard.leases).length, 0)
 })
 
+test('observational changes do not make an in-flight update look concurrent', async () => {
+  const f = fixture({ 'mem-live': entry('original fact') })
+  activate([f.libraryId])
+  commitHook = async () => {
+    state.stageIndexObservation({
+      libraryId: f.libraryId,
+      updates: { 'mem-live': { accessCount: 5, lastAccessAt: '2026-12-23T00:00:00.000Z' } },
+    })
+  }
+  const updated = await memory.privateUpdate({ exec: f.exec, id: 'mem-live', content: 'updated fact' })
+  assert.equal(updated.entry.content, 'updated fact')
+  state.flushIndexObservations()
+  assert.equal(state.readPrivateIndex(f.libraryId).entries['mem-live'].accessCount, 5)
+})
+
+test('remember_batch rolls back backend rows when the single index save conflicts', async () => {
+  const f = fixture({ 'mem-target': entry('target fact') })
+  activate([f.libraryId])
+  let injected = false
+  commitHook = async () => {
+    if (injected) return
+    injected = true
+    state.updatePrivateIndex(f.libraryId, index => {
+      index.entries['mem-target'].content = 'concurrent change'
+    })
+  }
+  const tools = []
+  const dispose = registerTools({
+    tools: { register(tool) { tools.push(tool); return () => {} } },
+    logger: { warn() {} },
+  })
+  const batch = tools.find(tool => tool.name === 'memu_private_remember_batch')
+  const reply = await batch.execute({ items: [{ title: 'new batch fact', content: 'new batch fact content', conflicts_with: 'mem-target' }] }, f.exec)
+  assert.match(reply, /DSH_MEMU_CONCURRENT_MODIFICATION|changed concurrently/i)
+  assert.ok(calls.some(call => call.op === 'commit'), 'the backend row was committed before the index save')
+  assert.ok(calls.some(call => call.op === 'forget'), 'the committed backend row was rolled back')
+  assert.equal(backendRows.size, 0, 'no orphan backend row survives a failed batch save')
+  const entries = state.loadPrivateIndex(f.libraryId).entries
+  assert.equal(entries['mem-target'].content, 'concurrent change')
+  assert.ok(!Object.values(entries).some(row => row.title === 'new batch fact'))
+  dispose()
+})
+
 test('uncertain backend compensation is visible instead of reported as a successful write', async () => {
   const f = fixture()
   activate([f.libraryId])
@@ -806,7 +850,7 @@ test('wall archive via status-only update skips embedding and retains revision, 
 test('UI listings read the index even when vectors are active', async () => {
   const f = fixture()
   activate([f.libraryId])
-  // 列表走引擎意味着起 Python + embedding worker（秒级）。索引是权威，UI 刷新不该等它。
+  // 列表走引擎意味着初始化 embedding worker（可能秒级）。索引是权威，UI 刷新不该等它。
   const privateView = await memory.privateList({ libraryId: f.libraryId, preferIndex: true })
   assert.equal(privateView.source, 'index')
   assert.ok(privateView.files.length >= 0)

@@ -4,8 +4,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// L3 audit item: the settings page in lib/client.js renders a hard-coded
-// fallback for every numeric field (`settings.x ?? N`). The browser bundle
+// L3 audit item: the settings page (lib/client-src/settings/settings-section.js,
+// bundled into lib/client.js) renders a hard-coded fallback for every numeric
+// field (`settings.x ?? N`). The browser bundle
 // cannot import lib/state.js, so those literals are the only client-side copy
 // of DEFAULT_SETTINGS. They had drifted (privateTopK 4 vs 5, globalTopK 3 vs 5,
 // dedupeTurns 8 vs 16, ...), and because the fallback paints before the first

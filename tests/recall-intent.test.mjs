@@ -108,10 +108,16 @@ test('one-hop expansion follows an explicit link to a memory the query never mat
     index.entries[b.id].links = [{ to: a.id, kind: 'event', note: 'same evening', confidence: 0.9 }]
   })
 
-  const recalled = await memory.privateRecall({ exec, query: '林眠到码头', topK: 2, relevanceThreshold: 0 })
+  state.updateSettings({ explicitOneHopExpansion: true })
+  let recalled
+  try {
+    recalled = await memory.privateRecall({ exec, query: '林眠到码头', topK: 2, relevanceThreshold: 0 })
+  } finally {
+    state.updateSettings({ explicitOneHopExpansion: false })
+  }
   const ids = recalled.files.map((file) => file.name)
   assert.ok(ids.includes(a.id), 'the direct hit is recalled')
-  assert.ok(ids.includes(b.id), 'the linked clue rides along one hop')
+  assert.ok(ids.includes(b.id), 'the linked clue rides along one hop when the setting is enabled')
   assert.deepEqual(recalled.expanded, [{ from: a.id, to: b.id, kind: 'event' }])
   assert.ok(recalled.files.find((file) => file.name === b.id).relatedTo === a.id)
   const entries = state.loadPrivateIndex(binding.libraryId).entries

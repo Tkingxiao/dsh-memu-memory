@@ -93,6 +93,46 @@ test('batch write applies shared defaults and reports each item', async () => {
   dispose()
 })
 
+test('batch write schema exposes fact_key, supersedes and conflicts_with for defaults and items', () => {
+  const { tools, dispose } = fakeCtx()
+  const batch = tools.find((t) => t.name === 'memu_private_remember_batch')
+  for (const field of ['fact_key', 'supersedes', 'conflicts_with']) {
+    assert.equal(batch.parameters.defaults.properties[field]?.type, 'string', `defaults.${field}`)
+  }
+  for (const field of ['fact_key', 'supersedes', 'conflicts_with']) {
+    assert.equal(batch.parameters.items.items.properties[field]?.type, 'string', `items.${field}`)
+  }
+  dispose()
+})
+
+test('batch write commits all items with one index write', async () => {
+  const { tools, dispose } = fakeCtx()
+  const batch = tools.find((t) => t.name === 'memu_private_remember_batch')
+  const sessionId = 'tools-batch-commit'
+  const cwd = path.join(home, 'project-batch-commit')
+  const binding = state.ensureSession(sessionId, { cwd, agentPreset: 'coding' })
+  const execBatch = { agent: { session: { header: { id: sessionId, cwd, agentPreset: 'coding' } } } }
+  let writes = 0
+  const off = state.onPrivateIndexWrite((libraryId) => { if (libraryId === binding.libraryId) writes += 1 })
+  try {
+    const reply = await batch.execute({
+      defaults: { speaker_id: 'user', source: 'user_said', observed_at: '2026-11-06T04:00:00+08:00' },
+      items: [
+        { title: '第一条批量', content: '第一条批量写入内容。' },
+        { title: '第二条批量', content: '第二条批量写入内容。' },
+        { title: '第三条批量', content: '第三条批量写入内容。' },
+      ],
+    }, execBatch)
+    assert.match(reply, /新增 3/)
+    assert.equal(writes, 1, 'three items share one index commit')
+    const entries = Object.values(state.loadPrivateIndex(binding.libraryId).entries)
+    assert.equal(entries.length, 3)
+  } finally {
+    off()
+    dispose()
+  }
+})
+
 test('status works without an engine', async () => {
   const { tools, dispose } = fakeCtx()
   const status = await tools.find((t) => t.name === 'memu_status').execute({}, exec)
@@ -128,6 +168,65 @@ test('title descriptions explain the permanent index rule', () => {
   assert.match(propose.parameters.meaning.description, /explanation/)
   assert.match(tools.find((t) => t.name === 'memu_private_link_suggest').parameters.ids.description, /Required/)
   dispose()
+})
+
+test('memu_private_update can grow knownBy and backfill the current branch from a conversation', async () => {
+  const { tools, dispose } = fakeCtx()
+  const sessionId = 'tools-context-update'
+  const cwd = path.join(home, 'project-context-update')
+  const binding = state.ensureSession(sessionId, { cwd, agentPreset: 'coding' })
+  state.ensureSession('tools-context-bob', { cwd, agentPreset: 'coding' })
+  state.setSessionBinding(sessionId, { memoryContext: { branchId: 'west' } })
+  state.setSessionBinding('tools-context-bob', { memoryContext: { characterId: 'bob', branchId: 'west' } })
+  const execContext = { agent: { session: { header: { id: sessionId, cwd, agentPreset: 'coding' } } } }
+  const execBob = { agent: { session: { header: { id: 'tools-context-bob', cwd, agentPreset: 'coding' } } } }
+  const memory = await import('../lib/memory.js')
+  try {
+    const remember = tools.find(tool => tool.name === 'memu_private_remember')
+    await remember.execute({
+      title: '密室钥匙',
+      content: '密室钥匙由 alice 保管。',
+      known_by: ['alice'],
+    }, execContext)
+    // This character wrote the secret without pinning it to a fixed role. Switch
+    // the same conversation to bob to exercise a dynamic change of knowledge.
+    state.setSessionBinding(sessionId, { memoryContext: { characterId: 'alice', branchId: 'west' } })
+    const entryPair = Object.entries(state.loadPrivateIndex(binding.libraryId).entries)
+      .find(([, item]) => item.title === '密室钥匙')
+    assert.ok(entryPair)
+    const [entryId] = entryPair
+    assert.equal((await memory.privateRecall({ exec: execBob, query: entryId })).files.length, 0,
+      'bob cannot read the secret before becoming part of its dynamic audience')
+
+    const update = tools.find(tool => tool.name === 'memu_private_update')
+    await update.execute({ id: entryId, known_by: ['alice', 'bob'] }, execContext)
+    let stored = state.loadPrivateIndex(binding.libraryId).entries[entryId]
+    assert.deepEqual(stored.known_by, ['alice', 'bob'])
+    assert.deepEqual(stored.context.knownBy, ['alice', 'bob'])
+    assert.equal(memory.visibleToSession(stored, 'tools-context-bob'), true)
+    assert.deepEqual((await memory.privateRecall({ exec: execBob, query: entryId })).files.map(file => file.name), [entryId],
+      'expanding knownBy immediately makes the memory visible to bob')
+
+    await update.execute({ id: entryId, branch_id: 'west' }, execContext)
+    stored = state.loadPrivateIndex(binding.libraryId).entries[entryId]
+    assert.equal(stored.branch_id, 'west')
+    assert.equal(stored.context.branchId, 'west')
+
+    await update.execute({ id: entryId, known_by: [] }, execContext)
+    stored = state.loadPrivateIndex(binding.libraryId).entries[entryId]
+    assert.equal(Object.hasOwn(stored, 'known_by'), false)
+    assert.equal(Object.hasOwn(stored.context, 'knownBy'), false)
+    assert.deepEqual((await memory.privateRecall({ exec: execBob, query: entryId })).files.map(file => file.name), [entryId],
+      'clearing knownBy removes the knowledge whitelist instead of hiding the memory')
+    const rejected = await update.execute({ id: entryId, branch_id: 'east' }, execContext)
+    assert.match(rejected, /only the user can change a stored memory boundary/,
+      'the host tool renders a refusal instead of throwing it through execute')
+    stored = state.loadPrivateIndex(binding.libraryId).entries[entryId]
+    assert.equal(stored.branch_id, 'west', 'a backfilled branch remains fixed and the refused migration did not persist')
+    assert.equal(stored.context.branchId, 'west')
+  } finally {
+    dispose()
+  }
 })
 
 test('lexicon propose writes an active entry immediately; search only sees active terms', async () => {

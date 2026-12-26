@@ -578,7 +578,7 @@ export function receiptToCredential(receipt) {
 
 /**
  * 脚本化的"worker 最终消息"。真实环境里这段文本来自
- * `lib/private.js` 的 followup + whenIdle 之后的 assistant 文本；harness 里换成
+ * `application/consolidation-execution-service.js` 的 followup + whenIdle 之后的 assistant 文本；harness 里换成
  * 确定性生成，好让回执解析与凭证校验这一段能被无网络地回归。
  * 决策与 oracleWorker 同源，输出使用生产回执的围栏格式。
  */
@@ -840,7 +840,7 @@ async function executeRow(input) {
 
     // Eligibility stays on the logical cursor window, but production fork seeds are
     // always the complete contiguous prefix through this boundary.  Do not model a
-    // windowed seed: private.js buildForkSeed(events, throughSeq) has no such mode.
+    // windowed seed: buildForkSeed(events, throughSeq) has no such mode in production.
     const seedText = seedEvents.map(event => eventText(event)).join(' ')
     checks.push({
       fromSeq,

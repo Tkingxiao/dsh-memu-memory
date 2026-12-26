@@ -22,9 +22,8 @@ const paths = await import('../lib/paths.js')
 const { dispatch } = await import('../lib/rpc.js')
 const { registerTools } = await import('../lib/tools.js')
 const { estTokens } = await import('../lib/budget.js')
-const { closeLexiconRt, waitForLexiconRt } = await import('../lib/lexicon-rt.js')
 
-test.after(async () => { await closeLexiconRt(); state.flushState(); fs.rmSync(home, { recursive: true, force: true }) })
+test.after(() => { state.flushState(); fs.rmSync(home, { recursive: true, force: true }) })
 let serial = 0
 function fixture(label, domain = 'coding') {
   const id = `lex-recall-${label}-${++serial}`
@@ -567,7 +566,7 @@ test('relative data homes use absolute cache identity when the working directory
   }
 })
 
-test('the former oversized corpus streams fallback and uses compact persistent postings after a worker build', async () => {
+test('an oversized concept corpus stays within the bounded cache cap without dropping hits', () => {
   const f = fixture('oversized-corpus')
   const terms = {}
   for (let i = 0; i < 900; i++) {
@@ -578,35 +577,12 @@ test('the former oversized corpus streams fallback and uses compact persistent p
       examples: Array.from({ length: 5 }, (_, j) => tokens.slice(100 + 24 * j, 124 + 24 * j).join(' ')) }
   }
   paths.writeJson(fileFor(f.libraryId), { version: 1, revision: 1, terms })
-  const before = lexicon.lexiconRecallDiagnostics()
-  const rssBefore = process.memoryUsage().rss
   assert.equal(recall(f, 'v0x0').lexicon[0].termId, 'lex-large-0')
-  const first = lexicon.lexiconRecallDiagnostics()
-  assert.equal(first.concept.maxBytes, 8 * 1024 * 1024)
-  assert.equal(first.index.maxBytes, 64 * 1024 * 1024)
-  assert.equal(first.rt.builds, before.rt.builds, 'a synchronous query cannot build persistent postings')
-  assert.ok(first.largestConceptBytes < first.concept.maxBytes, 'the old complete corpus is no longer retained')
-  const expected = recall(f, 'v0x0').lexicon.map(hit => [hit.termId, hit.score])
-  await waitForLexiconRt({ timeoutMs: 60000 })
-  const previousMode = process.env.DSH_MEMU_RT_INDEX
-  process.env.DSH_MEMU_RT_INDEX = 'on'
-  try {
-    const indexedBefore = lexicon.lexiconRecallDiagnostics()
-    assert.deepEqual(recall(f, 'v0x0').lexicon.map(hit => [hit.termId, hit.score]), expected)
-    const indexedAfter = lexicon.lexiconRecallDiagnostics()
-    assert.equal(indexedAfter.rt.rtQueries, indexedBefore.rt.rtQueries + 1)
-    assert.ok(indexedAfter.rt.postingsVisited - indexedBefore.rt.postingsVisited < 900)
-  } finally {
-    if (previousMode === undefined) delete process.env.DSH_MEMU_RT_INDEX
-    else process.env.DSH_MEMU_RT_INDEX = previousMode
-  }
-  const second = lexicon.lexiconRecallDiagnostics()
-  assert.ok(second.concept.bytes <= second.concept.maxBytes)
-  console.info(JSON.stringify({ case: 'lexicon-former-oversized-persistent', rows: 900, tokensPerRow: 220,
-    largestViewEstimatedBytes: second.largestConceptBytes,
-    derivedCacheEstimatedBytes: second.rt.derivedEstimatedBytes, derivedCacheCapBytes: second.rt.derivedCacheCapBytes,
-    truthSnapshotEstimatedBytes: second.index.bytes, truthSnapshotCapBytes: second.index.maxBytes,
-    processRssBefore: rssBefore, processRssAfter: process.memoryUsage().rss }))
+  const diag = lexicon.lexiconRecallDiagnostics()
+  assert.equal(diag.concept.maxBytes, 8 * 1024 * 1024)
+  assert.equal(diag.index.maxBytes, 64 * 1024 * 1024)
+  assert.ok(diag.concept.bytes <= diag.concept.maxBytes)
+  assert.ok(diag.index.bytes <= diag.index.maxBytes)
 })
 
 test('failed primary lexicon never becomes a successful empty read or blocks memory results', async () => {

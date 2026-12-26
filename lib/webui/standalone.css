@@ -772,6 +772,9 @@ html[data-standalone] .dshm-rise {
   animation: card-rise .46s cubic-bezier(.22, 1, .36, 1) both;
   animation-delay: calc(var(--d, 0) * 42ms + 40ms);
 }
+html[data-standalone] .dshm-settings-advanced .dshm-rise {
+  animation: none;
+}
 @keyframes card-rise {
   from { opacity: 0; transform: translateY(14px) scale(.995); }
   to { opacity: 1; transform: none; }
@@ -1179,6 +1182,7 @@ html[data-standalone] .dshm-wall-graph {
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
+  html[data-standalone] .dshm-rise,
   .boot-icon::after,
   .boot-bar i,
   .boot-card {

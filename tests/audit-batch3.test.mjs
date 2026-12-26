@@ -62,6 +62,30 @@ test('injection bookkeeping does not invalidate recall caches', async () => {
   assert.ok(state.memoryRevision() > before, 'a real content write still bumps the revision')
 })
 
+test('noteInjected stages observation overlay and flushes once instead of writing every turn', async () => {
+  const { exec, libraryId } = world('audit-p2-6')
+  await memory.privateRemember({ exec, title: '注入计数', content: '注入计数延迟落盘测试。' })
+  const entryId = Object.keys(state.readPrivateIndex(libraryId).entries)[0]
+  let writes = 0
+  const off = state.onPrivateIndexWrite((lib) => { if (lib === libraryId) writes += 1 })
+  try {
+    const before = state.memoryRevision()
+    memory.noteInjected({ libraryId, ids: [entryId], at: '2026-12-23T00:00:00.000Z' })
+    memory.noteInjected({ libraryId, ids: [entryId], at: '2026-12-23T00:00:01.000Z' })
+    assert.equal(writes, 0, 'debounced observation must not rewrite the index immediately')
+    assert.equal(state.loadPrivateIndex(libraryId).entries[entryId].injectCount, 2, 'overlay is visible immediately')
+    assert.equal(state.readPrivateIndex(libraryId).entries[entryId].lastInjectAt, '2026-12-23T00:00:01.000Z')
+    assert.equal(state.memoryRevision(), before, 'observation overlay does not bump recall revision')
+    assert.ok(state.flushIndexObservations() >= 1)
+    assert.equal(writes, 1, 'two turns of injection coalesce into one index commit')
+    assert.equal(state.loadPrivateIndex(libraryId).entries[entryId].injectCount, 2)
+    const disk = JSON.parse(fs.readFileSync(path.join(home, 'index', `${libraryId}.json`), 'utf8'))
+    assert.equal(disk.entries[entryId].injectCount, 2, 'flushed overlay reaches disk')
+  } finally {
+    off()
+  }
+})
+
 // ----------------------------------------------------------------
 
 test('a date-only match never outranks a document that matched the query text', async () => {

@@ -7,7 +7,7 @@ import {
   polarityAt,
 } from '../lib/text-retrieval.js'
 
-// —— §4.8 冲突预筛 P1-2：子句级否定作用域（polarityAt）——
+// —— §4.8 冲突预筛：子句级否定作用域（polarityAt）——
 //
 // 整文本 negationPolarity 有两类误报：无关子句的否定污染、双重否定。
 // polarityAt 只判锚点所在子句，标记计数 mod 2，对比词切片段。
@@ -30,7 +30,7 @@ test('polarityAt: double negation flips back to positive (marker count mod 2)', 
 })
 
 test('polarityAt: contrast structure frees the B side (不是A而是B)', () => {
-  // 「不是 A 而是 B」里 B（队列）是肯定侧——这是 P1-2 要修的误报方向。
+  // 「不是 A 而是 B」里 B（队列）是肯定侧。
   assert.equal(polarityAt('不是缓存的问题而是队列的问题', '队列'), false)
   // A 侧（缓存）：按对比规则正文「不是 A 而是 B 里否定属于 A」，标记「不」与
   // 「缓存」之间没有对比词，否定仍属于 A → true。任务示例写的是「缓存 → false」，

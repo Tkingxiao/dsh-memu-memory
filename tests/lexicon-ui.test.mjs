@@ -641,8 +641,8 @@ test('lexicon editing opens a right-side drawer (like the memory detail card), n
   assert.ok(!/dshm-panel-strong/.test(bgDecl), 'the translucent panel-strong must not paint the drawer')
 })
 
-// 全局词典的保留存储名由服务端定义、由前端复写一遍（client.js 是浏览器侧脚本，
-// 不能 import lib/）。两边漂移一次，前端就会把 `global` 当成一本不存在的私有库。
+// 全局词典的保留存储名由服务端定义、由前端复写一遍（源码在 lib/client-src/lexicon.js，
+// 打包进 client.js 后不能 import lib/）。两边漂移一次，前端就会把 `global` 当成一本不存在的私有库。
 test('the client and the server spell the global lexicon id the same way', () => {
   const core = fs.readFileSync(new URL('../lib/lexicon.js', import.meta.url), 'utf8')
   const client = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')

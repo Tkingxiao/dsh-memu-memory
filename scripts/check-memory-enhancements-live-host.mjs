@@ -95,9 +95,9 @@ export function apply(ctx, config) {
           checks.push('outbound-guard-surface-guard-and-pre-execute')
 
           const state = await mod('state.js')
-          state.updateSettings({ autoInstallEngine: false, sleepConsolidation: false, memoryBackend: 'agent' })
+          state.updateSettings({ autoInstallEngine: false, sleepConsolidation: false, memoryBackend: 'agent', newSessionDefault: 'both' })
           const binding = state.ensureSession(config.sessionId, { cwd: config.workspace, agentPreset: 'coding' })
-          state.setSessionBinding(config.sessionId, { memoryContext: { channelId: 'room-live', characterId: 'alice', speakerId: 'alice' } })
+          state.setSessionBinding(config.sessionId, { useLibrary: true, memoryContext: { channelId: 'room-live', characterId: 'alice', speakerId: 'alice' } })
           const session = { header: { id: config.sessionId, origin: 'user', cwd: config.workspace } }
           const observer = await mod('session-intelligence.js')
           const emit = (event) => observer.ingestSessionEvent(session, event, { now: Date.now() })

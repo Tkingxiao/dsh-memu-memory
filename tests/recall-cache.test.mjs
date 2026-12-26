@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { registerHooks } from 'node:module'
 
-// P1-1 召回缓存测试。两部分：
+// 召回缓存测试。两部分：
 //   1) 纯单元：lib/recall-cache.js 的 LRU/TTL/代数/wrap 去重/fail-open/键规范化；
 //   2) 接线：managedRecall 的缓存命中、写路径失效、local-fallback 不缓存。
 //      managedRecall 不是导出函数，接线行为从导出入口 privateRecall（purpose:
@@ -24,7 +24,7 @@ globalThis.__recallCacheTest = {
   async listFiles() { return { recall_files: [], resources: [], raw: null } },
 }
 let retrieveHook = () => ({ files: [], segments: [], resources: [], raw: null })
-const engineSource = 'const bridge = globalThis.__recallCacheTest; export const commit = bridge.commit, retrieve = bridge.retrieve, forget = bridge.forget, listFiles = bridge.listFiles, closeMemuResident = () => 0, prewarmMemuResident = async () => false;'
+const engineSource = 'const bridge = globalThis.__recallCacheTest; export const commit = bridge.commit, retrieve = bridge.retrieve, forget = bridge.forget, listFiles = bridge.listFiles, closeMemuResident = () => 0, prewarmMemuResident = async () => false, memoryCommitPayload = (files) => ({ recall_files: (files || []).map(f => ({ name: f.name, track: "memory", description: String(f.description ?? "").slice(0, 180), content: String(f.content ?? "") })), resource: [], user: {} });'
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === './memu.js') {

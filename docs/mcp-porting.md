@@ -12,7 +12,7 @@
 |---|---|---|
 | 记忆读写、召回、库管理 | ✅ 能 | 走 `dsh-memu-memory/port`，见 §2 |
 | 工具声明的 name / description / inputSchema | ✅ 能 | `collectToolSpecs()` 直接给，`toInputSchema()` 转格式 |
-| MemU 引擎（Python CLI） | ✅ 能 | 引擎本来就用 `MEMU_*` 环境变量自持配置，不依赖宿主 |
+| 内置存储与索引（`node:sqlite` + FTS5） | ✅ 能 | 数据目录自持；远程 embedding 才需要 HTTP 端点与凭据，不依赖宿主 |
 | **逐轮自动注入** | ❌ 不能 | MCP 只有 tools/resources/prompts；`agent/pre-step` 那种「每轮往上下文插一条消息」没有对应通道 |
 | **会话身份** | ❌ 不能自动继承 | 请求可携带元数据，但协议没有提供可信的 DSH sessionId、cwd 或角色授权；不能把模型填写的身份当成宿主身份 |
 | **宿主模型路由** | ❌ 不能 | MCP server 是外部进程，拿不到宿主的 `llm` 服务；得自己配 key |
@@ -135,7 +135,8 @@ port 返回的是可见记忆文件与已通过权限检查的关联端点；不
       MEMU_API_KEY: '${credential:MEMU_API_KEY}'
 ```
 
-不这么做，引擎会静默落到无 key 状态（召回降级、整理不可用），而界面上看不出原因。
+不这么做，远程 embedding 或自定义远程模型调用会缺少凭据并降级；内置 `node:sqlite`/词法与本地
+ONNX 路径不需要这个 key。是否缺少凭据应看对应诊断，不要笼统归因于“引擎未就绪”。
 
 **工具名会带前缀。** 在 DSH 里它们显示为 `mcp__memu__memu_private_recall`。前缀是 `mcp__<serverName>__`，建议 `serverName: memu`。
 
@@ -153,8 +154,8 @@ port 返回的是可见记忆文件与已通过权限检查的关联端点；不
 
 | 想改什么 | 去哪 |
 |---|---|
-| 工具定义与 handler | `lib/tools.js`（`registerTools` / `collectToolSpecs`） |
+| 工具定义与 handler | `lib/tools.js`（`registerTools` / `collectToolSpecs`）+ `lib/application/tools/operations.js` |
 | 召回、读写、库解析 | `lib/memory.js`（`privateRecall` 的 `scope` 分支是给无会话调用方的） |
 | 移植入口 | `lib/port-surface.js` |
-| 引擎与凭据 | `lib/memu.js`、`lib/memu-config.js`、`requirements.lock` |
-| 宿主集成点全貌 | `lib/index.js`（服务注册）、`lib/inject.js`（注入）、`lib/rpc.js`（WebUI） |
+| 内置引擎、存储与凭据 | `lib/builtin-engine.js`、`lib/sqlite-store.js`、`lib/memu.js`、`lib/memu-config.js` |
+| 宿主集成点全貌 | `lib/index.js`（服务注册）、`lib/inject.js`（注入）、`lib/rpc.js` 与 `lib/application/routes/`（WebUI/RPC） |

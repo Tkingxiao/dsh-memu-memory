@@ -13,7 +13,7 @@
 // 每个格子断言同一组事实：写入落在父库索引 → 语义查询召回到它 → 注入文本带上同一 id；
 // 词法查询也必须命中（融合不吞掉词法腿）；受管路由必须在租约里 commit。
 //
-// MemU 引擎（Python/SQLite）使用记录调用的测试替身，本脚本检查插件侧至引擎接口的链路。
+// MemU 引擎边界（生产使用内置 node:sqlite）由记录调用的测试替身接管，本脚本检查插件侧至引擎接口的链路。
 // 引擎自身的存储与检索需要使用实际引擎另行验证。
 // 向量那一路走真实 embedding worker（loopback HTTP、真协议、真维度校验），但适配器是确定性
 // 概念编码器——它只证明链路通，不代表任何真实模型的语义质量。质量问题看 recall-bench。
@@ -45,7 +45,7 @@ process.env.DSH_MEMU_HOME = home
 process.env.DSH_MEMU_MEMORY_HOME = home
 
 // ------------------------------------------------------------ 引擎边界替身
-// memory.js / curator.js / rpc.js 都从 './memu.js' 取 commit/retrieve/forget/listFiles。
+// memory.js / curator.js 以及 RPC 路由依赖都从 './memu.js' 取 commit/retrieve/forget/listFiles。
 // 这里整体换成一个记账桥：调用被记录，retrieve 委托给当前格子的钩子。
 const bridge = {
   calls: [],
@@ -88,8 +88,9 @@ const engineSource = [
   'export const retrieve = (...a) => b.retrieve(...a);',
   'export const forget = (...a) => b.forget(...a);',
   'export const listFiles = (...a) => b.listFiles(...a);',
-  // lib/rpc.js imports the resident-engine hooks from the same module: without
-  // these two exports the whole matrix dies at import time (1.3.15 regression).
+  'export const memoryCommitPayload = (files) => ({ recall_files: (files || []).map(file => ({ name: file.name, track: "memory", description: String(file.description ?? "").slice(0, 180), content: String(file.content ?? "") })), resource: [], user: {} });',
+  // RPC settings route dependencies import the compatibility hooks from the same
+  // module: without these two exports the whole matrix dies at import time.
   'export const closeMemuResident = () => 0;',
   'export const prewarmMemuResident = async () => false;',
 ].join(' ')

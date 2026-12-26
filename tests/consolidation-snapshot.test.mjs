@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 const { captureSessionSnapshot, reconcilePersistedAhead, safePrefix, toolPairing, lastClosedTurnSeq, snapshotHash } = await import('../lib/consolidation-snapshot.js')
 const { probeToolSurface, lastHeaderTools, buildWorkerBrief } = await import('../lib/consolidation-worker.js')
 
-// C 包第 1、2 条：安全前缀必须可解释。这里逐条钉住「什么算完整」，
+// 安全前缀必须可解释。这里逐条钉住「什么算完整」，
 // 因为把半步喂给 worker 的代价是它对没发生的事编出结论。
 
 function turn(turnNo, step, extra = {}) {

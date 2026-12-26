@@ -439,9 +439,9 @@ test('autoLinkPrivateMemories never throws on a missing or broken index and logs
 
 test('suggest is the default mode and the only valid values are suggest/deterministic/off', () => {
   assert.equal(state.DEFAULT_SETTINGS.autoLinkMode, 'suggest', 'migration starts with the write gate closed')
-  assert.equal(state.DEFAULT_SETTINGS.allowWorkerAssertion, false, 'worker assertion is reserved and off')
+  assert.equal(Object.hasOwn(state.DEFAULT_SETTINGS, 'allowWorkerAssertion'), false, 'unused allowWorkerAssertion switch was removed')
   assert.throws(() => state.updateSettings({ autoLinkMode: 'auto' }), /invalid setting autoLinkMode/)
-  assert.throws(() => state.updateSettings({ allowWorkerAssertion: 'yes' }), /must be boolean/)
+  assert.equal(Object.hasOwn(state.updateSettings({ allowWorkerAssertion: 'yes' }), 'allowWorkerAssertion'), false, 'removed allowWorkerAssertion is ignored')
 })
 
 test('suggest mode returns candidates without writing edges or creating entities', async () => {

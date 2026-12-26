@@ -165,6 +165,21 @@ test('prepareShadow allocates a brand-new generation path and never switches by 
   assert.notEqual(fresh.databases.global, first.databases.global)
 })
 
+test('a resumed pending generation refreshes a stale runtimeDir without changing vector identity', async () => {
+  resetAll()
+  const fx = createFixture()
+  const migrator = fx.migrator()
+  const oldProfile = vp.profileFromCatalog(BGE, { runtimeDir: '/old/runtime', modelDir: '/old/model' })
+  const first = await migrator.prepareShadow({ profile: oldProfile })
+  const newProfile = vp.profileFromCatalog(BGE, { runtimeDir: '/new/runtime', modelDir: '/new/model' })
+  assert.equal(newProfile.fingerprint, oldProfile.fingerprint, 'runtime location is not part of vector identity')
+  const resumed = await migrator.prepareShadow({ profile: newProfile })
+  assert.equal(resumed.generation, first.generation)
+  assert.equal(resumed.resumed, true)
+  assert.equal(vp.pendingJournal().profile.runtimeDir, '/new/runtime')
+  assert.equal(vp.pendingJournal().profile.modelDir, '/new/model')
+})
+
 test('a pending generation with a stale manifest is discarded instead of resumed', async () => {
   resetAll()
   const fx = createFixture()
@@ -323,6 +338,30 @@ test('membership reports which ids are actually inside the active generation', a
   assert.deepEqual((membership.lib_a || []).sort(), ['m1'], 'archived entries are not admitted')
   assert.deepEqual((membership.global || []).sort(), ['g1'])
   assert.ok(Array.isArray(membership.lib_b), 'every scope in the generation gets a bucket')
+})
+
+test('inspect reports admitted vectorPending writes separately from active membership', async () => {
+  resetAll()
+  const fx = createFixture()
+  fx.setIndex('lib_a', { m1: { text: '已有向量', status: 'active' } })
+  const migrator = fx.migrator()
+  const { generation } = await migrator.switchProfile({ profile: BGE })
+  fx.indexes.lib_a.entries['pending-active'] = {
+    text: '等待补向量', status: 'active', vectorPending: true,
+  }
+  fx.indexes.lib_a.entries['pending-archived'] = {
+    text: '归档条目不需要补向量', status: 'archived', vectorPending: true,
+  }
+  fx.indexes.global.entries['pending-global'] = {
+    text: '全局条目也等待补向量', status: 'active', vectorPending: true,
+  }
+
+  const inspection = fx.migrator().inspect()
+  assert.equal(inspection.pendingWrites, 2, 'only admitted pending writes request a rebuild')
+  assert.deepEqual(inspection.pendingScopes.slice().sort(), ['global', 'lib_a'])
+  assert.deepEqual((inspection.indexed.lib_a || []).sort(), ['m1'])
+  assert.ok(!inspection.indexed.lib_a.includes('pending-active'), 'a pending item is not counted as indexed')
+  assert.equal(Number(generation), 1)
 })
 
 test('membership grows with post-migration writes and shrinks with permanent deletes', async () => {

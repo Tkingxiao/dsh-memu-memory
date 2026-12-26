@@ -485,3 +485,62 @@ test('coding tool lines keep 600 chars of arguments and error text instead of 16
   assert.ok(coding.includes('E'.repeat(20)), 'the error output tail survives in coding mode')
   assert.equal(turnLog.turnLogLimits('rp').toolLineChars, turnLog.TURNLOG_TOOL_LINE_CHARS)
 })
+
+test('turn-log reads, writes and deletes refuse a linked sessions root', () => {
+  const sessions = path.join(home, 'sessions')
+  const stash = path.join(home, 'sessions-before-link-' + Date.now())
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-turn-log-outside-'))
+  const externalFile = path.join(outside, 'linked-root-probe.turnlog.jsonl')
+  const externalLine = JSON.stringify({ seq: [0, 1], user: 'external', model: 'external', at: 't' }) + '\n'
+  fs.writeFileSync(externalFile, externalLine)
+  let moved = false
+  let linked = false
+  try {
+    if (fs.existsSync(sessions)) {
+      fs.renameSync(sessions, stash)
+      moved = true
+    }
+    try {
+      fs.symlinkSync(outside, sessions, process.platform === 'win32' ? 'junction' : 'dir')
+      linked = true
+    } catch {
+      return
+    }
+    assert.throws(() => turnLog.turnLogPath('linked-root-probe'), /sessions root|linked|outside/i)
+    assert.equal(turnLog.recordTurn('linked-root-probe', { seq: [2, 3], user: 'blocked', model: '' }), null)
+    assert.deepEqual(turnLog.readIncrement('linked-root-probe', -1).records, [])
+    assert.throws(
+      () => turnLog.rebuildRange('linked-root-probe', 0, 5, oneTurn({ user: 'blocked', startSeq: 0 })),
+      /sessions root|linked|outside/i,
+    )
+    assert.equal(turnLog.deleteTurnLog('linked-root-probe').ok, false)
+    assert.equal(fs.readFileSync(externalFile, 'utf8'), externalLine)
+  } finally {
+    if (linked) {
+      try { fs.rmdirSync(sessions) } catch { try { fs.unlinkSync(sessions) } catch {} }
+    }
+    if (moved) fs.renameSync(stash, sessions)
+    fs.rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('turn-log reads, writes and deletes refuse a linked log file', () => {
+  const sessions = path.join(home, 'sessions')
+  fs.mkdirSync(sessions, { recursive: true })
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-turn-log-file-'))
+  const target = path.join(outside, 'external.jsonl')
+  const original = JSON.stringify({ seq: [0, 1], user: 'external', model: 'external', at: 't' }) + '\n'
+  fs.writeFileSync(target, original)
+  const link = path.join(sessions, 'linked-file-probe.turnlog.jsonl')
+  try {
+    try { fs.symlinkSync(target, link, 'file') } catch { return }
+    assert.equal(turnLog.recordTurn('linked-file-probe', { seq: [2, 3], user: 'blocked', model: '' }), null)
+    assert.deepEqual(turnLog.readIncrement('linked-file-probe', -1).records, [])
+    turnLog.pruneHead('linked-file-probe', 1, 100)
+    assert.equal(turnLog.deleteTurnLog('linked-file-probe').ok, false)
+    assert.equal(fs.readFileSync(target, 'utf8'), original)
+  } finally {
+    try { fs.unlinkSync(link) } catch {}
+    fs.rmSync(outside, { recursive: true, force: true })
+  }
+})

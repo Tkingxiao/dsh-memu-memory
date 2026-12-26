@@ -1,5 +1,57 @@
 # 更新日志 / Changelog
 
+## [1.6.4] - 2026-12-24
+
+### 安全修复
+
+- **旧运行时清理路径边界**：采集候选、预览确认和执行删除都会逐级校验 `lstat` / `realpath`，拒绝父目录软链或 Windows 目录联接点越出插件数据根目录；`legacyRuntimeStatus()` 不再向浏览器暴露服务端 `dataDir` 绝对路径。
+- **受管数据目录边界**：整库删除、托管记忆迁移、证据/向量/孤儿日志保留期清理，以及备份创建和恢复都会确认真实路径位于插件数据根内并拒绝符号链接或 junction；备份根被重定向时直接拒绝，避免读出或清理外部文件。库文件清理同时改为精确匹配，避免一个库 id 误删前缀相同的另一库。
+- **恢复安全快照与向量指针**：恢复前递归拒绝受管目录中的嵌套链接；`attachments`、`evidence` 或 `prompts` 被普通文件占位时，默认安全备份先保存核心状态，再拒绝替换。只有实际开始写现盘后失败才退场 `vector-active.json`，预检、安全快照或 `beforeRestore` 失败不再让在线召回降级。
+- **引擎版本管理**：`engine/runtime` 不再被误报为旧 Python 引擎版本；`removeEngineVersion` / prune 只允许删除 `engine/` 下受控的真实目录，拒绝普通文件与软链穿越。
+- **记忆边界更新**：修复带会话更新 `branchId` 时引用未声明 `binding` 导致崩溃的问题；会话不能放宽或改写已有分支边界，修改 `context` 时同步清理顶层残留的 `branch_id` / `known_by`；旧条目只写顶层边界时，更新前的冲突与去重判断也读取同一有效上下文。
+- **管理面冲突与草稿边界**：无会话管理写入按目标 `sameFactContext` 检查冲突；更新产生的待复核草稿同步重建 `branch_id` / `known_by`，清空或迁移分支后不会在批准时回退到旧边界。
+- **会话日志链接防护**：turn-log 的读取、追加、重写、裁剪和删除统一校验受管 `sessions/` 根与目标文件，拒绝软链接、junction 及悬空链接，不读写外部目标。
+
+### 数据一致性
+
+- **观测刷盘重试**：导出 `RETRYABLE_FLUSH_CODES` 并接入 `state.js`，锁竞争或瞬时 I/O 错误时观测刷盘继续走重试而不是抛 `ReferenceError`。
+- **SQLite 旧库去重**：没有 `UNIQUE(name)` 约束的旧 `memu_recall_files` 在提交同名记录时清理历史重复行与对应 segments；读取侧按名称取最新版本作为防御兜底。
+- **删库清理**：`deleteLibrary` 补清 `<library>.deleted.json` 与 `<library>.imports.json`；删除库时保留仍存在的 `lexicon/<library>.json` 的 SQLite 镜像与同步记录，只有词典文件本身被移除时才删镜像。
+
+### 界面与发布
+
+- **旧运行时弹窗**：主壳关闭按钮不再等同永久保留，设置页对失败结果不再报假成功；成功后刷新引擎历史，部分删除时重新计算 `remaining` / `totalBytes`。
+- **性能与文案**：旧运行时目录扫描按目录 mtime 缓存，避免状态页和总览页重复遍历；候选返回结构化 `kind` 并支持中英文标签。
+- **发布包**：从 npm tarball 排除 `lib/client-src/` 源码；补充发布 `scripts/migrate-visibility.mjs` 与 `scripts/rebuild-auto-links.mjs`，实体修复 CLI 的备份统一走 `state.backupDatabases()`，版本号、README 与 CHANGELOG 同步到 `1.6.4`。
+
+### 移除 MemU/Python 引擎，统一使用内置 SQLite
+
+- **兼容与清理边界**：不再安装、下载、启动或调用 Python、`uv`、venv 或 `memu-cli`，整套 MemU 引擎安装链已经移除。升级后会检查旧版留下的 `engine/<version>/venv`、`engine/runtime/uv` 和 `engine/runtime/python`；提示出现在 DSH 主界面，必须经过两次明确确认才会删除，关闭或选择保留时不会动任何文件。清理范围绝不包含当前 ONNX 向量运行时、模型目录或记忆数据。
+- **内置 `node:sqlite` + FTS5 存储**：要求 Node.js `>=22.13.0`。`memu-unified.sqlite3` 负责 FTS5 索引、词典与状态快照、`Float32Array` BLOB 向量和在线 SQLite Backup API 快照；JSON 仍是记忆真相源，SQLite 镜像可在文件锁内自动对账。外部修改或强制迁移时会全量核对，防止 2 秒防抖观测刷盘把新增条目排除在 FTS 之外；单条删除使用 `rowid` 点删，高频词典计数与 `state.json` 改为增量更新。
+- **设置与升级兼容**：`rtIndexMode` 及旧 `rt-index` 后台 worker 退役；`outboundGuardModelReview`、`outboundGuardPublicFailClosed`、即时信号、`autoInstallEngine`、`pipIndexes`、`engineSource`、`engineUvMirror`、`enginePythonMirror` 和 `engineAllowUnpinned` 等废弃设置读取时静默忽略，不影响旧 `state.json` 中的其余数据。
+
+### DSH 兼容、隐私与数据一致性
+
+- **DSH 0.4 双栈兼容**：新增宿主能力探测层，兼容 `sessionData.create + agents.createFromData`、`agents.turnBoundaryOf`、`tools.getRegistration` 与 `peer.disposed/signal/readonly` 连接鉴权；在 PTC 只暴露 `run_code` 时仍能解析内部记忆工具定义，并追踪 `tool/ptc-dispatch*` 子调用，避免只读记忆查询误染回合污点。
+- **整理子会话边界**：撤回宿主 `behavior:progress-updates` 进度播报提示词；fork 种子保留完整 `system/message` 头部，不因首步过渡文本误判写入失败。
+- **隐私与披露边界**：全局提炼严格服从会话与目录的 `useGlobal` 开关；统一合并顶层 `branch_id` / `known_by` 与 `entry.context`，覆盖可见性、工作集、发送前披露守护和批量导入；首轮锚点过滤 `only_if_asked`、`secret`、`never_say`；带会话的全局图谱总览按可读集重算簇与边，不泄漏隐藏记忆。
+- **RPC 与凭据安全**：拒绝已断开、只读、非 owner 或越权角色的 RPC 连接；无会话写 RPC 默认拒绝托管库。修复空 `sessionId` 绕过、会话态导出误删关系边或泄漏纯提及实体、词典越界写入、同义词原地更新失败，以及配置 URL 跨源变化后继续复用旧密钥的问题。自定义 `baseUrl` 不再回退读取宿主环境变量 API Key。
+- **批量写入与缓存一致性**：`remember_batch` 改为显式 batch token 单次提交，失败回滚已提交后端行；并发 batch 的观测保护按文件引用计数，mutator 在副本执行，抛错不留半成品。上层 CAS 忽略纯观测字段；`clearCaches` 清空待落盘观测并在恢复期间暂停记账；2 秒防抖窗口内的只读视图继续保持冻结和稳定修订号。WebUI 拒绝非字符串 `libraryId`，会话态记忆墙只返回绑定库。
+
+### 召回、整理与界面修复
+
+- **只读复核与整理**：修复流式复核把 `text-delta` 用换行符拼接的问题；无状态重试会携带原始任务、首次错误回复与纠偏提示。整理候选覆盖判定保留动作与实体校验，只把有效且未归档或未取代的旧条目视为已覆盖；worker 预召回行附带 `fact_key`，过期预约为自动清理。
+- **召回校准**：自动注入覆盖度使用去停用词后的查询词、候选 DF 上限和更严格的强词判定；两字实体可正常命中，长句弱擦边、纯数字和滑动 3-gram 不再误得满分。词面复验限制在 Top-30；中文 `coreQueryTokens`、跨库召回上下文和词法覆盖统计均已修正。
+- **软淡化、历史版本与全局召回**：单库词法 `retrievalShare` 改为相对归一化，显式短查询可召回 `faded` 条目；相对日期与 `queryDates` 命中纳入置信度；图谱实体作为软信号并扩展主名/别名，不再冒充硬拒答锚点。显式历史追问可召回 `superseded` / `valid_to` 版本；`globalRecall` 区分自动与显式资格，并补齐拒答和低置信提示。
+- **文本与实体健壮性**：修复长连续文本展开导致的栈溢出和邮箱/URL 脱敏 ReDoS；修正中文量词、百分号锚点、自然语言否定重排、正反问句与「不错」等正向词误判；普通全大写英文不再误判为精确符号，中文日期不拆成硬锚点。实体全量扫描不再固定在 4096 对，缓存键纳入 `memoryContext`，跨库读取走内部只读通路。
+- **向量、RPC 与诊断**：向量召回先按 `allowedNames` 过滤再截断 Top-K，并校验维度一致。RPC 失败记录关联号、调用位置和插件实现构建指纹；健康状态只统计当前实现最近 24 小时的失败，旧版本、旧构建、无法归因和过期记录保留在诊断历史中，不再让升级后的新实现误报降级。
+
+### WebUI 与发布整理
+
+- **React 19 兼容**：宿主没有 `umd/` 构建时自动合成浏览器全局 bundle，并按主版本适配 `inert` 属性。修复逗号分隔输入框无法输入逗号的问题；修正本地向量模式下的冗余远端按钮和回环提示。
+- **迁移与恢复**：隔离损坏的旧引擎元数据，清理旧附件残留并同步词典至 SQLite，设置与 `config.env` 的 `memoryMode` 保持同步；本地向量仅在运行时就绪、模型校验通过且没有进行中的迁移时自动重建缺失索引，失败后保留手动重试入口。
+- **发布包**：仅分发运行时必需文件，剔除测试、内部文档、截图和开发脚本；兼容旧测试解包目录与缺失的 `package-lock.json`。
+
 ## [1.6.3] - 2026-12-22
 
 ### 紧急修复：整理必写候选无限顺延导致重复记忆与错误日期
@@ -93,7 +145,7 @@
 - 修复 `<memory-working>` 每轮强制复读当前窗口并顺带触发 `<memory-continuity>` 的问题：工作集只在压缩/重建设置 `reinjectPending` 时注入；连续性头只把锚点/召回/词典/媒体等已有内容当作依据，不再把工作集本身算作依据。
 - 修复 `outboundGuardSurface` 仅凭 Cordis 通用 `ctx.on` 误判宿主支持 `tools/pre-execute` 的问题：有 `ctx.tools.guard` 时以同步守卫为可靠主面并并行注册 `pre-execute` 供异步模型复核；二者同载按同一 execution 去重，只有 `pre-execute` 的旧宿主保持原路径。
 - 统一原生与入站路径的 `referBackEnabled` 严格开关口径；协同服务 `internal` 标记复用 `isInternalSessionBinding()`，覆盖丢失 `consolidationFork` 但保留 owner 链接或保留内部会话命名前缀的旧整理会话。
-- 本次 `1.6.0` 是一次小版本更新：把自 `1.5.4` 之后尚未发布的全部改动（记忆增强工作包、1.6.0 实测反馈修复、fork 只带父人格预设与自动回退）合并为同一次发布；继续保留 1.5.4 旧数据兼容基线。新增反馈回归测试覆盖普通证据外发、3,300 条尾部读取与多段缓存、最新引用核验、只读工具污点、渠道说话人规则、压缩工作集触发、双面守护降级去重与内部绑定识别。
+- 本次 `1.6.0` 合并了自 `1.5.4` 之后尚未发布的功能增强、实际使用反馈修复、fork 只带父人格预设与自动回退，并继续保留 1.5.4 的数据兼容基线。新增反馈回归测试覆盖普通证据外发、3,300 条尾部读取与多段缓存、最新引用核验、只读工具污点、渠道说话人规则、压缩工作集触发、双面守护降级去重与内部绑定识别。
 
 ### DSH 0.3.0-rc.3 适配
 

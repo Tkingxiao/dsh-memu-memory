@@ -21,13 +21,13 @@
 | 主动记忆数据集人工复核 | `annotationSource: synthetic-proxy`、`review: pending`、`gold: false` 不等于金标；人工逐条确认后才能改变状态 | 人工审阅；参见 `docs/active-memory-ab.md` §8 |
 | 召回相关度与偏置边界 | 在固定语料上对比相关度与强度、首因、峰终偏置，检查偏置是否覆盖更相关结果 | 代表性语料与独立评测 |
 | 宿主运行验证 | `0.2.2-rc.5` 与 `0.2.3-alpha.*` 的运行覆盖以宿主台账为准，不把源码核对升级为运行验证 | 对应宿主环境；参见 `docs/host-versions.md` §13.1 |
-| worker 实体确认 | `allowWorkerAssertion` 是预留开关，不应据此声称 worker 可以自动确认实体 | 如需启用，先更新 `docs/memory-semantics.md` §8.13 与 provisional 无边约束 |
 | 附件预览性能 | 按带图条目规模评估绑定查找与索引复用；优化必须保留每条目的可见会话授权 | 代表性带图数据与性能测量 |
-| 100k 端到端与缓存超限 | 已接快照分页、图谱概览/视口下推与流式rt；冷建仍需O(N+E)，真库写入仍整库JSON O(N)。大于单缓存预算会拒收并反复冷载，不能据合成热命中宣称整体达标 | `docs/scale-performance.md`、`docs/rt-index.md`、`docs/graph-scale.md`；最终同树完整service与写入实测 |
+| 100k 端到端与缓存超限 | 已接快照分页、SQLite FTS 候选预筛、图谱概览/视口下推；冷建仍需 O(N+E)，真库写入仍整库 JSON O(N)。大于单缓存预算会拒收并反复冷载，不能据合成热命中宣称整体达标 | `docs/scale-performance.md`、`docs/graph-scale.md`；最终同树完整 service 与写入实测 |
 | 预设工具面与 worker 限制 | fork 已在真实宿主按最终模型请求表核对（`scripts/check-fork-preset-live-host.mjs`：派生人格预设后只剩记忆工具 + 宿主程序入口）；worker 复用父预设，其最终请求表仍只按注册表与 restrict 结果推断，需要隔离示例预设再验证 | 自带工具的隔离示例预设；参见 `docs/host-api.md` §6.8 |
 | 宿主程序入口不进派生工具面 | `cua_run_code`（部分宿主还有 `run_code`）由宿主按 agent 作用域挂载，既不是预设行也不受 `tools.restrict()` 裁剪，派生 fork 一定看得到；执行层守卫同样按 agent 作用域查找，无法据此断言它们被拦。当前只靠任务书「只使用列出的工具」约束，并记 `CONSOLIDATION_DERIVED_FORK_HOST_ENTRY` 诊断 | 宿主提供隐藏/派生预设或按 agent 关闭程序入口的公开 API |
-| 外发守护同步路径的覆盖面 | 宿主只提供 `ctx.tools.guard` 时，那条回调是同步的，只能做「受限来源代码比对」；`outboundGuardEvidence` 与公开渠道模型复核需要 `tools/pre-execute`。启用那两项而只有 guard 时只打一条 warn，不代表全量守护已生效 | 宿主提供同步可用的证据/复核接口，或统一到 `tools/pre-execute` |
+| 外发守护同步路径的覆盖面 | 宿主只提供 `ctx.tools.guard` 时，那条回调是同步的，只能做「受限来源代码比对」；`outboundGuardEvidence` 的异步证据读取需要 `tools/pre-execute`。启用它而只有 guard 时只打一条 warn，不代表证明层检查已生效（当前守护本身为零模型检查） | 宿主提供同步可用的证据读取接口，或统一到 `tools/pre-execute` |
 | 本地向量启动自检与已装 profile 不一致 | 启动复用检查（`inspectPlan` deep）判不存在时反复记 `LOCAL_VECTOR_RUNTIME_ABSENT`（`alert:true`），而同一份报告里组件证据显示 runtime 已装、模型/库齐全，只带 `manifestMetadataDrift: ["sources"]`；成功健康检查才自动清告警 | 需要复现环境导出 `plan.errors`，或在自检里补更细的校验项诊断 |
+| Cross-Encoder 精排（暂不实现） | 定位为可选的本地精排层，不是默认必经链路：只用本地 ONNX 小模型/量化模型，复用受管 embedding runtime；只在显式召回或复杂查询对 Top-12–20 候选精排，自动注入保持现有规则重排且不增加延迟预算；必须排在可见性/秘密边界/冲突/失效过滤之后，超时或失败 fail-open 回退现有重排；不采用远程 API，避免记忆内容外发；上线前需完成模型体积/许可/冷启动评估、分数校准、mock 测试，并在扩充后的 RP 金标与 memory-recall-bank 难例上证明 Top-1/MRR 收益且不劣化精确符号/否定/边界场景 | 先完成 RP 金标难例扩充与融合/路由/元数据/粒度优化；确认语义精排是主要瓶颈后再立项实现 |
 
 ### 14.3 存量数据与实体修复
 

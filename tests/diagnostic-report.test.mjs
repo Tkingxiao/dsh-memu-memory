@@ -291,6 +291,40 @@ test('deleted and internal worker bindings do not pin workers health with stale 
   assert.notEqual(report.components.workers.status, 'degraded')
 })
 
+test('stale persisted consolidation failures do not pin workers health', () => {
+  const now = Date.now()
+  writeJson('state.json', { settings: {}, libraries: {}, sessions: {
+    stale: {
+      lastSleepError: 'old failure', lastTurnAt: new Date(now - 72 * 3_600_000).toISOString(),
+      sleepRetryAt: new Date(now - 48 * 3_600_000).toISOString(),
+    },
+  } })
+  let report = environment.collectDiagnosticReport()
+  assert.equal(report.components.state.evidence.consolidationFailures, 0)
+  assert.notEqual(report.components.workers.status, 'degraded')
+
+  writeJson('state.json', { settings: {}, libraries: {}, sessions: {
+    active: {
+      lastSleepError: 'current failure',
+      sleepRetryAt: new Date(now + 3_600_000).toISOString(),
+    },
+  } })
+  report = environment.collectDiagnosticReport()
+  assert.equal(report.components.state.evidence.consolidationFailures, 1)
+  assert.equal(report.components.workers.status, 'degraded')
+})
+
+test('expected capability, metadata and cooldown messages are informational diagnostics', () => {
+  for (const message of [
+    'dsh-memu-memory: host does not implement connection.authorizeLibrary; library route relies on the HTTP admission guard alone (requestRejection or admit)',
+    'vector profile bge-small-zh-v1.5-int8: manifest metadata moved (sources); accepting the recorded profile because the artifacts themselves are unchanged',
+    'consolidation freeze expired: fork-turn-failed streak reset after cooldown; retrying this window',
+  ]) {
+    const entry = diagnostics.recordDiagnostic({ level: 'warn', scope: 'plugin', code: 'MEMU_WARNING', message, source: 'warn-sink' })
+    assert.equal(entry.level, 'info', message)
+  }
+})
+
 test('known failure layers, correlation and dedupe retain the latest context', () => {
   const error = Object.assign(new Error('worker timeout'), { code: 'LOCAL_VECTOR_WORKER_TIMEOUT' })
   const first = diagnostics.recordErrorDiagnostic(error, { operation: 'embed', correlationId: 'turn-one', context: { sessionId: 'original-session-id', route: 'managed-local' } })
@@ -303,6 +337,7 @@ test('known failure layers, correlation and dedupe retain the latest context', (
   assert.equal(second.context.sessionId, context.diagnosticRef('second-session'))
   assert.equal(second.error.code, error.code)
   assert.ok(second.versions.plugin)
+  assert.match(second.versions.pluginBuild, /^[a-f0-9]{16}$/)
   assert.equal(diagnostics.listDiagnostics({ q: second.correlationId }).total, 1)
   assert.equal(diagnostics.listDiagnostics({ q: 'embed' }).total, 1)
 })
@@ -325,8 +360,8 @@ test('copyable report preserves technical fields and is byte-for-byte read-only'
   const report = environment.collectDiagnosticReport()
   assert.equal(report.schemaVersion, 1)
   assert.equal(report.redacted, true)
-  assert.equal(report.components.engine.evidence.current.version, '0.11.0b3')
-  assert.equal(report.components.engine.status, 'skipped')
+  assert.equal(report.components.engine.evidence.current.version, 'builtin-sqlite-fts5')
+  assert.equal(report.components.engine.status, 'observed')
   assert.equal(report.components.engine.evidence.required, false)
   assert.equal(report.components.state.evidence.sessions, 1)
   assert.equal(report.components.state.evidence.recallFailures, 1)
@@ -348,7 +383,7 @@ test('absent and corrupt metadata do not create, quarantine or repair source fil
   const before = inventory()
   const report = environment.collectDiagnosticReport()
   assert.equal(report.components.state.status, 'error')
-  assert.equal(report.components.engine.evidence.status, 'installing')
+  assert.equal(report.components.engine.evidence.status, 'ready')
   assert.deepEqual(inventory(), before)
   assert.ok(fs.existsSync(path.join(home, 'engine', '0.11.0b3', 'venv.tmp-test')))
 })
@@ -387,66 +422,48 @@ test('real-profile metadata distinguishes normal unmapped membership from declar
   assert.equal(missing.components.vector.code, 'VECTOR_DATABASE_MISSING')
 })
 
-test('required engine reports a failed upgrade while retaining current executable and installed version evidence', () => {
+test('required builtin engine reports healthy ready status even when legacy engine/ files are absent or failed', () => {
   writeJson('state.json', { settings: { memoryBackend: 'api' } })
-  writeJson('engine/current.json', { version: '0.11.0b3', python: process.execPath, venv: path.join(home, 'venv') })
-  fs.mkdirSync(path.join(home, 'venv'), { recursive: true })
-  fs.writeFileSync(path.join(home, 'venv', 'pyvenv.cfg'), 'version = 3.13.7\ncommand = original-dialogue-value\n')
-  const dist = path.join(home, 'venv', 'Lib', 'site-packages', 'memu_cli-0.11.0b3.dist-info')
-  fs.mkdirSync(dist, { recursive: true })
-  fs.writeFileSync(path.join(dist, 'METADATA'), 'Name: memu-cli\nVersion: 0.11.0b3\n\noriginal-dialogue-value')
-  writeJson('engine/state.json', { status: 'failed', error: 'worker: original-dialogue-value', step: 'install' })
   const before = inventory()
   const report = environment.collectDiagnosticReport()
-  assert.equal(report.components.engine.status, 'error')
-  assert.equal(report.components.engine.code, 'ENGINE_INSTALL_FAILED')
+  assert.equal(report.components.engine.status, 'observed')
+  assert.equal(report.components.engine.code, null)
   assert.equal(report.components.engine.evidence.status, 'ready')
-  assert.equal(report.components.engine.evidence.current.executableExists, true)
   assert.equal(report.components.engine.evidence.required, true)
-  assert.equal(report.components.engine.evidence.installed.python.version, '3.13.7')
-  assert.equal(report.components.engine.evidence.installed.distribution.version, '0.11.0b3')
-  assert.equal(report.components.engine.evidence.installed.execution, 'unknown')
-  assert.ok(!report.text.includes('original-dialogue-value'))
+  assert.equal(report.components.engine.evidence.current.executableExists, true)
+  assert.equal(report.components.engine.evidence.current.fts5, true)
   assert.deepEqual(inventory(), before)
   const checked = environment.runEnvironmentCheck().items.find(row => row.id === 'engine')
-  assert.equal(checked.level, 'error')
-  assert.equal(checked.code, 'ENGINE_INSTALL_FAILED')
+  assert.equal(checked.level, 'ok')
 })
 
 for (const scenario of ['absent', 'missing', 'failed']) {
-  test(`unused engine ${scenario} is skipped for the lexical route without attention`, () => {
+  test(`builtin engine stays healthy for lexical route (${scenario}) without attention`, () => {
     writeJson('state.json', { settings: { memoryBackend: 'agent' } })
     if (scenario === 'missing') writeJson('engine/current.json', { version: '0.11.0b3', python: path.join(home, 'missing-python.exe'), venv: path.join(home, 'missing-venv') })
     if (scenario === 'failed') writeJson('engine/state.json', { status: 'failed', error: 'worker: original-dialogue-value' })
     const before = inventory()
     const report = environment.collectDiagnosticReport()
-    assert.equal(report.components.engine.status, 'skipped')
+    assert.equal(report.components.engine.status, 'observed')
     assert.equal(report.components.engine.code, null)
-    assert.equal(report.components.engine.evidence.required, false)
-    assert.equal(report.components.engine.evidence.affectsCurrentRoute, false)
     assert.equal(report.health.attention, false)
     assert.ok(!report.text.includes('original-dialogue-value'))
     assert.deepEqual(inventory(), before)
     assert.equal(environment.runEnvironmentCheck().items.find(row => row.id === 'engine').level, 'skipped')
   })
   for (const vectorSource of ['local', 'api']) {
-    test(`required ${vectorSource} engine ${scenario} is an actionable error`, () => {
+    test(`required ${vectorSource} builtin engine stays healthy (${scenario})`, () => {
       writeJson('state.json', { settings: { memoryBackend: 'api', vectorSource } })
       if (scenario === 'missing') writeJson('engine/current.json', { version: '0.11.0b3', python: path.join(home, 'missing-python.exe'), venv: path.join(home, 'missing-venv') })
       if (scenario === 'failed') writeJson('engine/state.json', { status: 'failed', error: 'python: original-dialogue-value' })
       const before = inventory()
       const report = environment.collectDiagnosticReport()
-      const code = scenario === 'failed' ? 'ENGINE_INSTALL_FAILED' : 'ENGINE_MISSING'
-      assert.equal(report.components.engine.status, 'error')
-      assert.equal(report.components.engine.code, code)
-      assert.equal(report.components.engine.evidence.required, true)
-      assert.equal(report.components.engine.evidence.affectsCurrentRoute, true)
-      assert.equal(report.health.attention, true)
+      assert.equal(report.components.engine.status, 'observed')
+      assert.equal(report.components.engine.code, null)
       assert.ok(!report.text.includes('original-dialogue-value'))
       assert.deepEqual(inventory(), before)
       const checked = environment.runEnvironmentCheck().items.find(row => row.id === 'engine')
-      assert.equal(checked.level, 'error')
-      assert.equal(checked.code, code)
+      assert.equal(checked.level, 'ok')
     })
   }
 }
@@ -472,7 +489,7 @@ test('missing observations stay unknown and no active database remains a normal 
   assert.equal(report.health.status, 'unknown')
   assert.ok(report.health.coverage.unverified.includes('workers'))
   assert.equal(report.environment.items.find(row => row.id === 'workers').ok, false)
-  assert.equal(report.components.engine.status, 'skipped')
+  assert.equal(report.components.engine.status, 'observed')
   assert.equal(report.components.vector.status, 'skipped')
   assert.equal(report.health.attention, false)
 })

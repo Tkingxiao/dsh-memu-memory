@@ -42,6 +42,8 @@ check('text format', process.execPath, ['scripts/check-text-format.mjs'])
 check('i18n', process.execPath, ['scripts/check-i18n.mjs'])
 // The browser loads the generated graph bundle.
 check('graph bundle', process.execPath, ['scripts/build-graph.mjs', '--check'])
+// The browser loads the single-closure bundle assembled from lib/client-src.
+check('client bundle', process.execPath, ['scripts/build-client.mjs', '--check'])
 // Validate the package file whitelist before npm removes duplicate entries.
 check('package.json', process.execPath, ['-e', 'const p=JSON.parse(require("fs").readFileSync("package.json","utf8"));if(!Array.isArray(p.files)||new Set(p.files).size!==p.files.length)throw new Error("package.json: files must be an array with no duplicates")'])
 
