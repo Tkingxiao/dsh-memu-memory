@@ -15,7 +15,9 @@ process.env.DSH_MEMU_HOME = home
 
 const plugin = await import('../lib/index.js')
 const { ENGINE_VERSION } = await import('../lib/builtin-engine.js')
-const { getSettings, getMemoryBackend } = await import('../lib/state.js')
+const state = await import('../lib/state.js')
+const { getSettings, getMemoryBackend } = state
+const { fakeScheduleService } = await import('./stubs/dsh-schedule.js')
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
@@ -44,14 +46,17 @@ function fakeCtx() {
   return { ctx, info, warn, tools, disposers, handlers }
 }
 
-async function pluginHost(serviceNames) {
+// Retain the registered callback so tests can drive a tick through Cordis.
+async function pluginHost(serviceNames, { schedule = null, registry = null } = {}) {
   const ctx = new Context()
-  const calls = { timeout: 0, interval: 0, intervalDisposed: 0 }
+  const calls = { timeout: 0, interval: 0, intervalDisposed: 0, intervalCallbacks: [] }
   ctx.provide('tools', { register() { return () => {} } })
+  if (schedule) ctx.provide('schedule', schedule)
+  if (registry) ctx.provide('workspaceRegistry', registry)
   for (const serviceName of serviceNames) {
     ctx.provide(serviceName, {
       timeout() { calls.timeout += 1; return () => {} },
-      interval() { calls.interval += 1; return () => { calls.intervalDisposed += 1 } },
+      interval(callback) { calls.interval += 1; calls.intervalCallbacks.push(callback); return () => { calls.intervalDisposed += 1 } },
     })
   }
   ctx.mixin(serviceNames[0], ['timeout', 'interval'])
@@ -122,4 +127,83 @@ test('the host timer binding accepts std:timer and the legacy timer name once', 
   assert.equal(both.calls.interval, 1, 'a host exposing both names must still register one cycle sweep')
   await both.ctx.fiber.dispose()
   assert.equal(both.calls.intervalDisposed, 1)
+})
+
+// A direct pass call would miss a timer scope that hides host services from the sweep.
+test('the real cycle tick reaches host services through both timer generations', async () => {
+  const original = state.getSettings()
+  try {
+    state.updateSettings({
+      salientWake: 'schedule', salientWakeHour: '09:00', salientWakeTimeZone: 'UTC',
+      sleepConsolidation: false, autoCurateEveryHours: 0,
+    })
+    const cwd = path.join(home, 'cycle-project')
+    const binding = state.ensureSession('cycle-context-session', { cwd, agentPreset: 'coding' })
+    state.setSessionBinding('cycle-context-session', { useLibrary: true, useGlobal: false })
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+    const index = state.loadPrivateIndex(binding.libraryId)
+    index.entries['cycle-context-remember'] = {
+      track: 'memory', layer: 'long_term', title: '明天要交的稿', content: 'body never reaches the prompt',
+      status: 'active', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      salientDate: tomorrow,
+    }
+    state.savePrivateIndex(binding.libraryId, index)
+    assert.equal(state.effectiveScope(state.getSessionBinding('cycle-context-session')).useLibrary, true)
+
+    for (const service of ['std:timer', 'timer']) {
+      const schedule = fakeScheduleService()
+      let registryListCalls = 0
+      const registry = { list() { registryListCalls += 1; return [{ path: cwd }] } }
+      const host = await pluginHost([service], { schedule, registry })
+      try {
+        assert.equal(host.calls.interval, 1, `${service} must own exactly one cycle sweep`)
+        assert.equal(host.calls.intervalCallbacks.length, 1)
+        host.calls.intervalCallbacks[0]()
+        const tomorrowTitle = `memu:due:cycle-context-session:${tomorrow}`
+        const deadline = Date.now() + 5000
+        while (Date.now() < deadline && !schedule.calls.create.some((call) => call.title === tomorrowTitle)) {
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+        assert.ok(registryListCalls > 0, 'the tick must read the workspace registry through the real context')
+        // Before 09:00 UTC the same date can also create a preview for today.
+        const tomorrowCalls = schedule.calls.create.filter((call) => call.title === tomorrowTitle)
+        assert.equal(tomorrowCalls.length, 1, 'the tick must schedule the bound session for tomorrow exactly once')
+        for (const call of schedule.calls.create) {
+          assert.deepEqual(call.target, { kind: 'session', sessionId: 'cycle-context-session' })
+        }
+        const task = tomorrowCalls[0]
+        assert.deepEqual(task.timing, { kind: 'at', at: { date: tomorrow, time: '09:00:00', time_zone: 'UTC' } })
+        assert.match(task.prompt, /^\[dsh-memu-memory 日期提醒\]/)
+        assert.ok(task.prompt.includes('明天要交的稿'))
+        assert.ok(!task.prompt.includes('body never reaches the prompt'))
+      } finally {
+        await host.fiber.dispose()
+      }
+      assert.equal(host.calls.intervalDisposed, 1, `${service} must dispose its cycle sweep on unload`)
+    }
+  } finally {
+    state.updateSettings({
+      salientWake: original.salientWake, salientWakeHour: original.salientWakeHour,
+      salientWakeTimeZone: original.salientWakeTimeZone,
+      sleepConsolidation: original.sleepConsolidation, autoCurateEveryHours: original.autoCurateEveryHours,
+    })
+    try { state.deleteSessionBinding('cycle-context-session') } catch {}
+  }
+})
+
+test('registerCycle keeps the legacy single-argument call working', async () => {
+  const { registerCycle } = await import('../lib/cycle.js')
+  const callbacks = []
+  let disposed = 0
+  const ctx = {
+    interval(callback) { callbacks.push(callback); return () => { disposed += 1 } },
+    get() { return undefined },
+  }
+  const dispose = registerCycle(ctx)
+  try {
+    assert.equal(callbacks.length, 1, 'the legacy call still arms one sweep')
+  } finally {
+    dispose()
+  }
+  assert.equal(disposed, 1, 'the legacy disposer still tears the sweep down')
 })

@@ -53,6 +53,7 @@ function strictV4Host({ id, cwd, createFromDataError = null } = {}) {
     createFromDataCalls: [],
     agentsCreateCalls: [],
     closedData: 0,
+    startProbes: 0,
     disposed: [],
     handlers: [],
   }
@@ -128,8 +129,10 @@ function strictV4Host({ id, cwd, createFromDataError = null } = {}) {
     },
   }
   const agents = {
-    start() {
-      throw new Error('registry start is not called directly by this compatibility fixture')
+    // Private registry hook: a public-signature based adapter must never probe it.
+    get start() {
+      rec.startProbes += 1
+      return () => { throw new Error('registry start is not called directly by this compatibility fixture') }
     },
     get: key => childAgents.get(key) || null,
     async create(spec) {
@@ -141,9 +144,14 @@ function strictV4Host({ id, cwd, createFromDataError = null } = {}) {
       }
       return makeHandle(spec.sessionId, spec.meta || {})
     },
-    async createFromData(data, options) {
+    // New protocol arity: `options` is defaulted, so Function.length is 1.
+    async createFromData(data, options = {}) {
       rec.createFromDataCalls.push({ data, options })
-      if (createFromDataError) throw createFromDataError
+      if (createFromDataError) {
+        // The host owns the data on entry and closes the writer when startup fails.
+        await data.close()
+        throw createFromDataError
+      }
       return makeHandle(data.header.id, data.header)
     },
   }
@@ -184,6 +192,7 @@ test('strict 0.4 agents contract: seeded consolidation routes through sessionDat
   assert.equal(ctx.rec.sessionDataCreated[0].meta.isSeeded, true)
   assert.equal(ctx.rec.sessionDataCreated[0].options.inheritedEventCount > 0, true)
   assert.equal('mode' in ctx.rec.createFromDataCalls[0].options, false)
+  assert.equal(ctx.rec.startProbes, 0, 'public-signature detection never probes the private start hook')
 })
 
 test('strict 0.4 agents contract: unseeded entityReviewOnly calls agents.create without isSeeded', async () => {
@@ -201,8 +210,9 @@ test('strict 0.4 agents contract: unseeded entityReviewOnly calls agents.create 
   assert.equal(ctx.rec.createFromDataCalls.length, 0)
 })
 
-test('createConsolidationAgent closes sessionData when createFromData rejects', async () => {
-  const ctx = strictV4Host({ id: 'close-check', cwd: home, createFromDataError: new Error('reject-boom') })
+test('createConsolidationAgent does not double-close when the host rejects createFromData', async () => {
+  const hostError = new Error('reject-boom')
+  const ctx = strictV4Host({ id: 'close-check', cwd: home, createFromDataError: hostError })
   await assert.rejects(
     () => createConsolidationAgent(ctx, {
       agents: ctx.get('agents'),
@@ -211,9 +221,10 @@ test('createConsolidationAgent closes sessionData when createFromData rejects', 
       seedEvents: [{ type: 'user/message', seq: 0 }],
       buildForkSeed: (evts, lastSeq) => ({ seeded: true, events: evts, lastSeq }),
     }),
-    /reject-boom/,
+    error => error === hostError,
   )
-  assert.equal(ctx.rec.closedData, 1)
+  assert.equal(ctx.rec.closedData, 1, 'host closes the writer once and the adapter does not double-close')
+  assert.equal(ctx.rec.startProbes, 0, 'public-signature detection never probes the private start hook')
 })
 
 test('the legacy host compatibility barrel retains the same public adapter functions', () => {

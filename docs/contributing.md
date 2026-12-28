@@ -16,7 +16,7 @@
 
 ```bash
 node --check lib/<改过的文件>.js     # 语法（源码是 ESM，别用 require 试）
-npm test                             # 全量；真实引擎用例默认跳过
+npm test                             # 全量；内置 SQLite 用例默认运行，按平台核对跳过项
 node scripts/acceptance-local.mjs    # 检查验收项；UI 改动仍需重新审查视觉结果
 npm run check                        # node --check + i18n 键对齐 + package.json 可解析 + 文档预算 + 图谱 bundle 漂移
 ```

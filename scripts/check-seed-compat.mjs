@@ -58,42 +58,32 @@ if (!fs.existsSync(resolverAnchor)) {
   process.exit(1)
 }
 
-// dsh-session-store and its peer dependencies are linked under the Host/CLI
-// workspace, not necessarily beside dsh-session. Resolve session/store from the
-// CLI anchor, then resolve data and cordis from the actual store package scope.
-const anchorRequire = createRequire(pathToFileURL(resolverAnchor).href)
+// pnpm 把依赖放在 .pnpm 真实目录，符号链接锚点解析不到同伴包。先 realpath 再建
+// createRequire，才能从真实安装树解析 session/store。旧宿主（如 0.2.2-rc.5）先走
+// Session.create，store/data/cordis 到需要时再按真实锚点解析。
+const realAnchor = fs.realpathSync(resolverAnchor)
+const anchorRequire = createRequire(pathToFileURL(realAnchor).href)
 let sessionPkg
-let sessionStorePkg
 try {
   sessionPkg = args.sessionPkg ? path.resolve(args.sessionPkg) : anchorRequire.resolve('@deepseek-ai/dsh-session')
-  sessionStorePkg = anchorRequire.resolve('@deepseek-ai/dsh-session-store')
 } catch (error) {
-  console.error('无法从宿主 resolver anchor 解析 session/store 包:', error?.message || error)
+  console.error('无法从宿主 resolver anchor 解析 session 包:', error?.message || error)
   process.exit(1)
 }
-if (!fs.existsSync(sessionPkg) || !fs.existsSync(sessionStorePkg)) {
-  console.error('宿主 session/store 入口不存在:', JSON.stringify({ sessionPkg, sessionStorePkg }))
+if (!fs.existsSync(sessionPkg)) {
+  console.error('宿主 session 入口不存在: ' + sessionPkg)
   process.exit(1)
 }
-const storeRequire = createRequire(pathToFileURL(sessionStorePkg).href)
-let sessionDataPkg
-let cordisPkg
-try {
-  sessionDataPkg = storeRequire.resolve('@deepseek-ai/dsh-session-data')
-  cordisPkg = storeRequire.resolve('@deepseek-ai/cordis')
-} catch (error) {
-  console.error('无法从 dsh-session-store peer scope 解析 session-data/cordis:', error?.message || error)
-  process.exit(1)
-}
-console.log(`宿主 resolver anchor: ${resolverAnchor}`)
-console.log(`宿主 dsh-session-store: ${sessionStorePkg}`)
-console.log(`store peer @deepseek-ai/dsh-session-data: ${sessionDataPkg}`)
-console.log(`store peer @deepseek-ai/cordis: ${cordisPkg}`)
+console.log(`宿主 resolver anchor: ${realAnchor}`)
+console.log(`宿主 dsh-session 入口: ${sessionPkg}`)
 
 // compactSeedEvents 会写 consolidation.json 之外还可能触达插件状态面：隔离到临时目录，
-// 与 npm run replay 同一手法。检查本身是纯内存的，这只是防御。
-process.env.DSH_MEMU_MEMORY_HOME = process.env.DSH_MEMU_HOME =
-  fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-seed-compat-'))
+// 与 npm run replay 同一手法。检查本身是纯内存的，这只是防御；退出时只清理本次目录。
+const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-seed-compat-'))
+process.env.DSH_MEMU_MEMORY_HOME = process.env.DSH_MEMU_HOME = tempHome
+process.on('exit', () => {
+  try { fs.rmSync(tempHome, { recursive: true, force: true }) } catch {}
+})
 
 const hostSession = await import(pathToFileURL(sessionPkg).href)
 const { buildForkSeed } = hostSession
@@ -141,8 +131,26 @@ try {
   const seed = buildForkSeed(compacted, compacted.length - 1)
   const header = { version: 4, id: 'dsh-memu-seed-compat', createdAt: T, cwd: process.cwd(), isSeeded: true }
   if (typeof hostSession.Session?.create === 'function') {
+    console.log('宿主内置 Session.create 可用，直接用它校验种子（无需独立 session-store）')
     hostSession.Session.create(header.id, seed, header, compacted.length)
   } else {
+    // Session/Store 自 0.2.3-alpha.4 起拆成独立包：此时才按真实锚点解析 store，再沿
+    // store 的 peer scope 解析 data/cordis。更旧的宿主走上面的 Session.create。
+    let sessionStorePkg
+    let sessionDataPkg
+    let cordisPkg
+    try {
+      sessionStorePkg = anchorRequire.resolve('@deepseek-ai/dsh-session-store')
+      const storeRequire = createRequire(pathToFileURL(sessionStorePkg).href)
+      sessionDataPkg = storeRequire.resolve('@deepseek-ai/dsh-session-data')
+      cordisPkg = storeRequire.resolve('@deepseek-ai/cordis')
+    } catch (error) {
+      console.error('无法从宿主安装树解析 session-store/session-data/cordis:', error?.message || error)
+      process.exit(1)
+    }
+    console.log(`宿主 dsh-session-store: ${sessionStorePkg}`)
+    console.log(`store peer @deepseek-ai/dsh-session-data: ${sessionDataPkg}`)
+    console.log(`store peer @deepseek-ai/cordis: ${cordisPkg}`)
     const { Session } = await import(pathToFileURL(sessionStorePkg).href)
     const { ArraySessionData, SessionDataService } = await import(pathToFileURL(sessionDataPkg).href)
     const { Context } = await import(pathToFileURL(cordisPkg).href)

@@ -92,6 +92,7 @@ test('a backup can be deleted, and only that one', async () => {
 // created, pruned or restored by this file.
 // ---------------------------------------------------------------------------
 const backup = await import('../lib/backup.js')
+const { settingsRoutes } = await import('../lib/application/routes/settings-routes.js')
 
 function tempRoot(tag) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-' + tag + '-'))
@@ -492,6 +493,43 @@ test('a restore that starts with an ordinary file at an optional tree root still
       assert.equal(fs.existsSync(vector), true, 'a refusal before live writes keeps the vector pointer active')
     } finally { releaseRoot(root) }
   }
+})
+
+test('the settings restore route keeps a safety backup before refusing an ordinary optional-tree file', async () => {
+  const root = tempRoot('route-restore-optional-file')
+  try {
+    seed(root, 'backup')
+    fs.mkdirSync(path.join(root, 'attachments'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'attachments', 'keep.txt'), 'attachment')
+    const name = path.basename(await state.backupDatabases())
+    seed(root, 'live')
+    // After the backup, occupy the optional attachments tree with an ordinary file.
+    fs.rmSync(path.join(root, 'attachments'), { recursive: true, force: true })
+    fs.writeFileSync(path.join(root, 'attachments'), 'not a directory')
+
+    const before = new Set(completeNames())
+    let caught = null
+    try {
+      await settingsRoutes.restoreBackup({}, { name })
+    } catch (error) { caught = error }
+
+    assert.ok(caught, 'the real settings restore route refused the replacement')
+    assert.equal(caught.code, 'DSH_MEMU_BACKUP_RESTORE_FAILED')
+    assert.ok(caught.safety, 'the real entry point saved a safety backup before refusing the ordinary file')
+    assert.match(caught.message, /saved as/i)
+    const safety = path.join(root, 'backups', caught.safety)
+    assert.equal(before.has(caught.safety), false, 'the safety backup is a fresh snapshot')
+    const safetyEntry = backup.scanBackups({ verify: true }).find((entry) => entry.name === caught.safety)
+    assert.equal(safetyEntry?.status, 'complete')
+    assert.equal(safetyEntry?.label, 'before-restore')
+    assert.equal(fs.existsSync(path.join(safety, 'state.json')), true)
+    assert.equal(fs.existsSync(path.join(safety, 'index', 'lib-a.json')), true)
+    const snapshotState = JSON.parse(fs.readFileSync(path.join(safety, 'state.json'), 'utf8'))
+    const snapshotIndex = JSON.parse(fs.readFileSync(path.join(safety, 'index', 'lib-a.json'), 'utf8'))
+    assert.equal(snapshotState.marker, 'live', 'the safety snapshot captured the live state')
+    assert.equal(snapshotIndex.marker, 'live', 'the safety snapshot captured the live index')
+    assert.equal(fs.readFileSync(path.join(root, 'attachments'), 'utf8'), 'not a directory', 'the ordinary file is untouched')
+  } finally { releaseRoot(root) }
 })
 
 test('a restore callback that fails before live writes does not retire the vector pointer', async () => {

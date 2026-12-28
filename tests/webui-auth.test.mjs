@@ -29,7 +29,13 @@ const routeSpecs = []
 // callbackMode: 'present' | 'throw' | 'absent' — 'absent' models a host that
 // does not implement authorizeLibrary at all (typeof check must fail).
 const auth = { decision: undefined, calls: 0, libraryDecision: true, libraryCalls: 0, libraryRequests: [], callbackMode: 'present' }
+const scheduleProbe = { current: null, throwOnGet: false }
 registerRpc({
+  get(id) {
+    if (id !== 'schedule') return undefined
+    if (scheduleProbe.throwOnGet) throw new Error('service "schedule" is not injected')
+    return scheduleProbe.current
+  },
   inject: (_deps, build) => build({
     effect: (fn) => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} },
     webServer: { register: (spec) => { routeSpecs.push(spec); return () => {} } },
@@ -1108,4 +1114,45 @@ test('modern WebServer admission is reused without authenticating an admitted pe
   await deniedRes.done
   assert.equal(deniedRes.status, 403)
   assert.equal(deniedRes.text, 'forbidden')
+})
+
+// §13.6：schedule 指纹是 getState 请求时的实时能力形状，晚激活/撤下/方法缺失/探测
+// 抛错都要如实反映，且只读检查、不调用 schedule 的任何方法。
+test('getState reports the live schedule capability and never freezes a stale none', async () => {
+  const surface = await import('../lib/host-surface.js')
+  const before = surface.hostSurface().schedule
+  const noCall = (name) => () => assert.fail(`schedule.${name} must not be called by a read-only probe`)
+  const globalService = () => ({ create: noCall('create'), list: noCall('list'), edit: noCall('edit') })
+  const readSurface = async () => {
+    const { res } = await send(prefixes[0].route, '/dsh-memu-memory/getState', { method: 'POST', body: envelope('getState') })
+    assert.equal(res.status, 200)
+    const body = JSON.parse(res.text)
+    assert.equal(body.result.ok, true, JSON.stringify(body.result.error))
+    return body.result.value.hostSurface
+  }
+  try {
+    // 晚激活：建链时为空，之后注入完整 global 服务，getState 必须实时读出 global。
+    scheduleProbe.current = globalService()
+    assert.equal((await readSurface()).schedule, 'global', 'a late-activated schedule service must be visible to getState')
+
+    // 方法缺失：create/list/edit 缺一不可虚报。
+    scheduleProbe.current = { create: noCall('create'), list: noCall('list') }
+    assert.equal((await readSurface()).schedule, 'none', 'an incomplete schedule service must stay none')
+
+    // 撤下：服务被移除后不能沿用上一次的 global。
+    scheduleProbe.current = globalService()
+    assert.equal((await readSurface()).schedule, 'global')
+    scheduleProbe.current = null
+    assert.equal((await readSurface()).schedule, 'none', 'a removed schedule service must not keep a stale global')
+
+    // 探测抛错：读取服务本身失败时也不能沿用过期 global。
+    scheduleProbe.current = globalService()
+    assert.equal((await readSurface()).schedule, 'global')
+    scheduleProbe.throwOnGet = true
+    assert.equal((await readSurface()).schedule, 'none', 'a probe that throws must not keep a stale global')
+  } finally {
+    scheduleProbe.current = null
+    scheduleProbe.throwOnGet = false
+    surface.noteHostSurface('schedule', before)
+  }
 })

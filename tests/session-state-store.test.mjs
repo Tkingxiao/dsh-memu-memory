@@ -13,7 +13,7 @@ import { memoryRefKey } from '../lib/paths.js'
 import { scopeGenerationOf } from '../lib/consolidation-ledger.js'
 import { libraryAccessible } from '../lib/integration-access.js'
 import { normalizeMemoryContext } from '../lib/context.js'
-import { normalizeEmotion, derivedValence } from '../lib/mood.js'
+import { BASE_AROUSAL, normalizeEmotion, derivedValence } from '../lib/mood.js'
 import { localCalendarDay } from '../lib/temporal.js'
 
 function messageChannelOf(source) {
@@ -132,6 +132,7 @@ function createHarness({ sessions = {}, libraries = {}, settings = {}, workspace
       normalizeMemoryContext,
       normalizeEmotion,
       derivedValence,
+      baseArousal: BASE_AROUSAL,
       localCalendarDay,
       randomUUID: fixture.randomUUID,
     }),
@@ -153,6 +154,96 @@ function sessionState(sessionId, scopeKey = normalizeCwd(path.join('workspace', 
     },
   }
 }
+
+test('setSessionMood seeds the 0.35 arousal baseline while keeping explicit zero and legacy defaults', () => {
+  const harness = createHarness({
+    libraries: { lib1: { scopeKey: '__default__', archived: false } },
+    sessions: sessionState('s1', '__default__'),
+  })
+  const { store } = harness
+  const emotion = normalizeEmotion({ joy: 1, anger: 0, sorrow: 0, fear: 0 })
+
+  for (const arousal of [undefined, null, 'loud', Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(store.setSessionMood('s1', { emotion, arousal }).mood.arousal, BASE_AROUSAL)
+  }
+  for (const [arousal, expected] of [[0, 0], [5, 1], [-3, 0]]) {
+    assert.equal(store.setSessionMood('s1', { emotion, arousal }).mood.arousal, expected)
+  }
+
+  // Legacy valence-only shape: valence kept, arousal baseline, dominance still defaults to 0.
+  const legacy = store.setSessionMood('s1', { valence: -0.6 }).mood
+  assert.equal(legacy.emotion, null)
+  assert.equal(legacy.valence, -0.6)
+  assert.equal(legacy.arousal, BASE_AROUSAL)
+  assert.equal(legacy.dominance, 0)
+  const legacyClamp = store.setSessionMood('s1', { valence: 9, dominance: -9 }).mood
+  assert.equal(legacyClamp.valence, 1)
+  assert.equal(legacyClamp.dominance, -1)
+})
+
+test('mood boundary: ensureSession auto domain repair retires a stale session mood', () => {
+  const cwd = path.join('workspace', 'domain-bypass')
+  const scopeKey = normalizeCwd(cwd)
+  const mood = () => ({ valence: 0.8, emotion: { joy: 1, anger: 0, sorrow: 0, fear: 0 }, arousal: 0.6, dominance: 0, at: 1 })
+  const harness = createHarness({
+    libraries: { lib1: { scopeKey, archived: false } },
+    sessions: {
+      switched: {
+        scopeKey, libraryId: 'lib1', useLibrary: true, useGlobal: true,
+        domain: 'coding', domainOverride: 'coding', domainSource: 'auto', mood: mood(),
+      },
+      kept: {
+        scopeKey, libraryId: 'lib1', useLibrary: true, useGlobal: true,
+        domain: 'general', domainOverride: 'general', domainSource: 'auto', mood: mood(),
+      },
+    },
+  })
+  const channel = { kind: 'user', channel: 'lobby' }
+  const switched = harness.store.ensureSession('switched', { cwd, messageSource: channel })
+  assert.equal(switched.domainOverride, 'general', 'auto repair moved the effective domain')
+  assert.equal(switched.mood, null, 'a bypassed automatic domain change retires the old mood')
+
+  const kept = harness.store.ensureSession('kept', { cwd, messageSource: channel })
+  assert.equal(kept.mood.emotion.joy, 1, 'an unchanged domain keeps the mood')
+})
+
+test('mood boundary: setSessionBinding retires mood on domain or fixed identity change only', () => {
+  const { store } = createHarness({})
+  const freshMood = () => ({ valence: 0.8, emotion: { joy: 1, anger: 0, sorrow: 0, fear: 0 }, arousal: 0.6, dominance: 0, at: 1 })
+  const baseBinding = () => ({ domain: 'general', domainOverride: 'general', domainSource: 'chosen',
+    memoryContext: { characterId: 'alice', worldId: 'world', branchId: 'main', channelId: 'room' }, scopeGeneration: 2 })
+  const seed = (sessionId, extra = {}) => store.setSessionBinding(sessionId, { ...baseBinding(), ...extra, mood: freshMood() })
+  const moodOf = sessionId => store.getSessionBinding(sessionId).mood
+
+  for (const key of ['characterId', 'worldId', 'channelId', 'branchId']) {
+    seed(key)
+    store.setSessionBinding(key, { memoryContext: { ...baseBinding().memoryContext, [key]: 'elsewhere' } })
+    assert.equal(moodOf(key), null, key + ' switch retires the old mood')
+  }
+  seed('domain')
+  store.setSessionBinding('domain', { domainOverride: 'coding', domainSource: 'chosen' })
+  assert.equal(moodOf('domain'), null)
+
+  seed('same')
+  for (const patch of [
+    { domainOverride: 'general' }, { domain: 'rp' },
+    { memoryContext: { ...baseBinding().memoryContext, knownBy: ['alice'] } },
+    { memoryContext: { ...baseBinding().memoryContext, speakerId: 'speaker-2' } },
+    { sceneTime: '2026-01-01T00:00:00.000Z' }, { scopeGeneration: 99 },
+  ]) {
+    store.setSessionBinding('same', patch)
+    assert.deepEqual(moodOf('same'), freshMood(), JSON.stringify(patch))
+  }
+  seed('empty-identity', { memoryContext: { channelId: 'room' } })
+  store.setSessionBinding('empty-identity', { memoryContext: { channelId: 'room', characterId: '', worldId: null } })
+  assert.deepEqual(moodOf('empty-identity'), freshMood(), 'empty or absent identity is equivalent')
+
+  // An explicit mood carried by the same patch wins over the boundary reset.
+  seed('explicit')
+  const explicit = { valence: -0.5, emotion: { joy: 0, anger: 0, sorrow: 1, fear: 0 }, arousal: 0.4, dominance: -0.2, at: 2 }
+  store.setSessionBinding('explicit', { domainOverride: 'coding', mood: explicit })
+  assert.deepEqual(moodOf('explicit'), explicit, 'an explicit mood survives a boundary change')
+})
 
 test('session state store validates dependencies and never imports state.js', () => {
   assert.throws(() => createSessionStateStore(), /requires loadState/)
@@ -629,6 +720,7 @@ test('pruneSessionBindings keeps its guards, busy veto and fresh-copy revalidati
     normalizeMemoryContext,
     normalizeEmotion,
     derivedValence,
+    baseArousal: BASE_AROUSAL,
     localCalendarDay,
     randomUUID: harness.fixture.randomUUID,
   })

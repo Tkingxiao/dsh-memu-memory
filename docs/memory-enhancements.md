@@ -57,8 +57,9 @@ MemU/Python 引擎安装链均已从实现中移除，旧 diagnostics 条目只�
 - **连续性呈现与指回**：`lib/continuity.js` + `lib/inject.js`；连续性头只在已有锚点/召回/词典/媒体等
   非工作集内容时插入，不单独造出插件消息；指回默认关，开启后要求 query 相关且只输出可自动披露的条目。
 - **时间线回忆视图**：`lib/timeline.js` + `memu_private_recall` / `memu_global_recall` 的 `action:"timeline"`；
-  升序骨架不含正文、过滤先于计数分页、游标带 revision（变更返回 `MEMORY_CHANGED`）、
-  `includeEvidence` 给证据骨架、`action:"evidence"` 展开脱敏原话。
+  骨架按时间升序排列，省略记忆正文，先过滤再计数和分页。游标携带 revision，数据变更时返回 `MEMORY_CHANGED`。
+  私有时间线可用 `includeEvidence` 加入证据骨架，用 `action:"evidence"` 展开脱敏原话。
+  全局时间线只列出符合全局精确 id 读取条件的标题。`topic` 在可读条目中筛选，不能作为用户的边界追问。
 - **写入核验与污点**：`lib/write-guard.js` + `lib/turn-taint.js` + 记忆新建/更新路径；旧库/证据层无记录时
   保持中性；逐字引用缺失/助手回声拒写、说话人以证据为准；工具污点降级 `user_said`，同/下一回合
   明确确认可豁免；只读记忆查询与已核实全为用户逐字原话的引用不降级；规则型整理主张进入待复核。

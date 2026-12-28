@@ -309,7 +309,8 @@ try {
   const hostSurface = hostStateBody.result?.value?.hostSurface
   assert.ok(hostSurface, 'getState exposes the public host capability fingerprint')
   assert.equal(hostSurface.rpcGuard, 'admit')
-  assert.equal(hostSurface.schedule, 'none', 'this isolated profile does not load the optional schedule capability')
+  // 该 web profile 加载了 @deepseek-ai/dsh-schedule，getState 应实时探测出完整的 global 服务。
+  assert.equal(hostSurface.schedule, 'global', 'the web profile loads the optional schedule capability and getState probes it live')
   check('host-runtime-surface', hostSurface)
 
   stage = 'browser'

@@ -22,7 +22,7 @@ test.after(() => {
 // starts with no conversations and the shipped defaults.
 test.afterEach(() => {
   for (const binding of state.listSessionBindings()) state.deleteSessionBinding(binding.sessionId)
-  state.updateSettings({ salientWake: 'off', salientWakeHour: '09:00', salientWakeTimeZone: '' })
+  state.updateSettings({ salientWake: 'off', salientWakeHour: '09:00', salientWakeTimeZone: '', domainIsolation: true })
 })
 
 const local = (y, m, d, h = 8, min = 0) => new Date(y, m - 1, d, h, min, 0, 0)
@@ -51,6 +51,12 @@ function putEntry(libraryId, id, patch = {}) {
 
 const run = (schedule, now, log = () => {}) => wake.runSalientWakePass(wakeContext(schedule), { now, log })
 const titles = (schedule) => schedule.calls.create.map((call) => call.title)
+// The task prompt has titles; its activity record carries up to 20 matching ids.
+const createdIds = (sessionId) => {
+  const event = activity.listEvents({ limit: 200 })
+    .find((item) => item.kind === 'wake' && item.ok === true && item.sessionId === sessionId && item.detail?.stage === 'create')
+  return event?.detail?.ids || []
+}
 
 test('the settings gate accepts the documented shapes and nothing else', () => {
   assert.equal(state.DEFAULT_SETTINGS.salientWake, 'off')
@@ -132,7 +138,7 @@ test('today and tomorrow each get one task whose prompt is self-contained', asyn
 
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const today = schedule.calls.create.find((call) => call.title.endsWith(':2026-11-02'))
-  assert.deepEqual(today.timing, { kind: 'at', at: { date: '2026-11-02', time: '09:00', time_zone: zone } })
+  assert.deepEqual(today.timing, { kind: 'at', at: { date: '2026-11-02', time: '09:00:00', time_zone: zone } })
   assert.deepEqual(today.target, { kind: 'session', sessionId })
 
   assert.match(today.prompt, /^\[dsh-memu-memory 日期提醒\]/)
@@ -146,9 +152,76 @@ test('today and tomorrow each get one task whose prompt is self-contained', asyn
   assert.ok(!today.prompt.includes('must not reach the prompt'), 'the memory body never lands in the prompt')
 
   const tomorrow = schedule.calls.create.find((call) => call.title.endsWith(':2026-11-03'))
-  assert.deepEqual(tomorrow.timing.at, { date: '2026-11-03', time: '09:00', time_zone: zone })
+  assert.deepEqual(tomorrow.timing.at, { date: '2026-11-03', time: '09:00:00', time_zone: zone })
   assert.match(tomorrow.prompt, /今天：考驾照（2026-11-03）/, "tomorrow's own task reads from tomorrow's calendar")
   assert.ok(!tomorrow.prompt.includes('回电话'), 'a date that already passed relative to that day is not repeated')
+})
+
+test('the host receives HH:mm:ss while settings and diagnostics keep HH:mm', async () => {
+  state.updateSettings({ salientWake: 'schedule', salientWakeHour: '07:05', salientWakeTimeZone: 'UTC' })
+  const { sessionId, binding } = newSession('wake-seconds')
+  putEntry(binding.libraryId, 'mem-seconds', { title: '早餐', salientDate: '2026-11-02' })
+  const schedule = fakeScheduleService()
+  const result = await run(schedule, new Date(Date.UTC(2026, 10, 2, 6, 0, 0, 0)))
+  assert.equal(result.created, 1)
+  const created = schedule.calls.create.find((call) => call.title === `memu:due:${sessionId}:2026-11-02`)
+  assert.deepEqual(created.timing, { kind: 'at', at: { date: '2026-11-02', time: '07:05:00', time_zone: 'UTC' } })
+  assert.equal(state.getSettings().salientWakeHour, '07:05', 'the setting stays HH:mm')
+  const event = activity.listEvents({ limit: 100 })
+    .find((item) => item.kind === 'wake' && item.sessionId === sessionId && item.detail?.stage === 'create')
+  assert.equal(event?.detail?.hour, '07:05', 'the activity detail keeps HH:mm')
+  assert.equal(wake.instantInZone('2026-11-02', '07:05', 'UTC'), Date.UTC(2026, 10, 2, 7, 5, 0, 0), 'minute math is unchanged')
+})
+
+test('the schedule stub rejects minute-only at.time', async () => {
+  const schedule = fakeScheduleService()
+  await assert.rejects(
+    () => schedule.create({
+      title: 't', prompt: 'p',
+      timing: { kind: 'at', at: { date: '2026-11-02', time: '09:00', time_zone: 'UTC' } },
+      target: { kind: 'session', sessionId: 's' },
+    }),
+    /Local at requires date YYYY-MM-DD and time HH:mm:ss/,
+  )
+})
+
+test('delivery skip is only an archived/missing target session; other invalid_rule stays an error', async () => {
+  state.updateSettings({ salientWake: 'schedule', salientWakeHour: '09:00' })
+  // 对照四版宿主：只有本会话 id 后缀命中 is archived./does not exist. 才是 skip。
+  const cases = {
+    'wake-archived': scheduleError('invalid_rule', 'target Session "wake-archived" is archived.'),
+    'wake-missing': scheduleError('invalid_rule', 'target Session "wake-missing" does not exist.'),
+    'wake-remote': scheduleError('invalid_rule', 'target Session "wake-remote" does not exist.', { where: 'details' }),
+    'wake-uninspectable': scheduleError('invalid_rule', 'target Session "wake-uninspectable" does not exist or cannot be inspected.', { cause: new Error('registry unavailable') }),
+    'wake-format': scheduleError('invalid_rule', 'Local at requires date YYYY-MM-DD and time HH:mm:ss with optional one-to-three digit milliseconds'),
+    'wake-dst': scheduleError('invalid_rule', 'Local time 2026-03-08 02:30 does not exist in America/New_York (DST gap)'),
+    'wake-foreign': scheduleError('invalid_rule', 'target Session "some-other-session" is archived.'),
+  }
+  for (const id of Object.keys(cases)) {
+    const { binding } = newSession(id)
+    putEntry(binding.libraryId, `mem-${id}`, { salientDate: '2026-11-02' })
+  }
+  const schedule = fakeScheduleService({
+    createError: (request) => Object.entries(cases).find(([id]) => request.title.includes(id))?.[1] || null,
+  })
+  const result = await run(schedule, local(2026, 11, 2, 8))
+  assert.equal(result.created, 0)
+  assert.equal(result.skipped, 3, 'archived/missing (incl. remote code location) are skips')
+  assert.equal(result.errors, 4, 'uninspectable/format/DST/foreign-session are errors')
+
+  const events = activity.listEvents({ limit: 200 })
+  const skipOf = (id) => events.some((event) => event.sessionId === id && event.ok === true
+    && event.detail?.stage === 'create' && event.detail?.code === 'invalid_rule')
+  const failureOf = (id) => events.find((event) => event.sessionId === id && event.ok === false
+    && event.detail?.stage === 'create')
+  for (const id of ['wake-archived', 'wake-missing', 'wake-remote']) assert.ok(skipOf(id), `${id} is a normal skip`)
+  for (const id of ['wake-uninspectable', 'wake-format', 'wake-dst', 'wake-foreign']) {
+    assert.ok(failureOf(id), `${id} is recorded as an error, not a skip`)
+    assert.equal(failureOf(id).detail?.code, 'invalid_rule')
+  }
+  assert.match(failureOf('wake-uninspectable').message, /cannot be inspected/)
+  assert.match(failureOf('wake-dst').message, /America\/New_York/)
+  assert.match(failureOf('wake-format').message, /HH:mm:ss/)
 })
 
 test('a second sweep of the same day is idempotent', async () => {
@@ -229,6 +302,60 @@ test('archived, secret, pending, superseded, expired, undated and hidden memorie
   const after = await run(schedule, local(2026, 11, 2, 8))
   assert.equal(after.created, 0)
   assert.deepEqual(titles(schedule), [])
+})
+
+test('a wake prompt respects disclosure, domain, project and role while retaining legacy and universal dates', async () => {
+  state.updateSettings({ salientWake: 'schedule', salientWakeHour: '09:00', salientWakeTimeZone: '', domainIsolation: true })
+  const { sessionId, binding } = newSession('wake-scope')
+  putEntry(binding.libraryId, 'mem-allow', { title: '允许的记忆', salientDate: '2026-11-02', domain: 'coding' })
+  putEntry(binding.libraryId, 'mem-legacy', { title: '无域旧记忆', salientDate: '2026-11-02' })
+  putEntry(binding.libraryId, 'mem-proj-match', { title: '本项目记忆', salientDate: '2026-11-02', domain: 'project:proj-wake-scope' })
+  putEntry(binding.libraryId, 'mem-univ', { title: '通用记忆', salientDate: '2026-11-02', domain: 'universal' })
+  putEntry(binding.libraryId, 'mem-asked', { title: '只问才说的记忆', salientDate: '2026-11-02', disclosure: 'only_if_asked' })
+  putEntry(binding.libraryId, 'mem-rp', { title: 'RP域记忆', salientDate: '2026-11-02', domain: 'rp' })
+  putEntry(binding.libraryId, 'mem-otherproj', { title: '别的项目记忆', salientDate: '2026-11-02', domain: 'project:another-project' })
+  putEntry(binding.libraryId, 'mem-role', { title: '别的角色记忆', salientDate: '2026-11-02', context: { characterId: 'hero' } })
+
+  const schedule = fakeScheduleService()
+  const result = await run(schedule, local(2026, 11, 2, 8))
+
+  assert.equal(result.created, 1, 'only the eligible today slot is armed')
+  const today = schedule.calls.create.find((call) => call.title.endsWith(':2026-11-02'))
+  assert.ok(today, 'the eligible day is armed')
+  for (const title of ['允许的记忆', '无域旧记忆', '本项目记忆', '通用记忆']) {
+    assert.ok(today.prompt.includes(title), `an eligible title reaches the prompt: ${title}`)
+  }
+  for (const title of ['只问才说的记忆', 'RP域记忆', '别的项目记忆', '别的角色记忆']) {
+    assert.ok(!today.prompt.includes(title), `a rejected title stays out of the prompt: ${title}`)
+  }
+  assert.deepEqual([...createdIds(sessionId)].sort(), ['mem-allow', 'mem-legacy', 'mem-proj-match', 'mem-univ'],
+    'only the eligible ids are recorded on the created task')
+})
+
+test('a library whose only dated entries are disclosure- or secret-gated arms no task and never asks the host', async () => {
+  state.updateSettings({ salientWake: 'schedule', domainIsolation: true })
+  const { binding } = newSession('wake-gated-none')
+  putEntry(binding.libraryId, 'mem-only-never', { salientDate: '2026-11-02', disclosure: 'never_say' })
+  putEntry(binding.libraryId, 'mem-only-asked', { salientDate: '2026-11-02', disclosure: 'only_if_asked' })
+  putEntry(binding.libraryId, 'mem-only-secret', { salientDate: '2026-11-02', visibility: 'secret' })
+
+  const schedule = fakeScheduleService()
+  const result = await run(schedule, local(2026, 11, 2, 8))
+  assert.deepEqual(result, { created: 0, cleaned: 0, skipped: 0, errors: 0 })
+  assert.equal(schedule.calls.create.length, 0)
+  assert.equal(schedule.calls.list.length, 0, 'nothing qualified, so the host task table is never read')
+})
+
+test('with domain isolation off a foreign-domain date in the bound library arms again', async () => {
+  state.updateSettings({ salientWake: 'schedule', domainIsolation: false })
+  const { binding } = newSession('wake-noisolate')
+  putEntry(binding.libraryId, 'mem-rp-off', { title: '关闭隔离后的RP记忆', salientDate: '2026-11-02', domain: 'rp' })
+
+  const schedule = fakeScheduleService()
+  const result = await run(schedule, local(2026, 11, 2, 8))
+  assert.equal(result.created, 1, 'isolation off restores the legacy one-library rule')
+  const today = schedule.calls.create.find((call) => call.title.endsWith(':2026-11-02'))
+  assert.ok(today.prompt.includes('关闭隔离后的RP记忆'))
 })
 
 test('an annual MM-DD date fires on its own day, not before', async () => {
@@ -358,7 +485,7 @@ test('a delivery zone other than the machine still arms today there', async () =
   assert.equal(result.created, 1, '21:00 UTC is still ahead, so the day must be armed')
   assert.ok(schedule.taskByTitle(`memu:due:${sessionId}:2026-10-31`), 'the task date is today in the configured zone')
   const created = schedule.calls.create.find((call) => call.title.endsWith(':2026-10-31'))
-  assert.deepEqual(created.timing, { kind: 'at', at: { date: '2026-10-31', time: '21:00', time_zone: 'UTC' } })
+  assert.deepEqual(created.timing, { kind: 'at', at: { date: '2026-10-31', time: '21:00:00', time_zone: 'UTC' } })
 })
 
 test('a slot already past in the delivery zone is skipped, not sent for rejection', async () => {

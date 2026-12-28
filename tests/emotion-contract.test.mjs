@@ -11,12 +11,14 @@ import path from 'node:path'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-emotion-contract-'))
 process.env.DSH_MEMU_HOME = home
+process.env.DSH_MEMU_MEMORY_HOME = home
 
 const state = await import('../lib/state.js')
 const memory = await import('../lib/memory.js')
 const mood = await import('../lib/mood.js')
 
 test.after(() => {
+  state.flushState()
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
 })
 
@@ -38,6 +40,11 @@ function setup(name) {
 
 function entryOf(binding, id) {
   return state.loadPrivateIndex(binding.libraryId).entries[id]
+}
+
+function setMoodAged(sessionId, reading, ageMs) {
+  const { mood } = state.setSessionMood(sessionId, reading)
+  if (ageMs) state.setSessionBinding(sessionId, { mood: { ...mood, at: Date.now() - ageMs } })
 }
 
 /**
@@ -391,6 +398,77 @@ test('update 三态：省略保留、null 清空并标 unknown、新对象整份
   assert.ok(close(replaced.moodValence, 0.8, 1e-12), '替换后兼容投影要跟着重算')
 })
 
+test('update 投影：构成优先、显式 null 夹取旧投影、二值省略不动字段', async () => {
+  const { exec, binding } = setup('update-projection')
+  const joy = { joy: 1, anger: 0, sorrow: 0, fear: 0 }
+  const { id } = await memory.privateRemember({
+    exec, content: 'The orchard opened in spring.', title: 'joy entry', emotion: joy,
+  })
+
+  // 只改 moodValence 不得把纯 joy 的四轴翻成矛盾的旧投影；投影仍由构成派生。
+  const touched = await memory.privateUpdate({ exec, id, moodValence: -0.8 })
+  const contradicted = entryOf(binding, touched.id)
+  assert.deepEqual(contradicted.emotion, joy, '省略 emotion 时四轴必须原样保留')
+  assert.strictEqual(contradicted.emotionSource, 'model', '回读来源仍应是写入时的 model')
+  assert.ok(close(contradicted.moodValence, 0.8, 1e-12), '纯 joy 的旧投影必须由构成派生为 0.8，不能被 -0.8 覆盖')
+
+  // 显式 null 清除构成、来源置 unknown；显式旧投影夹到 [-1,1]，7 必须变 1。
+  const cleared = await memory.privateUpdate({ exec, id, emotion: null, moodValence: 7 })
+  const clearedEntry = entryOf(binding, cleared.id)
+  assert.strictEqual(clearedEntry.emotion, null, '显式 null 清除构成')
+  assert.strictEqual(clearedEntry.emotionSource, 'unknown', '清除后来源必须是 unknown')
+  assert.strictEqual(clearedEntry.moodValence, 1, 'emotion:null 且 moodValence:7 的旧投影必须夹到 1，不能存 7')
+
+  // 显式 null 不带旧投影时归零，不回填任何历史投影值。
+  const clearedZero = await memory.privateUpdate({ exec, id, emotion: null })
+  assert.strictEqual(entryOf(binding, clearedZero.id).moodValence, 0, 'emotion:null 且无 moodValence 时旧投影归 0')
+
+  // 显式对象以四轴为准：即便同时给 moodValence:1，也按构成派生（纯 anger → -0.8）。
+  const angry = { joy: 0, anger: 1, sorrow: 0, fear: 0 }
+  const replaced = await memory.privateUpdate({ exec, id, emotion: angry, moodValence: 1 })
+  const replacedEntry = entryOf(binding, replaced.id)
+  assert.deepEqual(replacedEntry.emotion, angry, '显式对象整份替换构成')
+  assert.strictEqual(replacedEntry.emotionSource, 'model', '显式对象来源是 model')
+  assert.ok(close(replacedEntry.moodValence, -0.8, 1e-12), '纯 anger 的派生投影是 -0.8，moodValence:1 不覆盖')
+
+  // 两者都省略：完全不动这些字段，也不回填历史值。
+  const untouched = entryOf(binding, id)
+  const titleOnly = await memory.privateUpdate({ exec, id, title: 'joy entry (retitled)' })
+  const afterTitle = entryOf(binding, titleOnly.id)
+  assert.deepEqual(afterTitle.emotion, untouched.emotion, '省略 emotion 不动构成')
+  assert.strictEqual(afterTitle.moodValence, untouched.moodValence, '省略 moodValence 不动旧投影')
+  assert.strictEqual(afterTitle.emotionSource, untouched.emotionSource, '省略时不改写来源')
+})
+
+test('update 旧条目：没有四轴时 moodValence 仍可编辑并夹到 [-1,1]', async () => {
+  const { exec, binding } = setup('update-legacy-valence')
+  const { id } = await memory.privateRemember({
+    exec, content: 'The invoice is due on the fourteenth.', title: 'legacy entry',
+  })
+  const seeded = entryOf(binding, id)
+  assert.strictEqual(seeded.emotion, null, '正文无可读情绪，条目没有四轴')
+  assert.strictEqual(seeded.emotionSource, 'unknown')
+
+  const edited = await memory.privateUpdate({ exec, id, moodValence: -0.33 })
+  const editedEntry = entryOf(binding, edited.id)
+  assert.strictEqual(editedEntry.emotion, null, '编辑旧投影不应凭空生成四轴')
+  assert.ok(close(editedEntry.moodValence, -0.33, 1e-12), '无四轴时旧单值可编辑保留')
+
+  const clamped = await memory.privateUpdate({ exec, id, moodValence: 5 })
+  assert.strictEqual(entryOf(binding, clamped.id).moodValence, 1, '无四轴时越界旧单值夹到 1')
+})
+
+test('update 显式 arousal:0 按 0 计算 accuracy，而不是回落到基线', async () => {
+  const { exec, binding } = setup('update-accuracy-zero')
+  const { id } = await memory.privateRemember({
+    exec, content: 'The room went still.', title: 'still room', confidence: 0.6, arousal: 0.9,
+  })
+  const restful = await memory.privateUpdate({ exec, id, arousal: 0 })
+  const readback = entryOf(binding, restful.id)
+  assert.strictEqual(readback.arousal, 0, '显式 arousal:0 必须存成 0')
+  assert.equal(readback.accuracy, memory.accuracyOf({ peak: false, arousal: 0, confidence: 0.6 }), 'accuracy 必须按显式 arousal:0 计算')
+})
+
 test('update 的非法 emotion 必须 reject，错误含 emotion，且不留下半截修改', async () => {
   const { exec, binding } = setup('update-bad')
   const { id } = await memory.privateRemember({
@@ -424,7 +502,8 @@ test('about_project 的条目在没有显式 emotion 时保持中性', async () 
   assert.strictEqual(entry.emotion, null, 'spec §6.1/§6.3：工程事实固定中性；bug 难修不是项目在难过')
   assert.strictEqual(entry.emotionSource, 'unknown', '没有证据就必须标 unknown，不能借会话心情冒充推断')
   assert.strictEqual(entry.dominance, 0, '工程事实不继承会话的掌控感')
-  assert.ok(Number.isFinite(entry.moodValence), '中性也要给出可用的兼容投影，而不是 NaN')
+  assert.strictEqual(entry.arousal, mood.BASE_AROUSAL, '工程事实不泄露会话的 arousal，必须回到 0.35')
+  assert.strictEqual(entry.moodValence, 0, '中性兼容投影必须正好是 0，而不是会话 valence')
 })
 
 test('remember 的显式 emotion: null 表示明确中性（spec §6.1），不继承会话心情', async () => {
@@ -442,4 +521,176 @@ test('remember 的显式 emotion: null 表示明确中性（spec §6.1），不�
     null,
     'spec §6.1：省略=继承、null=明确中性。把 null 当成省略会把整理时的心情写进事件本身',
   )
+})
+
+// ---- §6.3 事件与会话的情绪来源 ----
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const SORROW = { joy: 0, anger: 0, sorrow: 1, fear: 0 }
+const JOY = { joy: 1, anger: 0, sorrow: 0, fear: 0 }
+
+test('coding 域省略 owner：不继承会话心情（严格中性），但仍允许正文/显式情绪', async () => {
+  const { binding, exec, sessionId } = setup('coding-owner-omitted')
+  // 会话此刻是新鲜的强烈悲伤；旧的 resolveEntryEmotion 会把这条技术事实染成悲伤。
+  setMoodAged(sessionId, { emotion: SORROW, arousal: 0.9, dominance: 0.6 }, 0)
+
+  const neutral = await memory.privateRemember({
+    exec, title: 'gzip level',
+    content: 'The packer now uses ZIP_DEFLATED level 9 and passes the integrity check.',
+  })
+  const neutralEntry = entryOf(binding, neutral.id)
+  assert.strictEqual(neutralEntry.owner, 'me', '省略 owner 时最终 owner 仍是 me，只是不继承会话心情')
+  assert.strictEqual(neutralEntry.emotion, null, 'coding 域省略 owner 时技术事实必须保持中性')
+  assert.strictEqual(neutralEntry.emotionSource, 'unknown', '没有证据只能是 unknown（spec §6.3）')
+  assert.strictEqual(neutralEntry.dominance, 0, '不能把会话的掌控感泄进工程事实')
+  assert.strictEqual(neutralEntry.arousal, mood.BASE_AROUSAL, '中性 arousal 必须回到基线 0.35')
+  assert.strictEqual(neutralEntry.moodValence, 0, '中性兼容投影必须是 0')
+
+  const positive = '今天收到朋友送的面包，太开心了！'
+  const bodyEntry = entryOf(binding, (await memory.privateRemember({ exec, title: 'bread', content: positive })).id)
+  assert.deepEqual(bodyEntry.emotion, JOY, 'coding 域省略 owner 仍允许正文情绪')
+  assert.equal(bodyEntry.arousal, 0.75, '强度遵循事件本身，不从会话补值')
+  assert.equal(bodyEntry.dominance, 0)
+  assert.strictEqual(bodyEntry.emotionSource, 'content', '正文读出的情绪来源必须是 content')
+})
+
+test('明确 me/us/about_user 的个人体验保留继承，其他域不按 coding 一刀切', async () => {
+  const personal = setup('coding-personal')
+  setMoodAged(personal.sessionId, { emotion: SORROW, arousal: 0.9, dominance: 0.6 }, 0)
+  const personalEntry = entryOf(personal.binding, (await memory.privateRemember({
+    exec: personal.exec, title: 'felt tired', content: 'It was a long day.', owner: 'about_user',
+  })).id)
+  assert.deepEqual(personalEntry.emotion, SORROW, 'about_user 是个人体验，保留既有会话继承')
+  assert.strictEqual(personalEntry.emotionSource, 'session')
+
+  const general = setup('general-omitted')
+  state.setSessionBinding(general.sessionId, { domainOverride: 'general', domainSource: 'chosen' })
+  setMoodAged(general.sessionId, { emotion: SORROW, arousal: 0.6, dominance: 0 }, 0)
+  const generalEntry = entryOf(general.binding, (await memory.privateRemember({
+    exec: general.exec, title: 'mood lens', content: 'The hallway stayed quiet.',
+  })).id)
+  assert.deepEqual(generalEntry.emotion, SORROW, '其他域省略 owner 不该被一刀切地禁止继承')
+  assert.strictEqual(generalEntry.emotionSource, 'session')
+})
+
+test('会话心情按真实当前时间衰减：90 分钟仍可用（辅助轴同步衰减），3h/24h 过期转中性', async () => {
+  const ninety = setup('decay-90')
+  setMoodAged(ninety.sessionId, { emotion: SORROW, arousal: 0.9, dominance: 0.6 }, 90 * MINUTE)
+  const agedEntry = entryOf(ninety.binding, (await memory.privateRemember({
+    exec: ninety.exec, title: 'hour and a half', content: 'Nothing happens here.', owner: 'me',
+  })).id)
+  assert.deepEqual(agedEntry.emotion, SORROW, '90 分钟 fade≈0.5 > 0.35，构成仍保留')
+  assert.strictEqual(agedEntry.emotionSource, 'session')
+  assert.equal(agedEntry.moodValence, -0.8, '四轴构成未过期时，投影仍从构成派生')
+  assert.ok(close(agedEntry.arousal, mood.BASE_AROUSAL + (0.9 - mood.BASE_AROUSAL) * 0.5, 1e-2), `90 分钟 arousal 应衰减到约 0.625，实测 ${agedEntry.arousal}`)
+  assert.ok(close(agedEntry.dominance, 0.6 * 0.5, 1e-2), `90 分钟 dominance 应减半到约 0.3，实测 ${agedEntry.dominance}`)
+
+  for (const [label, age] of [['3h', 3 * HOUR], ['24h', 24 * HOUR]]) {
+    const stale = setup('decay-' + label)
+    setMoodAged(stale.sessionId, { emotion: SORROW, arousal: 0.9, dominance: 0.6 }, age)
+    const entry = entryOf(stale.binding, (await memory.privateRemember({
+      exec: stale.exec, title: 'stale ' + label, content: 'The invoice is due on the fourteenth.', owner: 'me',
+      observedAt: new Date(Date.now() - age).toISOString(),
+    })).id)
+    assert.strictEqual(entry.emotion, null, `${label} 过期的四轴必须清空`)
+    assert.strictEqual(entry.emotionSource, 'unknown', `${label} 过期且无正文依据时来源是 unknown`)
+    assert.strictEqual(entry.dominance, 0, `${label} 过期后 dominance 必须是 0`)
+    assert.strictEqual(entry.arousal, mood.BASE_AROUSAL, `${label} 过期后 arousal 必须回到 0.35`)
+    assert.strictEqual(entry.moodValence, 0, `${label} 过期后 moodValence 必须是 0`)
+  }
+})
+
+test('显式输入保留、显式覆盖优先、emotionSource 不可由调用方伪造', async () => {
+  const explicit = setup('explicit-inputs')
+  setMoodAged(explicit.sessionId, { emotion: SORROW, arousal: 0.9, dominance: 0.6 }, 0)
+
+  // 矛盾输入：显式四轴在场时，旧 moodValence 参数不覆盖派生投影（§4.3）；伪造 emotionSource 无效。
+  const joyEntry = entryOf(explicit.binding, (await memory.privateRemember({
+    exec: explicit.exec, title: 'joy wins', content: 'The orchard opened in spring.',
+    owner: 'me', emotion: JOY, moodValence: -0.7, emotionSource: 'session',
+  })).id)
+  assert.deepEqual(joyEntry.emotion, JOY, '显式情绪应覆盖会话的悲伤')
+  assert.strictEqual(joyEntry.emotionSource, 'model', '审计来源由系统解析，调用方 emotionSource 无效')
+  assert.ok(close(joyEntry.moodValence, 0.8, 1e-12), '四轴在场时矛盾旧 moodValence 不覆盖派生值（JOY→0.8）')
+
+  const neutralEntry = entryOf(explicit.binding, (await memory.privateRemember({
+    exec: explicit.exec, title: 'neutral wins', content: 'The kettle cooled on the counter.',
+    owner: 'me', emotion: null, moodValence: 0.7, emotionSource: 'session',
+  })).id)
+  assert.strictEqual(neutralEntry.emotion, null, '显式 null 是明确中性')
+  assert.strictEqual(neutralEntry.emotionSource, 'model', '显式 null 由模型给出，来源是 model')
+  assert.strictEqual(neutralEntry.moodValence, 0, '显式中性时旧 moodValence 不得覆盖为 0.7')
+  assert.equal(neutralEntry.arousal, mood.BASE_AROUSAL)
+  assert.equal(neutralEntry.dominance, 0)
+
+  const zeroEntry = entryOf(explicit.binding, (await memory.privateRemember({
+    exec: explicit.exec, title: 'zero wins', content: 'A ledger sits on the shelf.',
+    owner: 'me', emotion: emptyEmotion(), moodValence: 0.7,
+  })).id)
+  assert.strictEqual(zeroEntry.emotion, null, '全零对象规范化为 null')
+  assert.equal(zeroEntry.emotionSource, 'model')
+  assert.equal(zeroEntry.arousal, mood.BASE_AROUSAL)
+  assert.equal(zeroEntry.dominance, 0)
+  assert.strictEqual(zeroEntry.moodValence, 0, '全零中性时旧 moodValence 不得覆盖')
+
+  const overrideEntry = entryOf(explicit.binding, (await memory.privateRemember({
+    exec: explicit.exec, title: 'override aux', content: 'Rain tapped the window.',
+    owner: 'me', arousal: 0, dominance: 0,
+  })).id)
+  assert.deepEqual(overrideEntry.emotion, SORROW, '情绪省略时仍按会话继承')
+  assert.strictEqual(overrideEntry.arousal, 0, '显式 arousal=0 必须保留')
+  assert.strictEqual(overrideEntry.dominance, 0, '显式 dominance=0 必须保留')
+
+  await assert.rejects(
+    () => memory.privateRemember({ exec: explicit.exec, title: 'bad owner', content: 'x', owner: null }),
+    /owner/,
+    'owner:null 仍是非法输入；只有 undefined 才算省略',
+  )
+
+  // 只有在「无四轴、未显式标中性」时，旧 moodValence 参数才生效。
+  const valenceEntry = entryOf(explicit.binding, (await memory.privateRemember({
+    exec: explicit.exec, title: 'legacy valence param', content: 'The invoice is due on the fourteenth.', moodValence: 0.3,
+  })).id)
+  assert.ok(close(valenceEntry.moodValence, 0.3, 1e-9), '无四轴时显式旧 moodValence 参数必须保留')
+})
+
+test('无戳 / 旧单值会话 mood 只服务召回，不转存进新记忆（无来源严格中性）', async () => {
+  // 无 at 的 mood：写入必须当它不可用。
+  const noStamp = setup('no-stamp')
+  state.setSessionBinding(noStamp.sessionId, { mood: { emotion: SORROW, arousal: 0.9, dominance: 0.6 } })
+  const noStampEntry = entryOf(noStamp.binding, (await memory.privateRemember({
+    exec: noStamp.exec, title: 'no stamp', content: 'The invoice is due on the fourteenth.', owner: 'me',
+  })).id)
+  assert.strictEqual(noStampEntry.emotion, null, '无时间戳的 mood 不能污染写入')
+  assert.strictEqual(noStampEntry.emotionSource, 'unknown')
+  assert.strictEqual(noStampEntry.arousal, mood.BASE_AROUSAL, '无戳 mood 的 arousal 不能转存')
+  assert.strictEqual(noStampEntry.moodValence, 0, '无戳 mood 的 valence 不能转存')
+
+  // 会话 mood 全零（emotion 全 0）等同无四轴：走正文，而不是把 0 当情绪。
+  const zeroMood = setup('session-zero')
+  state.setSessionBinding(zeroMood.sessionId, { mood: { emotion: emptyEmotion(), arousal: 0.9, dominance: 0.5, at: Date.now() } })
+  const zeroMoodEntry = entryOf(zeroMood.binding, (await memory.privateRemember({
+    exec: zeroMood.exec, title: 'zero session', content: '今天收到朋友送的面包，太开心了！', owner: 'me',
+  })).id)
+  assert.ok(zeroMoodEntry.emotion && zeroMoodEntry.emotion.joy > 0, '全零会话心情视为无四轴，应走正文')
+  assert.strictEqual(zeroMoodEntry.emotionSource, 'content', '全零会话不把 arousal/dominance 当情绪证据，正文来源是 content')
+
+  // 旧单值（只有 valence）会话：写入严格中性，不把 arousal/valence 搬进无依据的新记忆。
+  const legacy = setup('legacy-single-value')
+  setMoodAged(legacy.sessionId, { valence: -0.6, arousal: 0.8 }, 0)
+  const { id } = await memory.privateRemember({
+    exec: legacy.exec, title: 'legacy single', content: 'The invoice is due on the fourteenth.', owner: 'me',
+  })
+  const legacyEntry = entryOf(legacy.binding, id)
+  assert.strictEqual(legacyEntry.emotion, null, '旧单值会话不得反推四轴')
+  assert.strictEqual(legacyEntry.emotionSource, 'unknown', '写入没有四轴来源，只能 unknown')
+  assert.strictEqual(legacyEntry.arousal, mood.BASE_AROUSAL, '旧单值 arousal 不能转存新记忆')
+  assert.strictEqual(legacyEntry.moodValence, 0, '旧单值 valence 不能转存新记忆')
+  // 但读取/召回仍在：state 里旧 valence 保留，召回给出有限分数。
+  assert.strictEqual(state.getSessionMood(legacy.sessionId).valence, -0.6, '旧 valence 仍可读回（只读兼容）')
+  const recalled = await memory.privateRecall({ exec: legacy.exec, query: 'invoice due fourteenth', topK: 1, relevanceThreshold: 0, purpose: 'automatic' })
+  const hit = recalled.files.find(file => file.name === id)
+  assert.ok(hit, '旧会话仍能召回新写入的条目')
+  assert.ok(Number.isFinite(hit.score), '旧 valence 只走召回兼容路径')
 })

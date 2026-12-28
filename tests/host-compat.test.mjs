@@ -42,8 +42,8 @@ function buildSeed(events, lastSeq) {
 
 // ---------------------------------------------------------------- 0.4.x
 
-function createV4Host({ failCreateFromData = false } = {}) {
-  const rec = { sessionDataCreated: [], createFromDataCalls: [], agentsCreateCalls: [], closedData: 0 }
+function createV4Host({ createFromDataError = null } = {}) {
+  const rec = { sessionDataCreated: [], createFromDataCalls: [], agentsCreateCalls: [], closedData: 0, startProbes: 0 }
   const sessionData = {
     async create(sessionId, meta, options) {
       rec.sessionDataCreated.push({ sessionId, meta, options })
@@ -54,8 +54,10 @@ function createV4Host({ failCreateFromData = false } = {}) {
     },
   }
   const agents = {
-    start() {
-      throw new Error('registry start is not called directly by this adapter test')
+    // Private registry hook: a public-signature based adapter must never probe it.
+    get start() {
+      rec.startProbes += 1
+      return () => { throw new Error('registry start is not called directly by this adapter test') }
     },
     async create(spec) {
       rec.agentsCreateCalls.push(spec)
@@ -66,9 +68,14 @@ function createV4Host({ failCreateFromData = false } = {}) {
       }
       return { kind: 'unseeded-agent', sessionId: spec.sessionId }
     },
-    async createFromData(data, options) {
+    // New protocol arity: `options` is defaulted, so Function.length is 1.
+    async createFromData(data, options = {}) {
       rec.createFromDataCalls.push({ data, options })
-      if (failCreateFromData) throw new Error('createFromData-boom')
+      if (createFromDataError) {
+        // The host owns the data on entry and closes the writer when startup fails.
+        await data.close()
+        throw createFromDataError
+      }
       return { kind: 'seeded-agent', sessionId: data.header.id }
     },
   }
@@ -101,8 +108,10 @@ test('0.4.x host: seeded forks use sessionData.create + agents.createFromData an
   assert.deepEqual(hostV4.rec.sessionDataCreated[0].options.seed, buildSeed(SEED_EVENTS, 1))
   assert.equal(hostV4.rec.createFromDataCalls.length, 1)
   assert.equal('mode' in hostV4.rec.createFromDataCalls[0].options, false)
+  assert.equal(hostV4.rec.startProbes, 0, 'public-signature detection never probes the private start hook')
 
-  const failing = createV4Host({ failCreateFromData: true })
+  const hostError = new Error('createFromData-boom')
+  const failing = createV4Host({ createFromDataError: hostError })
   await assert.rejects(
     () => createConsolidationAgent(failing.ctx, {
       agents: failing.ctx.get('agents'),
@@ -111,9 +120,9 @@ test('0.4.x host: seeded forks use sessionData.create + agents.createFromData an
       seedEvents: SEED_EVENTS,
       buildForkSeed: buildSeed,
     }),
-    /createFromData-boom/,
+    error => error === hostError,
   )
-  assert.equal(failing.rec.closedData, 1, 'sessionData handle is closed when createFromData rejects')
+  assert.equal(failing.rec.closedData, 1, 'host closes the writer once and the adapter does not double-close')
 })
 
 test('0.4.x host: unseeded entity review calls agents.create without isSeeded', async () => {
@@ -183,6 +192,29 @@ test('0.3.x host: seeded createFromData keeps the required create mode', async (
   assert.deepEqual(created, { kind: 'seeded-agent', sessionId: 'fork-v3-data' })
   assert.equal(calls.length, 1)
   assert.equal(calls[0].options.mode, 'create')
+})
+
+test('createFromData with an inconclusive public arity falls back to the create mode', async () => {
+  const hostV4 = createV4Host()
+  const calls = []
+  // `(...args)` reports Function.length 0, so the generation is undecidable.
+  const agents = {
+    async createFromData(...args) {
+      const [data, options] = args
+      calls.push({ data, options })
+      return { kind: 'seeded-agent', sessionId: data.header.id }
+    },
+  }
+  assert.equal(agents.createFromData.length, 0)
+  await createConsolidationAgent(hostV4.ctx, {
+    agents,
+    sessionId: 'fork-arity-unknown',
+    meta: { cwd: 'D:/project' },
+    seedEvents: SEED_EVENTS,
+    buildForkSeed: buildSeed,
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].options.mode, 'create', 'undecidable arity keeps the legacy create-mode shape')
 })
 
 // ---------------------------------------------------------------- 0.2.x

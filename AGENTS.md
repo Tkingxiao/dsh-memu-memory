@@ -74,7 +74,7 @@ WebUI 开着 GPU 占用高 / 时钟钉高档 → T3.28
 
 ```bash
 node --check lib/<改过的文件>.js     # 语法（源码是 ESM，别用 require 试）
-npm test                             # 全量；真实引擎用例默认跳过
+npm test                             # 全量；按平台核对跳过项
 node scripts/acceptance-local.mjs    # 59/59
 npm run check                        # node --check + i18n + package.json + 文档预算 + 图谱 bundle 漂移
 ```

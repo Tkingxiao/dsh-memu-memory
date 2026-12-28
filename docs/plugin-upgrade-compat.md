@@ -19,6 +19,7 @@
 | 旧 `state.json` 缺新设置键 | `mergeState` 用 `DEFAULT_SETTINGS` 补默认；保留用户旧自定义值 | `tests/legacy-upgrade-compat.test.mjs`、`tests/state.test.mjs` |
 | 旧 `memoryMode: cloud` / `vectorSource: api\|local` | 映射到 `vectorSource`；其余路由设置按 legacy profile 迁移一次 | `lib/storage/state-document.js:mergeState/costSettings` |
 | 旧索引条目缺 `attention*`/`stale`/`injectable`/`source_kind`/`tags`/`fact_key`/`context` | 按中性默认值读取；可召回、可更新；不补写历史字段 | `tests/legacy-upgrade-compat.test.mjs`、`lib/memory.js` |
+| 旧条目只有 `moodValence`，或旧会话仅有 `valence` | 保留旧召回路径，不反推四轴；过期心情不再传给新记忆。不会重算、清除或回填既有条目的情绪与来源，无需重建索引 | `tests/legacy-upgrade-compat.test.mjs`、`tests/emotion-contract.test.mjs`、`tests/emotion-chain.test.mjs` |
 | 旧 `visibility: 'session'` + `sessionId` | 读取时归一化为 `shared` 并清掉死维度；保留 `context` 的角色/分支/世界边界；迁移 pass 幂等写盘 | `tests/visibility-migration.test.mjs`、`lib/migrate.js`、`lib/visibility.js` |
 | 旧词典 `status: 'pending'` / revision draft | 迁移为 `active`/`archived` 生命周期；无变化不写盘 | `tests/lexicon*.test.mjs`、`lib/migrate.js` |
 | 旧全局条目只有 `quote` 证据、无证据 id | 视为中性有效，不判 stale；仍可召回 | `tests/legacy-upgrade-compat.test.mjs`、`lib/derived-evidence.js` |
@@ -40,7 +41,7 @@
 | 旧 `memuCoordination` v1 只报告绑定与游标 | `memoryActive` 和 `consolidationEligible` 按查询时的有效范围计算，不落盘、不迁移。压缩插件遇到旧版缺字段时不得当成 `false`，继续按核验游标限制非紧急折叠 | `docs/compaction-coordination.md`、`tests/coordination-service.test.mjs` |
 | 托管集成旧连接 / 旧迁移目标库 | 断开重连与 `transfer.stage` 清空内存态 `previousBindings` 快照，不继承旧连接的会话绑定缓存；二次迁移按 replaceExisting 清理复用库旧索引 sidecar；不写新持久化 schema | `lib/integration-service.js`、`lib/memory-transfer.js` |
 | 旧插件回滚（新版本已写盘后降级） | 新字段（含诊断 `formatVersion`）均为加性字段，旧版忽略未知字段；但 `session -> shared`、lexicon 状态迁移不可逆，回滚前必须用升级前备份恢复数据目录 | `docs/contributing.md`、本文件 §4 |
-| 旧 `0.3` Agent 注册表的 `createFromData(data, options)` | `mode` 为必填，带种子的整理 fork 必须传 `mode:'create'`，否则不会写入 inherited seed marker 且 startup 会被误报为 resume；统一 `AgentFactory.start` 的 `0.4` 宿主不传该字段。插件按 `agents.start` 能力探测，不按版本号，也不靠 `agents.resume` 判断 | `lib/host/compat.js`、`tests/host-compat.test.mjs` |
+| 旧 `0.3` Agent 注册表的 `createFromData(data, options)` | 带种子的整理 fork 按公开方法签名传 `mode: 'create'`，以保留 inherited seed marker 和 startup 事件。`0.4` 的第二个参数可选，省略 `mode`。两代宿主均在调用时接管数据，创建失败后也由宿主关闭 | `docs/host-versions.md` §13.2、`lib/host/compat.js`、`tests/host-compat.test.mjs`、`tests/dsh-040-compat.test.mjs` |
 
 ## 3. 每次升级 / 改持久化前的检查清单
 

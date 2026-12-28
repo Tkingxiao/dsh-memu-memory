@@ -177,3 +177,56 @@ test('memu_private_recall and memu_global_recall expose timeline and evidence ac
   const globalOut = await globalRecall.execute({ action: 'timeline' }, exec)
   assert.match(globalOut, /全局时间线骨架/)
 })
+
+test('global timeline hides only_if_asked so every hasBody row expands; private timeline still shows it', async () => {
+  const { exec, binding } = setup('disclosure')
+  const domain = memory.domainOf(binding)
+  seed(binding.libraryId, 'mem-asked-private', {
+    domain, title: '私有仅问标题', content: '私有仅问正文', disclosure: 'only_if_asked', observed_at: '2026-12-01T08:00:00Z',
+  })
+  const savedGlobal = state.loadGlobalIndex()
+  const globalEntry = (extra) => ({ domain, observed_at: '2026-12-01T08:00:00Z', ...extra })
+  state.saveGlobalIndex({ version: 1, entries: {
+    'gmem-read-a': globalEntry({ title: '全局可读甲', content: '全局可读正文甲' }),
+    'gmem-read-b': globalEntry({ title: '全局可读乙', content: '全局可读正文乙', observed_at: '2026-12-02T08:00:00Z' }),
+    'gmem-asked': globalEntry({ title: '全局仅问标题', content: '全局仅问正文', disclosure: 'only_if_asked' }),
+    'gmem-never': globalEntry({ title: '全局禁说标题', content: '全局禁说正文', disclosure: 'never_say' }),
+    'gmem-secret': globalEntry({ title: '全局秘密标题', content: '全局秘密正文', visibility: 'secret' }),
+  } })
+  try {
+    const all = timeline.timelineRecall({ exec, scope: 'global' })
+    assert.deepEqual(all.items.map(item => item.id), ['gmem-read-a', 'gmem-read-b'])
+    assert.equal(all.total, 2)
+    for (const item of all.items) {
+      assert.equal(item.hasBody, true)
+      assert.equal(memory.readMemoryByRef({ exec, scope: 'global', id: item.id }).body, `全局可读正文${item.id === 'gmem-read-a' ? '甲' : '乙'}`)
+    }
+    // topic 只做过滤，不算「被问到」：即便命中受限的 only_if_asked 标题也不放行。
+    assert.equal(timeline.timelineRecall({ exec, scope: 'global', topic: '仅问' }).total, 0)
+
+    const first = timeline.timelineRecall({ exec, scope: 'global', limit: 1 })
+    const second = timeline.timelineRecall({ exec, scope: 'global', limit: 1, cursor: first.nextCursor })
+    assert.equal(first.total, 2)
+    assert.deepEqual(first.items.map(item => item.id), ['gmem-read-a'])
+    assert.equal(second.revision, first.revision)
+    assert.deepEqual(second.items.map(item => item.id), ['gmem-read-b'])
+    assert.equal(second.nextCursor, null)
+
+    const priv = timeline.timelineRecall({ exec, scope: 'private' })
+    assert.deepEqual(priv.items.map(item => item.id), ['mem-asked-private'])
+    assert.equal(priv.total, 1)
+    assert.equal(priv.items[0].hasBody, true)
+    assert.equal(memory.readMemoryByRef({ exec, scope: 'private', id: 'mem-asked-private' }).body, '私有仅问正文')
+
+    const captured = []
+    tools.registerTools({ tools: { register: (tool) => { captured.push(tool); return () => {} } }, logger: { warn() {} } })
+    const globalRecall = captured.find(tool => tool.name === 'memu_global_recall')
+    const privateRecall = captured.find(tool => tool.name === 'memu_private_recall')
+    const globalOut = await globalRecall.execute({ action: 'timeline' }, exec)
+    assert.match(globalOut, /全局可读甲/)
+    assert.doesNotMatch(globalOut, /全局仅问标题/)
+    assert.match(await privateRecall.execute({ action: 'timeline' }, exec), /私有仅问标题/)
+  } finally {
+    state.saveGlobalIndex(savedGlobal)
+  }
+})

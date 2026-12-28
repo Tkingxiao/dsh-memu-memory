@@ -10,6 +10,7 @@ process.env.DSH_MEMU_HOME = home
 const state = await import('../lib/state.js')
 const memory = await import('../lib/memory.js')
 const inject = await import('../lib/inject.js')
+const rpc = await import('../lib/rpc.js')
 
 test.after(() => {
   try { fs.rmSync(home, { recursive: true, force: true }) } catch {}
@@ -246,4 +247,48 @@ test('a subject change reaches the global layer without waiting out the cadence'
   assert.equal(after.recentQueries[4].text, coldQuery)
   const onTopic = await inject.buildRecall(after, '回滚演练还是周五吗', 3, settings, exec, sessionId)
   assert.ok(!onTopic.ids.includes('mem-global-rollback'), 'and staying on topic keeps the cadence instead')
+})
+
+test('manual retrieval through testRetrieval reads entries the automatic path withholds', async () => {
+  const cwd = path.join(home, 'proj-retrieval-route')
+  const sessionId = 'retrieval-route'
+  state.ensureSession(sessionId, { cwd, agentPreset: 'coding' })
+  const exec = execFor(sessionId, cwd)
+  const settings = { ...state.getSettings(), relevanceThreshold: 0, privateTopK: 5, globalTopK: 5 }
+
+  const open = await memory.privateRemember({ exec, content: 'The vault schedule opens on Monday morning.', title: 'vault schedule', disclosure: 'can_tell' })
+  const ask = await memory.privateRemember({ exec, content: 'The vault door closes at dusk on Fridays.', title: 'vault door', disclosure: 'only_if_asked' })
+  const never = await memory.privateRemember({ exec, content: 'The vault code was chosen on a rainy night.', title: 'vault code', disclosure: 'never_say' })
+
+  // The settings page's manual retrieval runs an explicit query, so both hidden
+  // tiers come back and the caller sees their ids.
+  const privateRoute = await rpc.dispatch({}, 'testRetrieval', { sessionId, query: 'vault', scope: 'private' })
+  const privateIds = privateRoute.files.map((file) => file.id)
+  assert.equal(privateRoute.scope, 'private')
+  assert.ok(privateIds.includes(open.id), 'manual private retrieval returns the can_tell entry')
+  assert.ok(privateIds.includes(ask.id), 'manual private retrieval returns the only_if_asked entry')
+  assert.ok(privateIds.includes(never.id), 'manual private retrieval returns the never_say entry')
+
+  // Automatic recall is a different purpose and still withholds the untellable ones.
+  const automatic = await inject.buildRecall(state.getSessionBinding(sessionId), 'vault', 1, settings, exec, sessionId)
+  assert.deepEqual(automatic.errors, [])
+  assert.ok(automatic.text.includes(open.id), 'automatic recall still surfaces the can_tell entry')
+  assert.equal(automatic.text.includes(ask.id), false, 'automatic recall withholds only_if_asked')
+  assert.equal(automatic.text.includes(never.id), false, 'automatic recall withholds never_say')
+
+  // The global layer follows the same explicit/automatic split.
+  seedGlobal('gmem-vault-open', { title: 'vault global open', content: 'The vault ledger lives in the basement archive.', disclosure: 'can_tell' })
+  seedGlobal('gmem-vault-ask', { title: 'vault global ask', content: 'The vault ledger owner lives abroad now.', disclosure: 'only_if_asked' })
+  seedGlobal('gmem-vault-never', { title: 'vault global secret', content: 'The vault ledger was burned in the fire.', disclosure: 'never_say' })
+  const globalRoute = await rpc.dispatch({}, 'testRetrieval', { sessionId, query: 'vault ledger', scope: 'global' })
+  const globalIds = globalRoute.files.map((file) => file.id)
+  assert.equal(globalRoute.scope, 'global')
+  assert.ok(globalIds.includes('gmem-vault-ask'), 'manual global retrieval returns the only_if_asked entry')
+  assert.ok(globalIds.includes('gmem-vault-never'), 'manual global retrieval returns the never_say entry')
+
+  const automaticGlobal = await memory.globalRecall({ exec, query: 'vault ledger', purpose: 'automatic', topK: 5, relevanceThreshold: 0 })
+  const automaticGlobalIds = automaticGlobal.files.map((file) => file.name)
+  assert.ok(automaticGlobalIds.includes('gmem-vault-open'), 'automatic global recall still surfaces the can_tell entry')
+  assert.equal(automaticGlobalIds.includes('gmem-vault-ask'), false, 'automatic global recall withholds only_if_asked')
+  assert.equal(automaticGlobalIds.includes('gmem-vault-never'), false, 'automatic global recall withholds never_say')
 })

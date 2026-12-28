@@ -176,38 +176,44 @@ test('memu_private_update can grow knownBy and backfill the current branch from 
   const cwd = path.join(home, 'project-context-update')
   const binding = state.ensureSession(sessionId, { cwd, agentPreset: 'coding' })
   state.ensureSession('tools-context-bob', { cwd, agentPreset: 'coding' })
-  state.setSessionBinding(sessionId, { memoryContext: { branchId: 'west' } })
   state.setSessionBinding('tools-context-bob', { memoryContext: { characterId: 'bob', branchId: 'west' } })
   const execContext = { agent: { session: { header: { id: sessionId, cwd, agentPreset: 'coding' } } } }
   const execBob = { agent: { session: { header: { id: 'tools-context-bob', cwd, agentPreset: 'coding' } } } }
   const memory = await import('../lib/memory.js')
   try {
     const remember = tools.find(tool => tool.name === 'memu_private_remember')
+    // Written before this conversation carried any memory context, so the entry
+    // records alice in knownBy but starts with no role and no branch of its own.
     await remember.execute({
       title: '密室钥匙',
       content: '密室钥匙由 alice 保管。',
       known_by: ['alice'],
     }, execContext)
-    // This character wrote the secret without pinning it to a fixed role. Switch
-    // the same conversation to bob to exercise a dynamic change of knowledge.
-    state.setSessionBinding(sessionId, { memoryContext: { characterId: 'alice', branchId: 'west' } })
     const entryPair = Object.entries(state.loadPrivateIndex(binding.libraryId).entries)
       .find(([, item]) => item.title === '密室钥匙')
     assert.ok(entryPair)
-    const [entryId] = entryPair
+    const [entryId, initial] = entryPair
+    assert.equal(Object.hasOwn(initial.context || {}, 'characterId'), false, 'the memory starts without a fixed role')
+    assert.equal(Object.hasOwn(initial.context || {}, 'branchId'), false, 'the memory starts without a branch in its context')
+    assert.ok(!initial.branch_id, 'and without a top-level branch_id')
     assert.equal((await memory.privateRecall({ exec: execBob, query: entryId })).files.length, 0,
       'bob cannot read the secret before becoming part of its dynamic audience')
 
+    // Only now bind the conversation to alice/west, then grow the dynamic audience.
+    state.setSessionBinding(sessionId, { memoryContext: { characterId: 'alice', branchId: 'west' } })
     const update = tools.find(tool => tool.name === 'memu_private_update')
     await update.execute({ id: entryId, known_by: ['alice', 'bob'] }, execContext)
     let stored = state.loadPrivateIndex(binding.libraryId).entries[entryId]
     assert.deepEqual(stored.known_by, ['alice', 'bob'])
     assert.deepEqual(stored.context.knownBy, ['alice', 'bob'])
+    assert.equal(Object.hasOwn(stored.context, 'branchId'), false, 'growing knownBy does not invent a branch')
     assert.equal(memory.visibleToSession(stored, 'tools-context-bob'), true)
     assert.deepEqual((await memory.privateRecall({ exec: execBob, query: entryId })).files.map(file => file.name), [entryId],
       'expanding knownBy immediately makes the memory visible to bob')
 
-    await update.execute({ id: entryId, branch_id: 'west' }, execContext)
+    assert.ok(!stored.branch_id, 'before backfill the entry has no branch_id')
+    const backfilled = await update.execute({ id: entryId, branch_id: 'west' }, execContext)
+    assert.match(backfilled, /已更新.*密室钥匙/)
     stored = state.loadPrivateIndex(binding.libraryId).entries[entryId]
     assert.equal(stored.branch_id, 'west')
     assert.equal(stored.context.branchId, 'west')
@@ -224,6 +230,37 @@ test('memu_private_update can grow knownBy and backfill the current branch from 
     stored = state.loadPrivateIndex(binding.libraryId).entries[entryId]
     assert.equal(stored.branch_id, 'west', 'a backfilled branch remains fixed and the refused migration did not persist')
     assert.equal(stored.context.branchId, 'west')
+  } finally {
+    dispose()
+  }
+})
+
+test('a fixed character boundary hides an entry even when knownBy lists the reader', async () => {
+  const { tools, dispose } = fakeCtx()
+  const sessionId = 'tools-role-bound'
+  const cwd = path.join(home, 'project-role-bound')
+  const binding = state.ensureSession(sessionId, { cwd, agentPreset: 'coding' })
+  state.ensureSession('tools-role-bound-bob', { cwd, agentPreset: 'coding' })
+  state.setSessionBinding(sessionId, { memoryContext: { characterId: 'alice' } })
+  state.setSessionBinding('tools-role-bound-bob', { memoryContext: { characterId: 'bob' } })
+  const execAlice = { agent: { session: { header: { id: sessionId, cwd, agentPreset: 'coding' } } } }
+  const execBob = { agent: { session: { header: { id: 'tools-role-bound-bob', cwd, agentPreset: 'coding' } } } }
+  const memory = await import('../lib/memory.js')
+  try {
+    const remember = tools.find(tool => tool.name === 'memu_private_remember')
+    await remember.execute({
+      title: '固定角色密室',
+      content: '这条密室消息固定只属于角色 alice 的视角。',
+      known_by: ['alice', 'bob'],
+    }, execAlice)
+    const entryPair = Object.entries(state.loadPrivateIndex(binding.libraryId).entries)
+      .find(([, item]) => item.title === '固定角色密室')
+    assert.ok(entryPair)
+    const [entryId, entry] = entryPair
+    assert.equal(entry.context.characterId, 'alice', 'the entry is pinned to the alice role')
+    assert.deepEqual(entry.context.knownBy, ['alice', 'bob'])
+    assert.equal((await memory.privateRecall({ exec: execBob, query: entryId })).files.length, 0,
+      'a fixed character boundary hides it from bob even though knownBy lists bob')
   } finally {
     dispose()
   }

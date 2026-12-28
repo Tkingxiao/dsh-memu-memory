@@ -31,6 +31,7 @@ Windows 完整备份显示 unknown / 删除误报 redirected path → §3.8
 待发区冒出整理提示 → §3.11         新对话读不到文件夹记忆 → §3.12
 注入整段没了 → §3.13               日期语义错 / 看不见日期 → §3.14
 保存成功但没变 / 字段改不回来 → §3.15
+新记忆带上旧心情 / 普通词误标负面 → §3.15
 同文件夹里某条记忆凭空消失 / 新会话侧边栏空 → §3.17
 新会话点稍后后不再询问 / 首条消息抢先绑定 → §3.35
 其他插件强开会话默认编程 / 误报文件夹未启用 → §3.35
@@ -172,7 +173,9 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **守卫**：`tests/sqlite-store.test.mjs`（内置探测、FTS5、旧表增量迁移）、`tests/backup.test.mjs`、`tests/environment-check.test.mjs`、`tests/legacy-runtime-cleanup.test.mjs`；排查按 `docs/env-and-commands.md` §9.5。
 
-**Windows 短路径别名误判为重定向**：临时目录可能经过 `RUNNER~1` 等 8.3 路径，native realpath 返回长名，不能与未解析的配置路径直接比字符串。`lib/backup.js:isBackupDirectoryPath` 只解析配置数据根目录，再要求备份位于其真实 `backups/<name>` 位置；`backups/` 和备份条目的符号链接或 junction 仍不计为完整，也不删除。重定向 `backups/` 时，创建、显式删除和恢复继续拒绝；定期 `pruneBackups()` 在取锁和写文件前返回空结果，不枚举或触碰链接目标。恢复顺序是「校验目标清单 → 检查受管根目录 → 生成安全快照 → 检查嵌套链接 → 替换文件」：嵌套链接仍在安全快照前拒绝，恢复不会读取或写入其外部目标；普通文件占据可选目录根不算链接，可先保存核心 state/index 快照，但恢复本身仍拒绝并报告 `DSH_MEMU_BACKUP_RESTORE_FAILED` 与安全快照位置。守卫：`tests/backup.test.mjs` 的 canonical aliases、redirected backups root 与 restore safety 用例。
+**Windows 短路径别名误判为重定向**：临时目录可能经过 `RUNNER~1` 等 8.3 路径，native realpath 返回长名，不能与未解析的配置路径直接比字符串。`lib/backup.js:isBackupDirectoryPath` 只解析配置数据根目录，再要求备份位于其真实 `backups/<name>` 位置；`backups/` 和备份条目的符号链接或 junction 仍不计为完整，也不删除。重定向 `backups/` 时，创建、显式删除和恢复继续拒绝；定期 `pruneBackups()` 在取锁和写文件前返回空结果，不枚举或触碰链接目标。
+
+**恢复备份时提示目录异常**。恢复先校验备份清单、受管目录和嵌套链接，拒绝符号链接或 junction，再创建 `before-restore` 安全快照。若普通文件占用了 `attachments`、`evidence` 或 `prompts`，快照会先保存可用的 `state.json` 和索引。替换前复查这些目录时，恢复会停止，返回 `DSH_MEMU_BACKUP_RESTORE_FAILED`，`error.safety` 指向已生成的快照。设置页与直接恢复共用此流程，见 `tests/backup.test.mjs`。
 
 **旧 Python 引擎已退役**：历史安装源、镜像、venv 与 `DSH_MEMU_PYTHON` 旁路不再参与当前运行路径。升级只保留旧目录识别与手动清理，不会自动删除旧引擎或当前向量运行时目录（`downloads/runtime`、`downloads/embeddings`）；守卫见 `tests/legacy-runtime-cleanup.test.mjs`。
 
@@ -237,6 +240,8 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 **落点，可能的原因**：写入侧丰富、更新侧贫瘠——字段只在 `privateRemember` 里赋值，`privateUpdate` 不认；未知键被静默丢弃；派生字段没重算；`layer !== target.layer` 把整个分支挡成 no-op。三条硬口径：① 未知字段必须报错（`unknown memory field: x; editable: …`）；② `accuracy` 由 `peak`/`arousal`/`confidence` 推出，改原料必须重算；③ `layer='short_term'` 重复设置 = **re-arm 截止时间**。字段要同时进 `privateUpdate` 允许表 + `rpc.js` 的 `allowed` + `tools.js` schema；UI 侧 `draftOf`/`saveDetail`/新建表单要能编辑，zh/en 两字典都加键。
 
 **守卫**：`tests/update-fields.test.mjs`、`tests/browser.test.mjs`；确认顺序：`unknown memory field` → `allowed` 与 `privateUpdate` 签名 → `memu_private_update` schema → `accuracyOf` 是否重算。
+
+**新记忆带上旧心情**：先看条目的 `emotionSource`。`session` 表示继承写入时仍有效的心情；`content` 表示正文命中词表；`model` 包括显式中性；`unknown` 表示缺乏证据。技术事实用 `owner=about_project`。排查外部投影或整理串入心情时，用新鲜的负面会话和独立正向事件复测，不能只测过期会话。词表会区分“语气”和“生气”、“不困”和“很困”，仍可能误解反讽。若切域后第一条记忆仍用上一域读数，先区分同一消息重放和新输入，再检查领域或角色变更时会话心情是否已清除。旧记录不会自动重标。参见[情绪模型规范](emotion-model-spec.md)及 `tests/mood.test.mjs`、`tests/emotion-chain.test.mjs`、`tests/inject-guide.test.mjs`、`tests/integration-service.test.mjs`。
 
 ### 3.16 弹窗选了「只私有」，侧边栏两个开关还是都勾上（S1 绑定 → S8 展示）
 
@@ -318,11 +323,17 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **症状**：开了 `salientWake='schedule'`，条目明天到期，第二天会话里什么都没发生；或者宿主的定时任务界面里根本没有 `memu:due:` 任务。
 
-**落点**：`lib/salient-wake.js` 是整理周期里的一个 pass（`lib/cycle.js`），所以先看周期有没有跑。按顺序排：① 设置真的存下了吗（`setSettings` 的 allowlist 漏 key 会静默丢弃，`state.json` 里应出现 `salientWake: 'schedule'`）；② 宿主有没有完整的宿主级 schedule 服务（`create/list/edit`，缺任一方法只 warn 一次并降级为被动注入）；③ `scheduleFlavor()` 在支持范围统一返回 `global` 或 null，不再识别范围外宿主；④ 时区（`salientWakeTimeZone` 留空跟随系统，填了无效 IANA 区就整轮跳过并记一条）；⑤ 时刻（`HH:mm`，早于该时刻的当天槽位不补建，只排明天）；⑥ 会话状态（`useLibrary=false`、归档会话、subagent 会话会被宿主拒或本插件主动跳过）。活动日志 `kind='wake'` 的 `detail.stage`（`service / timezone / index / list / cleanup / create / pass`）就是这条排查线。
+**落点**：先确认 `state.json` 里有 `salientWake: 'schedule'`，再看 `kind='wake'` 活动日志的 `detail.stage`（`service / timezone / index / list / cleanup / create / pass`）。
 
-**已经建了任务但没开口**：投递是 `agent.followup`，宿主进程必须活着；那一回合的 `source.kind==='schedule'`，本插件的召回/纪念日块**不会**运行，能看到的只有唤醒 prompt 自带的内容（这是设计，见 `docs/host-api.md` §6.6）。用户手删的任务会在下一轮 sweep 重建——同一天已 `ended` 的才清理。
+- `service`：查看 `getState().hostSurface.schedule`。当前宿主的 `create/list/edit` 均可用时应为 `global`。服务不完整时仅警告一次，仍可被动注入。若独立运行正常但启动补扫失败，检查 `registerCycle` 是否保留了原插件上下文，计时器子作用域只负责管理回调。
+- `timezone`：`salientWakeTimeZone` 留空跟随系统，非空必须是有效 IANA 区。在投递时区，已到或已过投递时刻的当天不补排。
+- `create`：`salientWakeHour` 设置为 `HH:mm`，请求中的 `timing.at.time` 必须为 `HH:mm:ss`。`invalid_rule` 不只表示会话归档；时间格式错误、夏令时跳过的时刻或无法检查会话也可能返回它，须查看具体原因。关闭私库、会话归档或子代理会话不排提醒。
 
-**守卫**：`tests/salient-wake.test.mjs`（默认 off 不问宿主、无服务只 warn 一次、旧会话级 API 只 warn 一次且一次都不调用、`scheduleFlavor()` 两种形状、今天/明天各一条且 prompt 自包含、二次 sweep 幂等、ended 清理、paused 不动、subagent/归档/其它错误只跳过该会话、年度 `MM-DD` 不提前、无效时区不抛错）。真机验收项单独记录：造一条明天到期的条目 → 宿主 schedule UI 出现 `memu:due:` → 到点会话被唤醒 → 次日 sweep 清理。
+**到期条目没有排入任务**。建任务时按当前会话的领域、项目和上下文筛选。定时提醒没有用户追问，`only_if_asked`、`never_say` 和 `secret` 都会跳过。同名 `active` 任务沿用创建时的内容，用户暂停的任务保持暂停。
+
+**已经建了任务但没开口**：投递时宿主须保持运行。按任务 ID 在目标会话日志中找到 `source.kind === 'schedule'` 的到点提醒，核对对应回合的 `turn/end` 和模型收到的标题。`[SCHEDULE CHANGE]` 只是变更通知，不算到点投递。仅有宿主通知时不新增召回、纪念日正文或规则消息（`docs/host-api.md` §6.6）。关闭插件内的提醒设置不会撤销已排任务；可在宿主任务页暂停。若仍启用且符合条件，手动删除后下次扫描可能重建。
+
+**守卫**：`tests/activation.test.mjs` 触发两代计时器注册的真实回调；`tests/salient-wake.test.mjs` 覆盖默认关闭、服务降级、领域与披露、日期和时区、幂等、暂停、清理及错误分类。隔离宿主启动排程与到点投递的实测范围见 `docs/host-versions.md` §13.1。
 
 ### 3.22 时效提示没出现（S6 注入）
 
@@ -340,7 +351,7 @@ S8 展示回写  client.js 面板 + useMemoryBeat 心跳 + rpc.js allowed + tool
 
 **落点**：候选来自 `suggestEntityMerges`（纯读，同 `kind` + 包含/编辑距离，上限20）。未裁决项使用后台整理的模型、思考强度与执行器，沿用对应会话可见范围；有证据才合并/排除，不确定才 `hold`。人工操作仍须两次点击确认。合并改的是**指向**：来源实体的名字进别名（cap30，超出在回执里明说）、私有索引链接改指主节点、关系快照按端点对重键（冲突保留主节点侧）。**记忆正文与条数不变**，`docs/memory-semantics.md` §8.14 是口径；回执数字来自返回值。
 
-**整理提示额外工具。** `tools.restrict()` 裁剪继承工具，子会话自己注册的工具或根层包含仍可能出现在模型请求里。现在 fork 不再整份挂父预设：插件从父预设里只抽人格行，临时注册一个 `memu-fork-*` 预设，父预设的 bash / 文件 / 搜索 / jobs / cua 行根本不进子组合，创建返回后临时预设立即注销（预设名单前后一致）。派生不可用（宿主没有结构化定义表、父预设没有人格行、注册失败、拿不到注销函数）时退回原「挂父预设的 fork」。`CONSOLIDATION_DERIVED_FORK_UNSAFE` 表示派生 fork 的工具面仍然漏出非记忆工具或无法枚举，本次不派发、自动改走隔离 worker：仍有额外工具时把会话钉在 worker（`derived-fork-extra-tools`），只是验不出工具面时只回退一次（`derived-fork-unverified`）。宿主自己按 agent 作用域挂的程序入口（`cua_run_code`，部分宿主还有 `run_code`）不受预设与 restrict 影响，派生 fork 一定有它们，只记一条 `CONSOLIDATION_DERIVED_FORK_HOST_ENTRY` informational 诊断；任务书「只使用上面列出的工具」是实际约束。`CONSOLIDATION_GUARDED_TOOLS` 仍用于非派生 fork：列出被 `tools.guard()` 禁止执行的额外工具名称，若模型仍按继承上下文调用它们并让该 fork 回合 `blocked`，1.6.0 起插件会自动把同一窗口改用隔离 `worker` 重试，并为该会话记住自动回退。没有可用的执行拦截时，`worker-tools-unfiltered` 会在派发前暂停并列出工具名。修复后可手动重试。旧版因此产生的暂停与冻结快照在升级后会重新检查并自动恢复。
+**整理提示额外工具。** `tools.restrict()` 裁剪继承工具，子会话自己注册的工具或根层包含仍可能出现在模型请求里。现在 fork 不再整份挂父预设：插件从父预设里只抽人格行，临时注册一个 `memu-fork-*` 预设，父预设的 bash / 文件 / 搜索 / jobs / cua 行根本不进子组合，创建返回后临时预设立即注销（预设名单前后一致）。派生不可用（宿主没有结构化定义表、父预设没有人格行、注册失败、拿不到注销函数）时退回原「挂父预设的 fork」。`CONSOLIDATION_DERIVED_FORK_UNSAFE` 表示派生 fork 的工具面仍然漏出非记忆工具或无法枚举，本次不派发、自动改走隔离 worker：仍有额外工具时把会话钉在 worker（`derived-fork-extra-tools`），只是验不出工具面时只回退一次（`derived-fork-unverified`）。宿主可能在 agent 作用域另挂 `cua_run_code` 或 `run_code`。是否出现以该会话的请求工具表为准。插件发现这类入口时记录 `CONSOLIDATION_DERIVED_FORK_HOST_ENTRY` 信息诊断；任务书限定只使用列出的工具，不代表宿主已禁止执行其他入口。`CONSOLIDATION_GUARDED_TOOLS` 仍用于非派生 fork：列出被 `tools.guard()` 禁止执行的额外工具名称，若模型仍按继承上下文调用它们并让该 fork 回合 `blocked`，1.6.0 起插件会自动把同一窗口改用隔离 `worker` 重试，并为该会话记住自动回退。没有可用的执行拦截时，`worker-tools-unfiltered` 会在派发前暂停并列出工具名。修复后可手动重试。旧版因此产生的暂停与冻结快照在升级后会重新检查并自动恢复。
 
 **整理已检查但没有新增。** 无库变更时首选 `no_value`，也接受 200 字以内、以明确无新增结论结束的简短检查结果，如「已完成检查，本窗没有值得记录的新内容」。续聊、问题、引用示例或没有落库证据的写入声明不推进游标。
 
@@ -1168,7 +1179,7 @@ MemU 1.5.1 会在当前回调中核对授权范围、会话、消息与批次编
 - **证据目录不增长 / 时间线没有原话**：先确认会话已绑定私库且 `evidenceEnabled !== false`；只有宿主已准入的原生 `user/message`（`source.kind === 'user'` 且通过 `integrationHumanAllowed`）、assistant 文本与 `tool/result` 文本会入库，插件注入消息与合成上下文按设计不入证据。写入失败 fail-open，诊断码 `EVIDENCE_APPEND_FAILED`，不阻断聊天。
 - **工作集块没出现**：普通回合不注入是修复后的正常行为，只在压缩/重建触发 `reinjectPending` 时补齐；首轮或证据层无历史时也为空；必须已有本会话已持久化的先前 user/assistant 证据且排除本步 decision 消息后仍有内容；预算不足或开关 `workingSetEnabled=false` 也省略；异常留 `WORKING_SET_FAILED` 诊断，不影响锚点/召回。
 - **发送前守护没拦截 / 误拦**：确认宿主公开了 `tools/pre-execute` 或 `ctx.tools.guard`（缺失会警告并禁用；两者都有时都会注册，同一调用只判定一次）；工具名需被识别（默认含 `qq_send`/`send_message` 等，可用 `outboundGuardTools` 追加）。默认只对受限记忆（`secret` / `never_say` / `only_if_asked` / 带第三方 context）的近逐字覆盖拦截；同作用域普通对话证据绝不自动当秘密源，`outboundGuardEvidence` 默认关且开启也只检查带受限/隐藏/保密标记的证据。受众被账本证明已知则放行；拒绝理由固定不含秘密，审计只记分数/决策。当前实现为零模型检查，不做模型复核；两条接入路径命中同一 execution 时去重，异常 fail-open。
-- **时间线返回 MEMORY_CHANGED**：翻页期间库索引或证据清单变化，游标 revision 失效，从第一页重读；`action:"timeline"` 的骨架不含正文，展开用精确 id 读取或 `action:"evidence"`。
+- **时间线返回 MEMORY_CHANGED**：翻页期间库索引或证据清单变化，游标 revision 失效，从第一页重读；`action:"timeline"` 的骨架不含正文，展开用精确 id 读取或 `action:"evidence"`。全局时间线沿用精确 id 读取条件，先筛选再计数、分页。`topic` 只筛选匹配项，不能让 `only_if_asked` 标题进入全局时间线。
 - **写入被拒 QUOTE_NOT_FOUND / ASSISTANT_ECHO_REJECTED**：证据层已有本会话记录时，引用片段必须能在证据原文归一化匹配，匹配范围是新近 2,000 条而非最旧一页；助手消息不能记成用户事实，改用 `source=assistant_said`/`inferred`。外部工具回合污点导致 `source_kind` 降为 `inferred` 时，需用户同/下一回合明确确认才可记 `user_said`；`memu_private_recall` 等只读记忆查询，以及已核实全部来自用户逐字原话的引用，不会被该污点降级。旧库/无证据记录时这些证据项保持中性。
 - **派生摘要不注入**：证据被归档/隐藏/删除/取代/过期或上下文/披露收紧后，关系快照读取会重算并回退有效旧版或隐藏；`stale=true` / `injectable=false` 的条目退出召回与注入。正文与历史不会被删除。
 - **软淡化没有生效**：`retentionSoftFade` 默认 false；开启后仅到期 short_term 且非未结承诺/开放事项会变 `faded`，不参与自动注入/锚点，显式高相关只在末尾并标「已淡化」；晋升/再激活恢复 active。

@@ -13,10 +13,26 @@ function maybeThrow(source, request) {
   return undefined
 }
 
-export function scheduleError(code, message = code) {
-  const error = new Error(message)
-  error.code = code
+// where='code' models a local ScheduleInputError; 'details'/'data' model a RemoteError
+// whose code rides along the transport envelope. Existing 2-arg calls stay on 'code'.
+export function scheduleError(code, message = code, { where = 'code', cause } = {}) {
+  const error = new Error(message, cause ? { cause } : undefined)
+  if (where === 'details') error.details = { code }
+  else if (where === 'data') error.data = { code }
+  else error.code = code
   return error
+}
+
+// Local `at` delivery follows the real host 0.4.x rule: date YYYY-MM-DD and time
+// HH:mm:ss with optional one-to-three digit milliseconds. Minute-only `HH:mm` must
+// be rejected so a pass that forgets the trailing seconds cannot slip through.
+const AT_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,3})?$/
+const AT_RULE_MESSAGE = 'Local at requires date YYYY-MM-DD and time HH:mm:ss with optional one-to-three digit milliseconds'
+function assertHostAt(request) {
+  const at = request?.timing?.kind === 'at' ? request.timing.at : null
+  if (at && typeof at === 'object' && typeof at.time === 'string' && !AT_TIME_RE.test(at.time)) {
+    throw scheduleError('invalid_rule', AT_RULE_MESSAGE)
+  }
 }
 
 export function fakeScheduleService({ createError = null, listError = null, editError = null } = {}) {
@@ -53,6 +69,7 @@ export function fakeScheduleService({ createError = null, listError = null, edit
     },
     async create(request) {
       calls.create.push(request)
+      assertHostAt(request)
       maybeThrow(createError, request)
       const entry = {
         id: `sched-${++seq}`,

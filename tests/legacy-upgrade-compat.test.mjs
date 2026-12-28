@@ -60,7 +60,7 @@ test('legacy state.json without new settings and old index entries load with neu
     version: 1,
     entries: {
       [oldId]: {
-        layer: 'long_term', title: '旧版部署安排', content: '旧版本写入的重要记忆：部署窗口在周五晚上十点。',
+        layer: 'long_term', title: '旧版部署安排', content: '旧版本写入的重要记忆：部署窗口在周五晚上十点。', moodValence: -0.6,
         status: 'active', source: 'user_said', speaker_id: 'user', domain: memory.domainOf(binding),
         createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
       },
@@ -76,6 +76,8 @@ test('legacy state.json without new settings and old index entries load with neu
   assert.equal(settings.continuityEnabled, true)
   const entry = state.loadPrivateIndex(lib.id).entries[oldId]
   assert.equal(entry.attentionWeight, undefined)
+  assert.equal(entry.moodValence, -0.6)
+  assert.equal(entry.emotion, undefined)
   assert.ok(memory.decayStrength(entry) > 0)
   assert.equal(memory.isMemoryEligible(entry), true)
   const recalled = await memory.privateRecall({ exec, query: oldId, topK: 5, purpose: 'explicit' })
@@ -87,6 +89,10 @@ test('legacy state.json without new settings and old index entries load with neu
   const updated = await memory.privateUpdate({ exec, id: oldId, content: '旧版本写入的重要记忆：升级后补充。' })
   assert.equal(updated.entry.status, 'active')
   assert.equal(updated.entry.attentionWeight, undefined)
+  const reloaded = state.loadPrivateIndex(lib.id).entries[oldId]
+  assert.equal(reloaded.moodValence, -0.6)
+  assert.equal(reloaded.emotion, undefined)
+  assert.equal(reloaded.emotionSource, undefined)
 })
 
 test('legacy entries without new retrieval metadata and old settings still rank under current recall', async () => {

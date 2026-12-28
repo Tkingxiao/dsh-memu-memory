@@ -23,7 +23,7 @@ function messageText(event) {
 function summarize(result) {
   if (!result || typeof result !== 'object') return result ?? null
   const out = {}
-  for (const key of ['ok', 'skipped', 'settled', 'reasonCode', 'runner', 'presetDerived', 'personaRows', 'childId', 'error', 'timedOut']) {
+  for (const key of ['ok', 'skipped', 'settled', 'reasonCode', 'runner', 'presetDerived', 'personaRows', 'childId', 'error', 'timedOut', 'outcome', 'status', 'createdIds', 'counts']) {
     if (result[key] !== undefined) out[key] = result[key]
   }
   if (result.runnerFallback) out.runnerFallback = result.runnerFallback
@@ -47,7 +47,7 @@ export function apply(ctx, config) {
           const note = (name, detail) => { checks.push({ name, detail }) }
 
           // 监听先挂上：子会话的请求事件要连请求表一起记下来。
-          const captured = { headers: [], system: [], selections: [] }
+          const captured = { headers: [], system: [], selections: [], agents: [] }
           ctx.on('session/event', (session, event) => {
             const id = session?.header?.id || session?.id
             const tools = Array.isArray(event?.data?.header?.tools) ? event.data.header.tools.map(tool => tool.name).filter(Boolean) : null
@@ -55,6 +55,8 @@ export function apply(ctx, config) {
             else if (event.type === 'system/message') captured.system.push({ sessionId: id, text: messageText(event) })
             else if (event.type === 'agent-preset/selected') captured.selections.push({ sessionId: id, agentPreset: event.data?.agentPreset ?? null })
           })
+          // 创建来源只在运行时发布，不能从子会话日志补读。
+          ctx.on('agent/created', ({ agent, source }) => { captured.agents.push({ id: agent.id, source }) })
 
           // 等 harness 通过生产 RPC 把父会话与它的回合准备好。
           const target = await (async () => {
@@ -106,6 +108,18 @@ export function apply(ctx, config) {
           if (missingMemory.length) throw new Error('the fork request lost its write tools: ' + missingMemory.join(','))
           note('fork-tool-surface', { tools: forkHeader.tools, hostEntries })
 
+          // 真实写入对账：父回合/工具面/预设都通过时，整理仍可能没落库（receipt-unverified）。
+          // 内层只要求本次整理 settled+ok；tool/call→tool/result 与父库唯一读回在外层持久日志核对一次。
+          if (result.ok !== true || result.settled !== true) {
+            throw new Error('the consolidation did not settle a verified write: ' + JSON.stringify(summarize(result)))
+          }
+          note('consolidation-settled-ok', summarize(result))
+
+          const created = captured.agents.find(row => row.id === result.childId)
+          if (!created) throw new Error('the fork never published agent/created for ' + result.childId)
+          if (created.source !== 'startup') throw new Error('the consolidation fork agent/created source was ' + created.source + ', expected startup')
+          note('fork-agent-startup', { source: created.source })
+
           const parentEvents = (await scope.get('sessionQuery')?.readSession?.(target.sessionId))?.events || []
           const parentSystemText = parentEvents.filter(event => event?.type === 'system/message').map(messageText).join('\n')
           let systemText = captured.system.filter(row => row.sessionId === result.childId).map(row => row.text).join('\n')
@@ -143,7 +157,7 @@ export function apply(ctx, config) {
 
           state.flushState()
           clearTimeout(watchdog)
-          report({ ok: true, hostPreset: config.preset, checks, detail: { result: summarize(result), forkTools: forkHeader.tools, parentTools } })
+          report({ ok: true, hostPreset: config.preset, checks, detail: { result: summarize(result), forkTools: forkHeader.tools, parentTools, childId: result.childId, libraryId: binding.libraryId } })
         } catch (error) {
           clearTimeout(watchdog)
           fail(error)

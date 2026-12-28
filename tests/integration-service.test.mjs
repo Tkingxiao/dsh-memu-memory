@@ -98,6 +98,73 @@ test('projection is idempotent, preserves origin, recalls actual IDs and separat
   f.service.dispose(); other.service.dispose()
 })
 
+test('projection keeps independent events off the live parent mood and leaves parent state intact', async () => {
+  const f = fixture()
+  await f.handle.setConnection({ enabled: true, confirmed: true })
+  await f.handle.bindSession(f.desk, { channelId: 'desk' })
+  const libraryId = f.handle.status().libraryId
+  assert.equal(memory.domainOf(state.getSessionBinding(f.desk)), 'general')
+
+  // Fresh sorrow on the live room must not tint an independent joyful event whose own
+  // text reads as joy. The general (non-coding) domain proves the projection binding,
+  // not a downstream domain rule, is what keeps the two apart.
+  const freshSorrow = { valence: -0.8, emotion: { joy: 0, anger: 0, sorrow: 1, fear: 0 }, arousal: 0.6, dominance: -0.2, at: Date.now() }
+  state.setSessionBinding(f.desk, { mood: freshSorrow })
+  const happy = await f.handle.project({ sessionId: f.desk, context: { channelId: 'desk' },
+    eventId: 'ev_proj_happy', occurredAt: new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString(),
+    text: '今天收到朋友送的面包，太开心了！', title: '收到朋友送的面包', source: 'inferred' })
+  const happyEntry = state.loadPrivateIndex(libraryId).entries[happy.id]
+  assert.equal(happyEntry.emotionSource, 'content')
+  assert.ok(happyEntry.emotion && happyEntry.emotion.joy >= 0.9, `expected content joy, got ${JSON.stringify(happyEntry.emotion)}`)
+  assert.equal(happyEntry.emotion.sorrow, 0)
+  assert.ok(happyEntry.moodValence > 0)
+  assert.equal(happyEntry.integrationOrigin.eventId, 'ev_proj_happy')
+  assert.equal(happyEntry.dominance, 0)
+  assert.deepEqual(state.getSessionBinding(f.desk).mood, freshSorrow)
+
+  // A normal write in that same room must still see its current mood.
+  const live = await f.handle.write({ sessionId: f.desk, context: { channelId: 'desk' }, content: '我把纸笔留在原先的位置。' })
+  const liveEntry = state.loadPrivateIndex(libraryId).entries[live.id]
+  assert.equal(liveEntry.emotionSource, 'session')
+  assert.deepEqual(liveEntry.emotion, freshSorrow.emotion)
+
+  // Fresh strong negative parent mood plus a neutral event: the event has no four axes.
+  const strongNegative = { valence: -1, emotion: { joy: 0, anger: 0.1, sorrow: 0.7, fear: 0.2 }, arousal: 0.9, dominance: -0.8, at: Date.now() }
+  state.setSessionBinding(f.desk, { mood: strongNegative })
+  const neutral = await f.handle.project({ sessionId: f.desk, context: { channelId: 'desk' },
+    eventId: 'ev_proj_neutral', occurredAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    text: '把会议纪要归档到共享盘里', title: '归档纪要', source: 'inferred' })
+  const neutralEntry = state.loadPrivateIndex(libraryId).entries[neutral.id]
+  assert.equal(neutralEntry.emotionSource, 'unknown')
+  assert.equal(neutralEntry.emotion, null)
+  assert.equal(neutralEntry.moodValence, 0)
+  assert.equal(neutralEntry.dominance, 0)
+  assert.equal(neutralEntry.arousal, 0.35)
+  assert.deepEqual(state.getSessionBinding(f.desk).mood, strongNegative)
+
+  // An expired (24h) mood is still never consulted by projection.
+  const expiredSorrow = { valence: -0.8, emotion: { joy: 0, anger: 0, sorrow: 1, fear: 0 }, arousal: 0.6, dominance: 0, at: Date.now() - 24 * 60 * 60 * 1000 }
+  state.setSessionBinding(f.desk, { mood: expiredSorrow })
+  const expired = await f.handle.project({ sessionId: f.desk, context: { channelId: 'desk' },
+    eventId: 'ev_proj_expired', occurredAt: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+    text: '把会议纪要归档到共享盘里', title: '归档纪要', source: 'inferred' })
+  assert.notEqual(expired.id, neutral.id)
+  const expiredEntry = state.loadPrivateIndex(libraryId).entries[expired.id]
+  assert.equal(expiredEntry.emotionSource, 'unknown')
+  assert.equal(expiredEntry.emotion, null)
+  assert.deepEqual(state.getSessionBinding(f.desk).mood, expiredSorrow)
+
+  // Duplicate projection stays idempotent and never rewrites the parent binding.
+  const repeated = await f.handle.project({ sessionId: f.desk, context: { channelId: 'desk' },
+    eventId: 'ev_proj_happy', text: 'a completely different body' })
+  assert.equal(repeated.id, happy.id)
+  assert.equal(repeated.status, 'duplicate')
+  assert.ok(!state.loadPrivateIndex(libraryId).entries[happy.id].content.includes('completely different body'))
+  assert.deepEqual(state.getSessionBinding(f.desk).mood, expiredSorrow)
+
+  f.handle.dispose(); f.service.dispose()
+})
+
 test('unload revokes persistent grants and a restarted provider restores an enabled connection', async () => {
   const f = fixture()
   await f.handle.setConnection({ enabled: true, confirmed: true })

@@ -25,12 +25,14 @@
 
 | 位置 | 职责 |
 |---|---|
-| `lib/mood.js` | 四轴读取、归一化、派生 valence、门控与衰减 |
-| `lib/state.js` | 保存会话 mood 的兼容字段与四轴数据 |
-| `lib/memory.js` | 解析写入来源、保存条目情绪并计算召回偏置 |
+| `lib/core/semantics/mood.js`（`lib/mood.js` 兼容导出） | 四轴读取、归一化、派生 valence、门控与衰减 |
+| `lib/inject.js` | 从当前人类消息采样，不用重复投放的历史消息刷新心情 |
+| `lib/storage/session-state-store.js`、`lib/storage/session-binding-store.js` | 保存会话 mood 的兼容字段与四轴数据，区分领域和角色边界 |
+| `lib/memory.js` | 解析写入来源、保存条目情绪 |
+| `lib/application/recall-service.js`、`lib/core/recall/scoring.js` | 判断当前心情是否有效，计算私有召回偏置 |
 | `lib/tools.js` | 暴露工具可表达的参数，区分省略与显式中性 |
 | `lib/prompts.js` | 整理 JSON 协议与情绪字段口径（远程/非工具路径共用） |
-| `lib/private.js` | 后台整理绑定不继承即时 mood |
+| `lib/application/consolidation-execution-service.js`、`lib/integration-service.js` | 后台整理与外部事件投影都隔离父会话的即时 mood |
 | `lib/rpc.js`、`lib/client.js` | 投影字段与只读展示 |
 
 定位实现时按符号搜索，不依赖固定行号。
@@ -89,8 +91,9 @@ emotionSource 不属于普通用户可编辑字段：model 表示工具参数显
 
 - 缓和词按所在分句生效：有点、稍微、一点点、a bit、somewhat。
 - 一点都、一点也不、一点也没不属于缓和词。
-- 强度词和重复标点可以提高 arousal，但必须有明确上限。
+- 强度词和重复标点可以提高 arousal，但必须有明确上限。情绪分句后的连续问号或感叹号可将峰值提高到 0.8；中性分句、被否定的情绪和引文中的标点不能单独提高强度。
 - 未命中可靠情绪词时返回 emotion: null，而不是强行生成均匀分布。
+- 单字要结合语境：“气！”“我很累”有情绪，“语气”“客气”“烟火气”“困难”“累计”不单独提供情绪证据。否定只作用于相邻表达：“不累，别担心”不产生负面读数，“不困，但很难过”仍保留难过，“不开心”仍按负向表达处理。
 
 ### 4.2 dominance
 
@@ -118,6 +121,12 @@ arousal = 0.35 + (arousal - 0.35) * fade
 dominance = dominance * fade
 
 当 fade < 0.35 时，emotion 变为 null。边界是严格小于；fade === 0.35 仍保留构成。即使 emotion 变为 null，arousal 和 dominance 仍返回并继续衰减。
+
+### 4.5 会话采样
+
+采样只看本轮新的人类消息，不把为短句召回补入的上文当作当前感受。图片消息只读用户附文；文件名等元数据可用于检索，但纯图片不覆盖心情或刷新时间戳。重投规则或锚点时，新的有效输入仍要采样；重放同一消息不能刷新旧心情的时间戳。普通短句未达采样条件时不覆盖当前读数。
+
+切换有效领域、频道、角色、世界、分支或重建同名会话时，旧边界的即时读数不再适用。重复保存相同边界、更新知情集合或场景日期不清空读数。这些规则不修改已存记忆。
 
 ## 5. 召回语义与兼容降级
 
@@ -159,9 +168,9 @@ arousal intensity 代理应使用 max(arousal, maxShare(emotion), legacyValenceP
 
 核心写入接口支持 `emotion: object|null`、`arousal: number` 与 `dominance: number`。宿主工具 schema 中 emotion 为对象；需要明确中性时使用全零对象，由核心规范化为 null，不要求工具 schema 接受 null。
 
-remember 省略 emotion 时按 §6.3 的来源优先级解析；显式 null 或全零对象表示中性。emotion 描述记忆所述事件，而非整理时的心情，工程事实（`owner=about_project`）保持中性。
+remember 省略 emotion 时按 §6.3 的来源优先级解析；显式 null 或全零对象表示中性。emotion 描述记忆所述事件，而非整理时的心情；未显式标注情绪的工程事实（`owner=about_project`）保持中性。
 
-update 省略字段时保留原值；核心接口显式 null 清除 emotion 并将来源设为 unknown，显式对象使用相同校验与归一化。
+update 省略字段时保留原值；核心接口显式 null 清除 emotion 并将来源设为 unknown，显式对象使用相同校验与归一化。更新情绪或单值时，只要仍有四轴构成，投影就以构成为准。没有构成时允许编辑旧单值，范围为 [-1, 1]；清除构成但未提供单值时投影归零。
 
 ### 6.2 整理 JSON 协议
 
@@ -171,11 +180,19 @@ update 省略字段时保留原值；核心接口显式 null 清除 emotion 并�
 
 visibility 只允许当前代码支持的 shared 或 secret；不得再使用已废弃的 session。缺字段时回落到兼容默认；字段存在但非法时应记录可诊断错误并拒绝该条，不静默改成合法情绪。
 
-### 6.3 后台整理 fork
+### 6.3 事件来源与会话隔离
 
-后台 fork 不继承父会话的即时 mood。创建子 binding 时显式使用 mood: null，避免把整理时的心情误写成事件情绪。
+后台整理和外部事件投影都有各自的事件时间。它们的临时绑定显式设置 `mood: null`，避免把当前对话的心情写成另一次事件的感受。投影不更改父会话，普通会话写入仍按下列规则处理。
 
-写入来源优先级：模型显式 emotion -> model；允许继承且存在 session mood -> session；从该条 content 读取出可靠情绪 -> content；否则 emotion=null、dominance=0、arousal=0.35、source=unknown。工程事实固定使用中性。
+新记忆只选一个情绪来源，按以下顺序判断：
+
+1. 显式 `emotion` 记作 `model`，包括明确中性的 null 或四项全零。它们不会再从会话或正文取值。
+2. 允许继承的会话按实际写入时刻执行 §4.4 的衰减。仅当四轴构成仍有效时记作 `session`，继承衰减后的唤醒度和掌控感。过期或没有有效时间戳时不继承，事件日期不用于给心情续期。
+3. 正文有可靠情绪时使用该事件自己的读数，记作 `content`。否则记作 `unknown`，缺省为 `emotion=null`、`moodValence=0`、`arousal=0.35`、`dominance=0`。
+
+在有效域 `coding` 中，省略 `owner` 仍存为 `me`，但跳过步骤 2；明确给出 `me`、`us` 或 `about_user` 的人物体验仍可继承。各域的 `about_project` 工程事实都不从会话或正文推断情绪。以上限制只管写入，不关闭当前心情对召回排序的作用。
+
+显式辅助轴优先于自动读数，含显式 0。存在四轴构成时，兼容投影由构成派生；旧会话只有 valence 时保留召回兼容，不把该值当作新事件的情绪证据。已存条目不按新规则重算。
 
 ## 7. 集成约束
 
@@ -196,7 +213,7 @@ visibility 只允许当前代码支持的 shared 或 secret；不得再使用已
 - readMood(...).valence 继续存在；旧 setSessionMood({ valence, arousal }) 继续可读。
 - 旧条目无 emotion 时不反推四轴。
 - 远程缺字段可解析，非法字段可诊断拒绝。
-- fork 不继承父即时 mood；工程事实保持中性。
+- 整理和外部投影不继承父即时 mood；未显式标注的工程事实保持中性。用新鲜和已过期的父心情分别测试，防止衰减掩盖隔离失效。
 - remember -> list -> update -> recall 往返保留字段和来源。
 
 项目门禁：node --check changed JS files；npm test 必须 exit 0（允许明确列出的 skipped）；node scripts/acceptance-local.mjs；npm run check；git diff --check。文档中的测试数字不是永久常量，报告必须记录本次实际结果，不得以 fail 0 替代成功退出。

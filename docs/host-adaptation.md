@@ -324,6 +324,10 @@ node scripts/check-seed-compat.mjs --host-cli $hostCli > $log 2>&1
 
 支持范围统一使用宿主级任务表：`create(request)`、`list(request) -> {items}`、`edit({id, action:'delete'})`。`scheduleFlavor()`（`lib/salient-wake.js`）仅在三方法齐备时返回 `global`，缺失时返回 null；日期唤醒以 `{skipped:'service'}` 降级并只 warn 一次，被动注入仍可工作。
 
+排程实测要经过插件的启动或周期回调：由子作用域管理计时与释放，业务逻辑仍使用原插件上下文读取 `schedule`、`sessionQuery`、`agents` 和 `workspaceRegistry`。仅给 `runSalientWakePass` 单独传入一个有服务的对象，无法检出定时器接线丢失宿主能力的问题。
+
+结构化 `timing.at` 的时间要包含秒。在隔离宿主完整加载插件，核对 `catalog()` 中的标题和提示。会话里按 `source.kind === 'schedule'`、提醒类型及任务 ID 认领投递；不要把 `[SCHEDULE CHANGE]` 当成到点提醒。对照该消息所在 `turn/start` 与同编号的 `turn/end`，检查结束原因和任务清理。检查模拟模型收到的本轮新增内容：仅定时提醒时应有允许的标题，无受限标题、记忆正文或新增 guide。再发一条正常用户消息，确认应有的首投没有被抢占。
+
 ### 6.2 首启弹窗不是插件故障
 
 宿主会按本地状态弹「预览版说明」「开始使用」。它们都有全屏 mask，会拦截 Playwright 点击。先按文本点「继续」/关闭，再做断言。将环境弹窗与插件交互问题分别记录。

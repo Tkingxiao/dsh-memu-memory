@@ -9,19 +9,6 @@ import crypto from 'node:crypto'
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-curator-'))
 process.env.DSH_MEMU_HOME = home
 
-const enginePython = process.env.DSH_MEMU_TEST_ENGINE_PYTHON || ''
-if (enginePython) {
-  const engineDir = path.join(home, 'engine')
-  fs.mkdirSync(engineDir, { recursive: true })
-  fs.writeFileSync(path.join(engineDir, 'current.json'), JSON.stringify({
-    version: '0.11.0b3',
-    venv: path.dirname(path.dirname(enginePython)),
-    python: enginePython,
-    commands: ['retrieve', 'list-files', 'commit'],
-    installedAt: new Date().toISOString(),
-  }, null, 2))
-}
-
 function vector(text) {
   const h = crypto.createHash('sha256').update(String(text)).digest()
   const out = []
@@ -60,7 +47,6 @@ process.env.OPENAI_API_KEY = 'test-key'
 const { startGlobalCuration, getCurationJob } = await import('../lib/curator.js')
 const state = await import('../lib/state.js')
 const memory = await import('../lib/memory.js')
-if (enginePython) state.updateSettings({ memoryBackend: 'api' })
 
 test.after(async () => {
   await new Promise((resolve) => server.close(resolve))
@@ -136,7 +122,7 @@ async function waitJob(id) {
   return getCurationJob(id)
 }
 
-test('global curator writes a validated memory', { skip: !enginePython }, async () => {
+test('global curator writes a validated memory', async () => {
   const ctx = fakeContext()
   const job = startGlobalCuration(ctx, { sessionIds: ['s1'], parentSessionId: 'parent' })
   assert.equal(job.status, 'running')
@@ -147,6 +133,15 @@ test('global curator writes a validated memory', { skip: !enginePython }, async 
   assert.equal(entries.length, 1)
   assert.equal(entries[0].domain, 'coding')
   assert.ok(entries[0].content.includes('conclusion'))
+  // 回执与读回必须指向同一条新记忆：索引键就是写入 id，globalList 读回同名同 id。
+  const writtenId = Object.keys(index.entries)[0]
+  assert.equal(typeof writtenId, 'string')
+  assert.ok(writtenId.length > 0)
+  assert.equal(done.result.created, 1, 'receipt reports exactly one created memory')
   const listed = await memory.globalList({ exec: { agent: null } })
   assert.ok(listed.files.some((f) => f.entry && f.entry.domain === 'coding'))
+  const readback = listed.files.find((f) => f.name === writtenId)
+  assert.ok(readback, 'the written id reads back from globalList')
+  assert.equal(readback.entry.domain, 'coding')
+  assert.ok(readback.entry.content.includes('conclusion'))
 })

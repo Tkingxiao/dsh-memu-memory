@@ -48,19 +48,19 @@
 schedule.create({
   title,                                   // ≤120 字，非空
   prompt,                                  // 每次触发发送的正文
-  timing: { kind: 'at', at: { date: 'YYYY-MM-DD', time: 'HH:mm', time_zone: 'IANA|UTC' } },
+  timing: { kind: 'at', at: { date: 'YYYY-MM-DD', time: 'HH:mm:ss', time_zone: 'IANA|UTC' } },
   target: { kind: 'session', sessionId },  // 省略则首次投递时新建会话
 })
 schedule.list({ limit: 500 })              // -> { items, shown, total, limit, offset }，不是数组
 schedule.edit({ id, action: 'delete' })    // 已结束的任务同样可以删
 ```
 
-- `ScheduleTiming` 另有 `after/at/every/daily/weekly/cron/rrule`；`at` 是 `AtInput = string | {date,time,time_zone}`，结构化形式三个字段都必填。
+- `ScheduleTiming` 支持 `after/at/every/daily/weekly/cron/rrule`。结构化 `at` 的三个字段都必填。插件设置 `salientWakeHour` 仍是 `HH:mm`，创建任务时补秒，例如 `09:17:00`。只传 `09:17` 会被宿主拒绝（`invalid_rule`）。
 - 任务状态是 `active | paused | ended`；`paused` 是用户的显式暂停，不恢复。
-- 投递是 `agent.followup(...)`，**会新开一整回合**，冷会话由 `sessionController.resolveAgent` 自动 resume；`source.kind === 'schedule'`，所以本插件的注入管线（只认真实 `user` 消息）不会在那一回合跑召回——prompt 必须自带全部上下文。
+- 到点提醒走 `agent.followup(...)`，可以开启新回合；冷会话由 `sessionController.resolveAgent` 自动 resume。任务变更通知走 `agent.inject(...)`，随下一步送入，不独立开启回合。两者都是 `role: 'user'`、`source.kind: 'schedule'`，不能当成真实人类发言。单独的定时提醒不触发普通记忆注入或新规则消息，提示本身须提供必要的上下文；同批真实人类发言仍正常处理。
 - `ctx.get('schedule')` 是**可选服务**：desktop / web 组合里有，别的宿主可能是 `undefined` 或抛错，必须 warn 后降级，不能让周期失败。
 - 投递是 at-least-once，receipt 只证明进了 inbox；任务持久化在宿主的 `storages/schedule.json`，用户在宿主 schedule UI 里看得见、也能手删。
-- subagent 会话被 `validateTarget` 拒绝（错误码 `subagent_session`），已归档会话是 `invalid_rule`。
+- subagent 会话被 `validateTarget` 拒绝（错误码 `subagent_session`）。`invalid_rule` 既可能是会话已归档或不存在，也可能是时间格式错误或当地夏令时跳过了该时刻，不能仅凭错误码判断会话状态。
 
 事件：`ctx.on("agent/status", { agent, status })`，`AgentStatus = idle | running`；另有 `session/created`、`session/disposed`、`session/flush`；事件类型含 `turn/start`、`turn/end`（`step/*`、`user/message…`）与 `compaction/*`。**`turn/end` 不 await flush，不要在那里读存储；判 fork 成败只读事件对象本身。**
 
@@ -118,7 +118,7 @@ DSH `0.3.0-rc.3` 的窄 diff（相对 rc.2）主要集中在 computer-use、审�
 
 DSH `0.4.0-rc.1`（源码核对与隔离真机见 `docs/host-versions.md` §13.1/§13.3）中与本插件直接相关的公开契约如下：
 
-- 种子/导入/分叉数据先调用 `sessionData.create(id, meta, { seed, inheritedEventCount, signal })`，再交给 `agents.createFromData`。`0.3` 的 `CreateAgentFromDataOptions.mode` 必填，必须传 `mode:'create'`；统一 `AgentFactory.start` 的新宿主不再使用该字段。插件以公开 service 上是否存在 `agents.start` 区分两代协议（`agents.resume` 两代都有，不能当分界）；`mode:'restore'` 一律拒绝，存量恢复走 `agents.resume()`。`agents.create()` 只启动空 Session。
+- 种子、导入和分叉数据先由 `sessionData.create(id, meta, { seed, inheritedEventCount, signal })` 取得，再交给 `agents.createFromData`。旧协议要求 `mode: 'create'`，新协议省略 `mode`，按公开方法签名区分（见 `docs/host-versions.md` §13.2）。调用时数据所有权移交给宿主，启动失败也由宿主关闭，调用方只在成功后管理返回的 `AgentHandle`。空会话用 `agents.create()`，恢复已有会话用 `agents.resume()`。
 - 创建 `signal` 在 Agent 发布后脱离 handle。停止正在工作的 Agent 用 `agent.cancel({ kind:'hook', reason })`，随后等待 `whenIdle()` / `dispose()`；没有 `cancel` 的旧宿主才继续使用创建 signal。
 - `workspaceRegistry` 实体不再有 `ws.path`；通过 `defaultEnvironmentId` 查询 `environments.mainDirectory()` 与 `resources`。
 - `SubagentActivationSpec` 需要 `provider`、`label`、`signal`、`delivery`，任务字段（`parent` / `cwd` / `prompt` / `agentOptions`）在扁平规格顶层。全局整理使用 `spawn`、`caller` 与独立 abort signal。
