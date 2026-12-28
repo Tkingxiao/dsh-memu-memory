@@ -29,6 +29,10 @@ getSessionSyncState(sessionId: string): {
   bound: boolean
   /** 当前绑定属于 MemU 的 consolidation fork / worker / 内部投影会话。 */
   internal: boolean
+  /** 有效私有或全局记忆开关至少一个开启。旧版 v1 可能缺少此字段。 */
+  memoryActive: boolean
+  /** 普通会话当前具备私有整理所需的库和作用域。旧版 v1 可能缺少此字段。 */
+  consolidationEligible: boolean
   libraryId: string | null
   checkedThroughSeq: number | null
   pendingThroughSeq: number | null
@@ -46,23 +50,39 @@ getSessionSyncState(sessionId: string): {
 } | null
 ```
 
-该方法纯只读。未绑定会话返回 `bound: false`，不会创建 binding 或记忆库；非法 `sessionId` 返回 `null`。
+该方法纯只读。未绑定会话返回 `bound: false`，两个新字段均为 `false`，不会创建 binding 或记忆库；非法 `sessionId` 返回 `null`。
 
 字段语义：
 
+- `bound` 只表示存在会话绑定。默认关闭记忆的新会话也可能有绑定，甚至保留已有的 `libraryId`。
+- `memoryActive` 反映 `effectiveScope(binding).enabled`，已考虑会话开关、文件夹限制和托管授权。它不代表自动注入正在运行，也不用于决定是否等待整理。
+- `consolidationEligible` 仅在非内部绑定有 `libraryId` 且有效私有开关开启时为 `true`。它描述私有整理的作用域条件，不保证已排队、自动调度开启或一定能完成。`sleepConsolidation` 关闭时仍可手动整理。每次计划折叠时重新查询，不要按会话永久缓存。
 - `checkedThroughSeq` 是账本中已经完成并核验通过的最大整理边界。旧会话没有账本检查结果时，才回退兼容字段 `lastSleepSeq`。调用方不要将两者取较大值，否则损坏或超前的兼容字段会被误当成已整理内容。
 - `pendingThroughSeq` 是已登记待整理的最大边界，不代表整理已经成功。
-- `internal` 仅由持久 binding 的 `consolidationFork === true` 得出，未绑定会话为 `false`。压缩插件可用它在官方服务通道内直接排除 MemU 的后台 fork、持久 worker 和内部投影绑定，不需要读取 `state.json`；按 `memu-maintenance-*` 等 ID 命名识别的其它内部会话仍由调用方过滤。
+- `internal` 标识内部绑定，包括整理 fork、持有 `memoryOwnerSessionId` 的旧 worker，以及 `memu-consolidate-*`、`memu-maintenance-*` 绑定。先排除这些会话；未绑定或旧版服务下仍需保留调用方的内部会话过滤。
 - `consolidating.active` 同时考虑进程内已占用、但尚未写出持久租约的任务，以及账本中尚未过期的任务租约。它覆盖 `consolidate` 与 `entity-review`。
 - `leaseUntil` 是 Unix 毫秒时间戳。租约会由 MemU 续期，压缩插件不要用固定墙钟超时替代该字段。
 - `externalFold` 报告另一个压缩调用是否已经持有许可。摘要生成成本较高时，调用方可以在生成摘要前先检查该字段，避免等到 `beginExternalCompaction` 才发现要退让。返回值不包含持有者 token。
 
-非紧急自动压缩通常只应折叠已经整理的部分。如果 `checkedThroughSeq = N`：
+### 非紧急自动折叠如何判断
+
+先排除内部会话和调用方无权处理的会话。未绑定时没有 MemU 游标限制，也不能申请许可；已绑定时，若 `consolidating.active` 或 `externalFold.active` 为 `true`，本轮让路。其余已绑定普通会话按下表处理：
+
+| 当前情况 | `memoryActive` | `consolidationEligible` | 游标限制 |
+|---|---|---|---|
+| 记忆全关，或文件夹禁用两种记忆 | `false` | `false` | 按压缩插件自身水位折叠 |
+| 仅全局有效，或私有开关开启但尚无 `libraryId` | `true` | `false` | 同上，仍需许可和通知 |
+| 私有记忆有效且已有库，尚无核验游标 | `true` | `true` | 暂缓本轮普通折叠 |
+| 私有记忆有效且已有库，已核验到 `N` | `true` | `true` | 最多折叠到 `N`（含） |
+
+只有明确的 `consolidationEligible === false` 才解除私有整理游标限制，即使存在旧游标也一样。字段缺失时保留旧版保守判断。`checkedThroughSeq`、`pendingThroughSeq` 同时为 `null` 也可能是首次整理前，不能据此放行。若受游标限制且 `checkedThroughSeq = N`（包括 `0`）：
 
 - 当裁剪点表示“最后一个被折叠的 seq”时，最大值为 `N`。
 - 当裁剪点表示“第一个被保留的 seq”时，可设为 `N + 1`。
 
 紧急水位、手动压缩或溢出保护可以穿透游标限制，但仍应使用下面的外部折叠许可避免与整理同时修改历史。
+
+**折叠不等于删除原文。** 当前普通会话的快照从宿主事件日志取安全前缀，fork 种子过滤非人类来源的 `user/message`。这不保证每条原话都会进入种子，也不是协议对未来执行器或冷归档可读性的承诺。许可只协调并发，不能据此删除或改写原始日志。
 
 ## 2. 外部折叠许可与提交流程
 
@@ -196,14 +216,16 @@ MemU 按接纳记录精确撤销这些消息：
 
 1. 压缩插件在启动时通过 `ctx.inject` 获取 `memuCoordination`。
 2. 处理普通会话事件前，跳过 MemU 的 worker、fork、maintenance 等内部会话。
-3. 自动压缩调用 `getSessionSyncState`；`consolidating.active` 为 `true` 时让路。
-4. 非紧急压缩根据 `checkedThroughSeq` 限制裁剪点；紧急或手动模式可穿透游标限制。
-5. 真正修改 surface 前调用 `beginExternalCompaction`，拿到 token 后才执行 `surfaceOp: replace`。
+3. 调用 `getSessionSyncState`，区分未绑定和已绑定。以下步骤适用于已绑定会话；整理或其他折叠活跃时让路。
+4. 非紧急自动折叠按 §1 判断是否等待游标；紧急或手动模式可穿透游标限制。
+5. 修改 surface 前调用 `beginExternalCompaction`，拿到 token 后才执行 `surfaceOp: replace`。如果摘要生成耗时较长，写入前复核作用域和游标；持有自己的许可时 `externalFold.active` 为 `true` 属正常现象。计划不再适用时取消许可并重新规划。
 6. 记录替换前派生 surface 中实际被移除的 MemU 消息 ID，以及替换后 guide/anchor 是否仍存在。
 7. 替换成功后调用 `commitExternalCompaction`；失败则调用 `abortExternalCompaction`。
 8. 压缩插件自身保持 fail-open。协同失败不应阻塞用户对话，也不能通过写 MemU 文件或伪造 `compaction/end` 补救。
 
 ## 5. 旧版本降级边界
+
+已有 v1 服务但没有新增字段（如 `1.6.4`）时，用 `state.consolidationEligible === false` 做能力判断，不要用 `!state.consolidationEligible`。字段缺失是未知，不是关闭。对已绑定普通会话继续按已核验游标限制；没有有效游标时跳过本轮非紧急自动折叠，不阻塞对话。原有紧急保护及许可流程不变。
 
 对于没有 `memuCoordination` 的旧版 `dsh-memu-memory`，压缩插件可以保留只读文件桥接作为降级，但需要遵守：
 
@@ -213,4 +235,4 @@ MemU 按接纳记录精确撤销这些消息：
 - 固定墙钟超时只能作为自身防死锁保护，不能替代 MemU 的持久租约和续期状态。
 - 协议版本不匹配时继续使用旧行为，不要猜测字段语义。
 
-协议 v1 不提供长期记忆标题摘要。压缩摘要只需要使用 `checkedThroughSeq` 和 `pendingThroughSeq` 判断哪些原文已经整理，不需要读取记忆正文或标题。
+协议 v1 不提供长期记忆标题摘要。判断已核验范围只看 `checkedThroughSeq`，`pendingThroughSeq` 不能作为已整理的证据，不需要读取记忆正文或标题。

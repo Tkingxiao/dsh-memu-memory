@@ -37,7 +37,7 @@
 | `ctx.get('attachments').readImage` | `lib/media.js` | 未变 |
 | `ctx.get('schedule')` | `lib/salient-wake.js` | **变了**：见 §6.1 |
 | `connection.requestRejection` / `authorizeLibrary` / `webServer.register` | `lib/rpc.js` | rc.1 当时是 `kind:'prefix'` + `handler`，守卫走 `requestRejection`；**`requestRejection` 自 `0.2.3-alpha.1` 起已从宿主移除，`authorizeLibrary` 任何版本都没有** → §13.3 |
-| `ctx.interval` / `ctx.effect` / `ctx.on(..., {prepend})` | `lib/cycle.js`、`lib/index.js`、注入/监听 | cordis 4.1 未破坏这些用法 |
+| `ctx.timeout` / `ctx.interval` / `ctx.effect` / `ctx.on(..., {prepend})` | `lib/index.js:bindTimerService`、`lib/cycle.js:registerCycle`、注入/监听 | `0.4.0` 线起 timer 服务键为 `std:timer`，旧构建为 `timer`；helper 名不变，插件按可用服务名子注入 |
 | `buildForkSeed`（动态 import `@deepseek-ai/dsh-session`） | `lib/private.js` | 仍从包根导出 |
 | `createUserMessage({source:{kind:'plugin:dsh-memu-memory', form:'recall'}})` | `lib/inject.js` | 未变；`plugin:` 前缀仍被宿主接受 |
 
@@ -310,9 +310,9 @@ node scripts/check-seed-compat.mjs --host-cli $hostCli > $log 2>&1
 
 ### 5.6 0.4 宿主复核要点
 
-`0.4.0-alpha.1` 的隔离真机结果见 `docs/host-versions.md` §13.1。可复用的复核顺序是：
+`0.4.0-rc.1` 的隔离真机结果见 `docs/host-versions.md` §13.1。可复用的复核顺序是：
 
-1. 先重建 `pnpm run build:lib`，再重建 `pnpm run build:web`。前者只更新包内 host/client 产物；源码树若留着旧 `apps/web/dist`，新客户端模块与旧壳混用会在共享主页报 Remote 服务未定义，独立插件 WebUI 和 headless 却可能仍然通过。
+1. 先用宿主要求的 Node 与 pnpm 重建 `pnpm run build:lib`，再重建 `pnpm run build:web`。前者只更新包内 host/client 产物；源码树若留着旧 `apps/web/dist`，新客户端模块与旧壳混用会在共享主页报 Remote 服务未定义，独立插件 WebUI 和 headless 却可能仍然通过。随后确认 `dsh-memu-memory` 已激活而不是停在 `waiting for service: timer`。
 2. 用隔离 `DSH_HOME` / `DSH_AGENTS_HOME` 跑 headless 两轮，核对实际 `request/header` 工具表、guide 唯一消息 id、绑定记忆锚点、证据写入与 `turn/end completed`。
 3. 打开共享主页，分别验证客户端模块无 page error、设置 `MemU 记忆`、右侧栏 guide/正文、新会话选择窗和主壳旧运行时清理提示。旧运行时文件应在页面加载前布置，模拟更新并重启后的真实状态。
 4. 核对 RPC 的 401 / owner 200 / 非 owner 403 / 外域 Origin 403；WebServer 已准入 peer 时不再重复调用 `connection.admit()`。

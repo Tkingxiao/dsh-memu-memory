@@ -37,6 +37,7 @@
 | 旧 `state.json` 含已移除历史设置键（如 `rtIndexMode`、Python 安装源键） | 列入 `REMOVED_LEGACY_SETTING_KEYS`，读取/升级时静默忽略不报错；JSON 索引增量镜像至 `memu-unified.sqlite3` | `lib/settings-schema.js`、`lib/sqlite-store.js`、`tests/sqlite-store.test.mjs` |
 | 旧诊断日志行无 `formatVersion` | 新写入记录带加性字段 `formatVersion: 1`，读取时直接信任已投影 `message`（不再二次洗成 `Exception text withheld`）并恢复 `lastAtMs`；无标记旧行仍按 legacy 规则二次投影 | `lib/diagnostics.js`、`tests/diagnostics*.test.mjs` |
 | 整理账本旧租约 / 旧游标 | 显式 `deferred` 走 `deferJob`（不增 `attempts`、不记 failed operation）；`completeJob`/`skipRange` 拒绝游标倒退与越权清理他人租约；周期 `lastCurateAt` 用实际覆盖会话的 `coveredLastTurnAt` 推进，不回填历史时间 | `lib/consolidation-ledger.js`、`lib/curator.js`、`lib/cycle.js` |
+| 旧 `memuCoordination` v1 只报告绑定与游标 | `memoryActive` 和 `consolidationEligible` 按查询时的有效范围计算，不落盘、不迁移。压缩插件遇到旧版缺字段时不得当成 `false`，继续按核验游标限制非紧急折叠 | `docs/compaction-coordination.md`、`tests/coordination-service.test.mjs` |
 | 托管集成旧连接 / 旧迁移目标库 | 断开重连与 `transfer.stage` 清空内存态 `previousBindings` 快照，不继承旧连接的会话绑定缓存；二次迁移按 replaceExisting 清理复用库旧索引 sidecar；不写新持久化 schema | `lib/integration-service.js`、`lib/memory-transfer.js` |
 | 旧插件回滚（新版本已写盘后降级） | 新字段（含诊断 `formatVersion`）均为加性字段，旧版忽略未知字段；但 `session -> shared`、lexicon 状态迁移不可逆，回滚前必须用升级前备份恢复数据目录 | `docs/contributing.md`、本文件 §4 |
 | 旧 `0.3` Agent 注册表的 `createFromData(data, options)` | `mode` 为必填，带种子的整理 fork 必须传 `mode:'create'`，否则不会写入 inherited seed marker 且 startup 会被误报为 resume；统一 `AgentFactory.start` 的 `0.4` 宿主不传该字段。插件按 `agents.start` 能力探测，不按版本号，也不靠 `agents.resume` 判断 | `lib/host/compat.js`、`tests/host-compat.test.mjs` |

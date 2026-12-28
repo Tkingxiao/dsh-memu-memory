@@ -27,8 +27,10 @@ process.env.DSH_MEMU_MEMORY_HOME = data
 
 const state = await import('../lib/state.js')
 const ledger = await import('../lib/consolidation-ledger.js')
-state.updateSettings({ autoInstallEngine: false, sleepConsolidation: false, memoryBackend: 'agent' })
+state.updateSettings({ autoInstallEngine: false, sleepConsolidation: false, memoryBackend: 'agent', newSessionDefault: 'off' })
+state.ensureSession(sessionId + '-off', { cwd: workspace, createLibrary: false })
 state.ensureSession(sessionId, { cwd: workspace })
+state.setSessionBinding(sessionId, { useLibrary: true })
 const binding = state.getSessionBinding(sessionId)
 const ref = (id, revision = 'r1') => ({ scope: 'private', libraryId: binding.libraryId, id, revision })
 state.markInjectedRefs(sessionId, [], 1, {
@@ -106,9 +108,14 @@ export function apply(ctx, config) {
           const checks = []
           assert.equal(service.protocol, 'dsh.memu-coordination')
           assert.equal(service.version, 1)
+          const timerKey = ['std:timer', 'timer'].find(name => scope.get(name))
+          assert.ok(timerKey, 'host must expose one Cordis timer service')
+          checks.push('host-timer-' + timerKey)
           const sync = service.getSessionSyncState(sid)
           assert.equal(sync.bound, true)
           assert.equal(sync.internal, false)
+          assert.equal(sync.memoryActive, true)
+          assert.equal(sync.consolidationEligible, true)
           assert.equal(sync.checkedThroughSeq, 10)
           assert.equal(sync.pendingThroughSeq, 12)
           assert.equal(sync.consolidating.active, false)
@@ -117,6 +124,21 @@ export function apply(ctx, config) {
           assert.equal(service.getSessionSyncState(internalId).internal, true)
           state.deleteSessionBinding(internalId)
           checks.push('sibling-service-and-read-only-cursor')
+
+          const offId = sid + '-off'
+          const off = service.getSessionSyncState(offId)
+          assert.equal(off.bound, true)
+          assert.equal(off.memoryActive, false)
+          assert.equal(off.consolidationEligible, false)
+          assert.equal(off.checkedThroughSeq, null)
+          assert.equal(off.pendingThroughSeq, null)
+          const fold = service.beginExternalCompaction(offId, { throughSeq: 8 })
+          assert.equal(fold.ok, true)
+          assert.equal(service.commitExternalCompaction(fold.token, {
+            foldedMessageIds: [], preservedGuide: true, preservedAnchor: true,
+          }).ok, true)
+          assert.equal(service.getSessionSyncState(offId).externalFold.active, false)
+          checks.push('default-off-session-can-fold-without-cursor')
 
           const notified = service.notifyExternalCompaction(sid, {
             foldedMessageIds: ['recall-old'],

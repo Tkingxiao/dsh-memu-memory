@@ -401,15 +401,16 @@ test('getRegistration-only tool registry resolves worker visibility for restrict
   assert.deepEqual(review.attached.sort(), ['memu_private_entity_merge_decide', 'memu_private_entity_merge_suggest'])
 })
 
-test('package.json engines.dsh and peerDependencies admit 0.4.x alpha/stable and reject 0.5.x', () => {
+test('package.json engines.dsh and peerDependencies admit 0.4.x alpha/rc/stable and reject 0.5.x', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.ok(pkg.dsh.compatibility.dshReleases.includes('0.3.0-rc.4'))
   assert.ok(pkg.dsh.compatibility.dshReleases.includes('0.4.0-alpha.1'))
+  assert.ok(pkg.dsh.compatibility.dshReleases.includes('0.4.0-rc.1'))
   for (const [name, range] of [
     ['engines.dsh', pkg.engines.dsh],
     ...Object.entries(pkg.peerDependencies).filter(([k]) => k.startsWith('@deepseek-ai/dsh-')),
   ]) {
-    for (const allowed of ['0.3.0-rc.4', '0.4.0-alpha.1', '0.4.0']) {
+    for (const allowed of ['0.3.0-rc.4', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0']) {
       assert.equal(semver.satisfies(allowed, range), true, `${name} npm must admit ${allowed}`)
       assert.equal(semver.satisfies(allowed, range, { includePrerelease: true }), true, `${name} host must admit ${allowed}`)
     }

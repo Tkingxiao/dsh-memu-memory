@@ -76,6 +76,8 @@ WebUI 开着 GPU 占用高 / 时钟钉高档 → §3.28
 证据层/工作集/时间线/软淡化没生效 → §3.63
 复核费用暴涨 / 未选对话默认全开 / 入站队列满 / 群聊或短回复被外发拦截 / 诊断红点常亮 → §3.64
 旧向量库缺 UNIQUE(name) 导致写入失败 / 同名重复行 → §3.65
+记忆全关或仅开全局时外部插件一直等整理游标 → §3.67
+DSH 0.4 升级后插件停在 `waiting for service: timer` → §3.68
 ```
 
 ## 3. 出过的问题：症状 → 落点 → 守卫
@@ -1209,3 +1211,19 @@ MemU 1.5.1 会在当前回调中核对授权范围、会话、消息与批次编
 受管路径在读写、导出、隔离或删除前核验真实路径，拒绝符号链接、junction 与越界目标，不自动改链、迁移或清理目标。证据主要入口报 `EVIDENCE_UNSAFE_ROOT` / `EVIDENCE_UNSAFE_DIR`；无副作用的 manifest 快照读取保留 `null` 返回并记录警告。SQLite 镜像不扫描重定向的 `index/` 或 `lexicon/`，缺源跳过期间不会把既有镜像行当已消失删除。移动整个数据根、使用正常真实目录、直接编辑根内 JSON 与首次写入仍受支持。
 
 **守卫**：`tests/memory-delete-service.test.mjs`、`tests/ops-hardening.test.mjs`、`tests/context-scope.test.mjs`、`tests/auto-link-decide.test.mjs` 与 `tests/core-bugfix-regressions.test.mjs` 覆盖权限、更新冲突、候选和管理面兼容；`tests/managed-root-escape-storage.test.mjs` 与 `tests/managed-root-escape-transfer-index.test.mjs` 在隔离临时目录创建 junction，断言外部文件不被读取、改写、隔离或删除，并覆盖正常迁移与首次写入。
+
+### 3.67 记忆全关或仅开全局时外部压缩一直等游标
+
+**症状**：`bound: true`，但 `checkedThroughSeq` 一直为空或停在旧位置，直到紧急水位才折叠。
+
+**落点与处理**：绑定不代表能整理。检查压缩插件是否读取了 `getSessionSyncState` 的 `consolidationEligible`。已绑定普通会话返回 `false` 时免除游标限制，但仍需让路、申请许可并提交结果。`true` 或字段缺失时，不能把两个空游标解释为记忆关闭。只升级 MemU 不会改变旧调用方的判断，见 [接入契约](compaction-coordination.md)。
+
+**守卫**：`tests/coordination-service.test.mjs` 覆盖开关切换、文件夹限制和在途任务；`scripts/check-coordination-live-host.mjs` 在隔离宿主验证默认关闭会话的许可与提交。
+
+### 3.68 DSH 0.4 升级后插件停在 `waiting for service: timer`
+
+**症状**：内置插件页或插件市场安装、升级后提示 `dsh-memu-memory: pending (waiting for service: timer)`，完全重启也一样；其他插件继续运行，记忆工具和后台维护没有启动。
+
+**落点与处理**：DSH `0.4.0` 线起 Cordis 的 timer 服务键从 `timer` 改为 `std:timer`，`ctx.timeout()` / `ctx.interval()` helper 名称不变，但插件必须注入宿主提供的服务名。`lib/index.js` 的静态 `inject` 只保留必选的 `tools`，由 `bindTimerService()` 用两个 Cordis 子注入等待 `std:timer` 与旧 `timer`，只让实际存在的一代绑定启动引导和周期清扫。旧宿主仍走 `timer`；两条服务同时存在时不会重复注册周期清扫。
+
+**守卫**：`tests/activation.test.mjs` 用真实 Cordis 分别提供 `std:timer`、旧 `timer` 和两者，断言只注册一次周期清扫并在卸载时释放；`scripts/check-coordination-live-host.mjs` 在 DSH `0.4.0-rc.1` 隔离宿主上验证插件成功激活并暴露协同服务。宿主台账见 `docs/host-versions.md` §13.1/§13.3。

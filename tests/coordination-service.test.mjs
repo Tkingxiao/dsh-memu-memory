@@ -45,7 +45,8 @@ function payload(foldedMessageIds, patch = {}) {
 test('sync state is read-only for an unbound session and reports verified cursor, pending work and active leases', () => {
   const missing = 'missing-' + Date.now()
   assert.deepEqual(coordination.getSessionSyncState(missing, { now: 100 }), {
-    bound: false, internal: false, libraryId: null, checkedThroughSeq: null, pendingThroughSeq: null, checkedAt: null,
+    bound: false, internal: false, memoryActive: false, consolidationEligible: false,
+    libraryId: null, checkedThroughSeq: null, pendingThroughSeq: null, checkedAt: null,
     consolidating: { active: false, kind: null, leaseUntil: null },
     externalFold: { active: false, leaseUntil: null, throughSeq: null },
   })
@@ -88,6 +89,85 @@ test('sync state is read-only for an unbound session and reports verified cursor
     active: true, kind: 'consolidate', leaseUntil: null,
   })
   runtime.finishConsolidationRun(sessionId)
+})
+
+test('a default-off binding can fold without a cursor; enabling private memory changes eligibility without advancing it', t => {
+  const previous = state.getSettings().newSessionDefault
+  state.updateSettings({ newSessionDefault: 'off' })
+  t.after(() => state.updateSettings({ newSessionDefault: previous }))
+  const service = coordination.createCoordinationService()
+  t.after(() => service.dispose())
+  const sid = 'default-off'
+  const cwd = path.join(home, sid)
+  state.ensureSession(sid, { cwd, createLibrary: false })
+  const before = structuredClone(state.getSessionBinding(sid))
+  const libraries = state.listLibrariesAll().length
+  const off = service.getSessionSyncState(sid)
+  assert.equal(off.bound, true)
+  assert.equal(off.memoryActive, false)
+  assert.equal(off.consolidationEligible, false)
+  assert.equal(off.libraryId, null)
+  assert.equal(off.checkedThroughSeq, null)
+  assert.equal(off.pendingThroughSeq, null)
+  assert.deepEqual(state.getSessionBinding(sid), before)
+  assert.equal(state.listLibrariesAll().length, libraries)
+
+  const fold = service.beginExternalCompaction(sid, { throughSeq: 8 })
+  assert.equal(fold.ok, true)
+  assert.equal(service.getSessionSyncState(sid).externalFold.active, true)
+  assert.equal(service.commitExternalCompaction(fold.token, payload([])).ok, true)
+  state.setSessionBinding(sid, { useLibrary: true })
+  const waiting = service.getSessionSyncState(sid)
+  assert.equal(waiting.memoryActive, true)
+  assert.equal(waiting.consolidationEligible, false, 'no private library has been assigned yet')
+  state.ensureSession(sid, { cwd })
+  const enabled = service.getSessionSyncState(sid)
+  assert.ok(enabled.libraryId)
+  assert.equal(enabled.memoryActive, true)
+  assert.equal(enabled.consolidationEligible, true)
+  assert.equal(enabled.checkedThroughSeq, null)
+  assert.equal(enabled.pendingThroughSeq, null)
+})
+
+test('effective private scope, not global recall or a retained library id, controls eligibility', async () => {
+  const sid = boundSession('scope-switches')
+  const { libraryId, scopeKey } = state.getSessionBinding(sid)
+  assert.ok(libraryId)
+  state.setSessionBinding(sid, { useLibrary: true, useGlobal: true, lastSleepSeq: 0 })
+  ledger.noteEvidence({ sessionId: sid, fromSeq: 1, throughSeq: 9 })
+  const check = (memoryActive, consolidationEligible) => {
+    const sync = coordination.getSessionSyncState(sid)
+    assert.equal(sync.libraryId, libraryId)
+    assert.equal(sync.memoryActive, memoryActive)
+    assert.equal(sync.consolidationEligible, consolidationEligible)
+    assert.equal(sync.checkedThroughSeq, 0)
+    assert.equal(sync.pendingThroughSeq, 9)
+  }
+  check(true, true)
+  state.setWorkspacePolicy(scopeKey, { useLibrary: false })
+  check(true, false)
+  assert.match((await requestHistoricalConsolidation({}, sid)).error, /private memory is disabled/)
+  state.setWorkspacePolicy(scopeKey, { useGlobal: false })
+  check(false, false)
+  state.setWorkspacePolicy(scopeKey, { useLibrary: true, useGlobal: true })
+  check(true, true)
+  state.setSessionBinding(sid, { useLibrary: false })
+  check(true, false)
+  state.setSessionBinding(sid, { useGlobal: false })
+  check(false, false)
+})
+
+test('turning memory off does not mask a consolidation already in flight', t => {
+  const sid = boundSession('disabled-in-flight')
+  const service = coordination.createCoordinationService()
+  t.after(() => service.dispose())
+  assert.equal(runtime.claimConsolidationRun(sid, new AbortController()).ok, true)
+  t.after(() => runtime.finishConsolidationRun(sid))
+  state.setSessionBinding(sid, { useLibrary: false, useGlobal: false })
+  const sync = service.getSessionSyncState(sid)
+  assert.equal(sync.consolidationEligible, false)
+  assert.equal(sync.consolidating.active, true)
+  assert.equal(service.beginExternalCompaction(sid).reasonCode, 'lease-held')
 })
 
 test('legacy sleep cursor is a fallback only when the ledger has no verified checked range', () => {
@@ -293,6 +373,7 @@ test('strict integer parsing rejects null-like legacy fields and marks internal 
   assert.equal(normal.internal, false)
   state.setSessionBinding(sessionId, { consolidationFork: true, parentSessionId: 'parent' })
   assert.equal(coordination.getSessionSyncState(sessionId).internal, true)
+  assert.equal(coordination.getSessionSyncState(sessionId).consolidationEligible, false)
   ledger.beginExternalFold({ sessionId, token: 'null-range', throughSeq: false })
   assert.equal(coordination.getSessionSyncState(sessionId).externalFold.throughSeq, null)
   ledger.releaseExternalFold({ sessionId, token: 'null-range' })

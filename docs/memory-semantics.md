@@ -387,6 +387,8 @@ open_loop不派生commitment，事件日期不回填due；更新commitment采用
 
 正式接口、调用顺序与旧版本降级边界见 `docs/compaction-coordination.md`。
 
+绑定保留用户对会话的选择，即使记忆关闭也可能存在。`memoryActive` 表示私有或全局记忆的有效开关，`consolidationEligible` 则要求非内部绑定、私有库 ID 和有效的私有开关。全局召回不会推进私有整理游标。已绑定普通会话只有在后者明确为 `false` 时才免除非紧急折叠的游标限制；两个空游标也可能出现在首次整理之前。开关变化不改写历史进度，也不会取消正在使用的租约。
+
 同一进程中的旁路压缩插件通过 Cordis 服务 `memuCoordination` 协同，不需要调用 `registerConsumer` 或声明会话所有权。`getSessionSyncState(sessionId)` 只读返回绑定库、内部整理绑定标记 `internal`、已核验游标 `checkedThroughSeq`、待整理边界 `pendingThroughSeq`、`checkedAt`、整理状态 `consolidating` 和外部折叠状态 `externalFold`。未绑定会话仍返回 `bound: false`，且不会创建 binding 或库；查询不会回收过期租约。已核验账本优先于兼容字段 `lastSleepSeq`，后者只用于没有账本检查结果的旧会话。`consolidating.active` 同时包含进程内已占用、但尚未写出账本租约的任务，以及账本中尚未过期的任务租约，`kind` 区分 `consolidate` 与 `entity-review`。
 
 局部折叠使用 `beginExternalCompaction` / `renewExternalCompaction` / `commitExternalCompaction` / `abortExternalCompaction` 持有短期账本许可。许可存在时新整理被拒绝，已开始的整理存在时许可申请被拒绝；进程内查询覆盖整理任务取得持久租约前的窗口，账本许可覆盖同一数据目录下的并发进程。每次许可同时推进持久版本号，整理快照在捕获前后核对版本，因此不会在另一进程折叠结束后提交折叠前取得的旧快照。许可只保护一次替换到提交之间的窗口，调用方应在宿主成功提交 `surfaceOp: replace` 后提交通知；折叠失败或不再继续时显式取消，进程崩溃后的许可按到期时间失效。

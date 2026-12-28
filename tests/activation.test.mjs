@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-memu-memory-activation-'))
 process.env.DSH_MEMU_HOME = home
@@ -42,6 +43,25 @@ function fakeCtx() {
   }
   return { ctx, info, warn, tools, disposers, handlers }
 }
+
+async function pluginHost(serviceNames) {
+  const ctx = new Context()
+  const calls = { timeout: 0, interval: 0, intervalDisposed: 0 }
+  ctx.provide('tools', { register() { return () => {} } })
+  for (const serviceName of serviceNames) {
+    ctx.provide(serviceName, {
+      timeout() { calls.timeout += 1; return () => {} },
+      interval() { calls.interval += 1; return () => { calls.intervalDisposed += 1 } },
+    })
+  }
+  ctx.mixin(serviceNames[0], ['timeout', 'interval'])
+  const fiber = ctx.plugin(plugin)
+  await fiber
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  return { ctx, fiber, calls }
+}
+
 const LOADED = /^dsh-memu-memory: loaded \(engine (\S+)\) backend=(\S+) autoInject=(\S+) anchorTokens=(\d+) turnTokens=(\d+) mustRememberCap=(\d+) unpinBudget=(\d+)$/
 
 test('the activation line reports the live configuration', () => {
@@ -86,4 +106,20 @@ test('a second apply() on the same context warns instead of registering twice', 
   plugin.apply(ctx)
   assert.equal(tools.length, first, 'tools must not be registered twice')
   assert.ok(warn.slice(infoAfterFirst).some((m) => /already ran/.test(m)), 'the guard must say so')
+})
+
+test('the host timer binding accepts std:timer and the legacy timer name once', async () => {
+  assert.deepEqual(plugin.inject, ['tools'], 'static injection must not require either timer service name')
+  for (const service of ['std:timer', 'timer']) {
+    const host = await pluginHost([service])
+    assert.ok(host.calls.timeout > 0, `${service} must back delayed startup`)
+    assert.equal(host.calls.interval, 1, `${service} must back exactly one cycle sweep`)
+    await host.ctx.fiber.dispose()
+    assert.equal(host.calls.intervalDisposed, 1, 'the bound timer scope owns cycle cleanup')
+  }
+
+  const both = await pluginHost(['std:timer', 'timer'])
+  assert.equal(both.calls.interval, 1, 'a host exposing both names must still register one cycle sweep')
+  await both.ctx.fiber.dispose()
+  assert.equal(both.calls.intervalDisposed, 1)
 })

@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## [1.6.5] - 2026-12-28
+
+### DSH 0.4 兼容修复
+
+- **timer 服务键迁移**：DSH `0.4.0` 线把 Cordis timer 服务从 `timer` 改为 `std:timer`。插件父级静态 `inject` 只保留 `tools`，新增 `bindTimerService()` 分别对 `std:timer` 与旧 `timer` 做子注入，只绑定实际提供的一代并释放另一条容器；两者同时存在时只注册一次周期清扫。旧宿主继续走 `timer`，没有 `ctx.inject` 或子注入失败时保留 raw timer 兜底。修复 `0.4.0-rc.1` 上 `pending (waiting for service: timer)` 导致插件不激活的问题。
+- **真机与回归**：DSH `0.4.0-rc.1` 隔离宿主协同烟测 7/7、完整宿主 smoke 14/14；真实 Cordis 回归覆盖 `std:timer`、旧 `timer`、双服务与卸载释放。宿主台账、兼容契约与故障排查文档同步更新。
+
+### 外部压缩协同
+
+- **记忆资格字段**：`memuCoordination` v1 的 `getSessionSyncState()` 新增只读 `memoryActive` 与 `consolidationEligible`。默认关闭、仅全局或文件夹禁用私有时，已绑定普通会话不再被空游标卡住；非紧急折叠可按自身水位执行，但仍须遵守在途整理互斥、申请外部折叠许可并提交实际结果。旧版 v1 缺少字段时继续保守按核验游标判断。
+- **测试与文档**：补充开关切换、文件夹限制、在途整理与默认关闭会话回归；协同协议、记忆语义、升级兼容与故障排查文档同步更新。
+
 ## [1.6.4] - 2026-12-24
 
 ### 安全修复

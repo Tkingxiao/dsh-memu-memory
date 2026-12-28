@@ -29,9 +29,9 @@
 
 It is **local-first by default**. Storage and lexical search run on Node's built-in `node:sqlite` + FTS5 alongside human-readable JSON source-of-truth indexes — no Python, no external binary, no embedding service, and no API key required. Switching to the `api` backend adds optional vector retrieval using either managed local ONNX embeddings (`vectorSource="local"`) or any OpenAI-compatible HTTP `/embeddings` endpoint (`vectorSource="api"`).
 
-> **Architecture and security update in 1.6.4:** this release removes the MemU/Python engine, `uv`, Python virtual environments and the `memu-cli` installation chain. Built-in lexical search and state storage now run directly in the DSH process; optional local vectors still use the separate ONNX runtime. Legacy environments are only detected and offered for cleanup in the DSH main interface after two explicit confirmations. Closing the prompt or choosing to keep them deletes nothing. Cleanup verifies every path component against the plugin data root before deletion; library deletion removes deleted-item and import bookkeeping; SQLite repairs duplicate old rows; and memory updates preserve conversation boundaries and clear stale top-level context fields.
+> **Compatibility update in 1.6.5:** DSH `0.4.0-rc.1` loads the plugin again: the timer service is bound through Cordis child injection for both `std:timer` (0.4) and the legacy `timer` (0.3), so activation no longer stays pending. The `memuCoordination` v1 sync state now reports `memoryActive` and `consolidationEligible`, letting external compaction plugins skip the private consolidation cursor when memory is off or global-only while still reserving and notifying every fold.
 
-> **Version:** 1.6.4. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
+> **Version:** 1.6.5. See [`docs/`](docs/) for the manual and [`AGENTS.md`](AGENTS.md) for the contributor index. Back up `~/.dsh/dsh-memu-memory` before upgrades; see [Compatibility & limits](#compatibility--limits) for storage and integration boundaries.
 
 ## Screenshots
 
@@ -207,7 +207,7 @@ Updated defaults never overwrite custom text. The default-update notice remains 
 
 | | |
 |---|---|
-| DSH | Supports the 0.2.2 series and later, including the listed alpha and RC builds (`0.3.0-rc.3` and `0.4.0-alpha.1` verified). See [the host ledger](docs/host-versions.md). |
+| DSH | Supports the 0.2.2 series and later, including the listed alpha and RC builds (`0.3.0-rc.3` and `0.4.0-rc.1` verified). See [the host ledger](docs/host-versions.md). |
 | Node.js | Requires `>=22.13.0` (built-in `node:sqlite` + FTS5 and bundled `tar`), plus any newer requirement of your DSH host. |
 | OS | Windows, macOS or Linux, wherever DSH's web host runs |
 | Optional vectors | No Python required. Built-in `node:sqlite` + FTS5 is always available; optional vector search uses managed local ONNX embeddings or an OpenAI-compatible HTTP `/embeddings` endpoint. |
@@ -398,9 +398,10 @@ the idle window starts from real message activity or the agent's return to idle.
 
 ## Compatibility & limits
 
+- **External compaction:** [Coordination v1](docs/compaction-coordination.md) distinguishes an existing binding from enabled memory (`memoryActive`) and private consolidation eligibility (`consolidationEligible`). For bound, non-internal sessions, only an explicit `consolidationEligible === false` removes the normal cursor limit. Keep the lease and notification flow even when memory is off or global-only.
 - **Host:** MemU uses public DSH extension points. Conversations expose 11 `memu_*` tools, with 17 definitions available in compatibility mode. Memories stay with the session when you switch execution hosts. React 18/19, the old memory URL and stored data migrations remain supported. Dated wake requires the full host scheduling service.
 - **dsh-fish:** When the consumer supplies Fish read-only projection v1 during first-step preparation, MemU skips an exact event-backed quote already shown in that same turn. Related events with their own source IDs remain eligible; the projection is transient and never stored as memory evidence. The existing connection, tool-approval and transfer confirmations remain Fish-owned.
-- **Verification:** Dual-stack host compatibility is verified across DSH `0.3.0-rc.3` and `0.4.0-alpha.1` via capability probing (`lib/host-compat.js`), covering bundle loading and dump-config, the shared settings `MemU 记忆` section, the standalone WebUI (React 18 and React 19), authenticated RPC, PTC sub-call taint tracking, and headless mock-model turns (tool table, one guide delivery, memory anchor, consolidation seed checks, and evidence writes). See [the host ledger](docs/host-versions.md).
+- **Verification:** Dual-stack host compatibility is verified across DSH `0.3.0-rc.3` and `0.4.0-rc.1` via capability probing (`lib/host-compat.js`), covering bundle loading and dump-config, the shared settings `MemU 记忆` section, the standalone WebUI (React 18 and React 19), authenticated RPC, PTC sub-call taint tracking, and headless mock-model turns (tool table, one guide delivery, memory anchor, consolidation seed checks, and evidence writes). See [the host ledger](docs/host-versions.md).
 - **Recall quality:** the default backend is lexical. Semantic recall depends on the optional embedding route and the model you choose; the plugin cannot improve a model it does not own. LongMemEval, long-running group-chat A/B and "human-likeness" scores have **not** been run — test counts are not a quality score. A clear lexical topic match can outweigh rank-flattened competitors; recognised transcript headers, repeated footers and response-style scaffolding is excluded from that dominance evidence, but arbitrary templates and languages are not semantically understood.
 - **No cloud sync, no accounts, no cross-device sync.** This is a local plugin with no server-side identity.
 - **Image boundaries:** the selected conversation/consolidation model must support image input. Missing receipt evidence, unavailable pixels, admission failure, or a single message exceeding eight distinct images leaves the range pending with diagnostics. The plugin never substitutes a fabricated caption for unseen pixels.
