@@ -116,7 +116,7 @@ ctx.inject([sidebarRightTabs], ...) + ctx.slots.register({ name: sidebar.right.p
 
 DSH `0.3.0-rc.3` 的窄 diff（相对 rc.2）主要集中在 computer-use、审批/提问 UI、原生工具注册表可选 `allow` 白名单、`working-directory-context` 可选 `required` 配置，以及 vendored Cordis 4.2.1 / Schemastery 3.20.1；插件直接使用的 `defineTool`/`tools.pre-execute`/`tools.guard`、`sessionQuery`、`subagents`、RPC 与 `settings.section`/`sidebarRightTabs` slot 未发生破坏性改名。rc.3 源码树若带有旧的 `lib/` 构建产物，`apps/cli/lib/bin.js --version` 可能按新 `package.json` 报 rc.3，而 Web 页面仍自报旧 rc.2 构建；必须先在宿主源码树用 Node 24.22.3 和仓库 pnpm 执行 `pnpm run build:lib` 再验证。
 
-DSH `0.4.0-rc.1`（源码核对与隔离真机见 `docs/host-versions.md` §13.1/§13.3）中与本插件直接相关的公开契约如下：
+DSH `0.4.1-alpha.2`（源码核对与隔离真机见 `docs/host-versions.md` §13.1/§13.3）中与本插件直接相关的公开契约如下：
 
 - 种子、导入和分叉数据先由 `sessionData.create(id, meta, { seed, inheritedEventCount, signal })` 取得，再交给 `agents.createFromData`。旧协议要求 `mode: 'create'`，新协议省略 `mode`，按公开方法签名区分（见 `docs/host-versions.md` §13.2）。调用时数据所有权移交给宿主，启动失败也由宿主关闭，调用方只在成功后管理返回的 `AgentHandle`。空会话用 `agents.create()`，恢复已有会话用 `agents.resume()`。
 - 创建 `signal` 在 Agent 发布后脱离 handle。停止正在工作的 Agent 用 `agent.cancel({ kind:'hook', reason })`，随后等待 `whenIdle()` / `dispose()`；没有 `cancel` 的旧宿主才继续使用创建 signal。
@@ -126,6 +126,8 @@ DSH `0.4.0-rc.1`（源码核对与隔离真机见 `docs/host-versions.md` §13.1
 - WebServer prefix 路由的 `auth:'required'` 只要求已准入 Peer，不限制为 owner。现代 Peer 身份位于 `peer.principal`；插件精确路由只允许 `principal.kind === 'owner'`，并同样检查 `connection.admit()` 返回的 peer，401/403/503 原样保留。
 - 客户端 `window.__ModuleLoader__.load({ id, factory })` 的顶层 `id` 必须是包名；右侧栏 `sidebar.right.pane.tab` 的 `key` 必须是 `sidebarRightTabs.register()` 的 definition `id`，不是 `kind`。React 由宿主平台模块提供。
 - `0.4.0` 线起 Cordis timer 服务键从 `timer` 改为 `std:timer`；`ctx.timeout()`、`ctx.interval()` 等 helper 的名称保持不变，但调用方必须注入当前宿主提供的服务键。插件父级只声明 `tools`，再通过子注入绑定实际存在的 `std:timer` 或旧 `timer`，不能把任一旧名写进静态 `inject`。
+- `ctx.get(name)` 只接受一个参数（不再有 `strict` 第二参），可见性与属性访问一致：提供方 fiber 未就绪时，只有提供方自身、其后代或已注入该服务的调用方能读到。插件全部使用单参读取，并在用到时做方法存在性探测。
+- `headless` 默认使用 `ptc`（`tool-registry-ptc`）：`request/header.tools` 只列 `run_code`，其余工具（含 `memu_*`）通过 PTC SDK 目录暴露；`session/create` 指定预设的 Web/桌面会话仍用 native 工具表，`request/header.tools` 直接列出 11 个 `memu_*`。`agentPresets/list` 的 `presets` 只含可选预设，未声明 `availability` 的自定义预设保持可选。
 
 上述差异、`tools.getRegistration` / `tools.registered` 回退及旧代际回退路径均收敛在 `lib/host/compat.js`、`lib/rpc.js` 和 worker 生命周期调用点。
 

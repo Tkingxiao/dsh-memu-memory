@@ -1,5 +1,14 @@
 # 更新日志 / Changelog
 
+## [1.6.7] - 2026-01-02
+
+### 适配 DSH 0.4.1-alpha.2
+
+- **宿主范围与台账**：`engines.dsh` 与 `@deepseek-ai/dsh-*` peer 增加 `>=0.4.1-alpha.1 <0.5.0-0`，使 npm 默认 semver 也接纳 0.4.1 预发布线；`dsh.compatibility.dshReleases` 与宿主台账补入 `0.4.1-alpha.2` 真机行。
+- **实际链路复核**：隔离 `DSH_HOME` + 发布 tarball，headless（默认 `ptc`/`run_code`）两轮完成、guide 一次、锚点命中、证据落盘，`memu_*` 出现在 PTC SDK 目录；Web 宿主认证 401/403/200、`hostSurface` 为 `admit/global/flat`、建库与启用私库后写入读回、Yuike 会话第二轮 11 个 native `memu_*`、共享设置页 `MemU 记忆` 与客户端模块加载通过。
+- **真实模型灰度**：headless 真实回复并从注入锚点答出标记；Web 真实模型调用 `memu_private_remember` 写入、`browseLibrary` 读回标记、下一轮回答含标记且锚点已注入。未测桌面壳、SSH、真实整理语义质量、实际定时投递与真实图片附件。
+- **Windows CI 稳定性**：`withFileLock` 取锁预算由 500ms 提高到 2s，慢盘/杀软扫描下多进程同时写 `state.json` 不再误报 `memory store is busy`；`sqlite-store` 大库增量回写守卫改为预热后取两次最小值，并按平台给 Windows runner 更宽的时间预算（避免慢 fsync 造成的偶发红）。
+
 ## [1.6.6] - 2026-12-29
 
 ### 提醒、披露边界与宿主兼容

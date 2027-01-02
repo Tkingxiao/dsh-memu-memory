@@ -417,11 +417,12 @@ test('package.json engines.dsh and peerDependencies admit 0.4.x alpha/rc/stable 
   assert.ok(pkg.dsh.compatibility.dshReleases.includes('0.3.0-rc.4'))
   assert.ok(pkg.dsh.compatibility.dshReleases.includes('0.4.0-alpha.1'))
   assert.ok(pkg.dsh.compatibility.dshReleases.includes('0.4.0-rc.1'))
+  assert.ok(pkg.dsh.compatibility.dshReleases.includes('0.4.1-alpha.2'))
   for (const [name, range] of [
     ['engines.dsh', pkg.engines.dsh],
     ...Object.entries(pkg.peerDependencies).filter(([k]) => k.startsWith('@deepseek-ai/dsh-')),
   ]) {
-    for (const allowed of ['0.3.0-rc.4', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0']) {
+    for (const allowed of ['0.3.0-rc.4', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0', '0.4.1-alpha.1', '0.4.1-alpha.2']) {
       assert.equal(semver.satisfies(allowed, range), true, `${name} npm must admit ${allowed}`)
       assert.equal(semver.satisfies(allowed, range, { includePrerelease: true }), true, `${name} host must admit ${allowed}`)
     }

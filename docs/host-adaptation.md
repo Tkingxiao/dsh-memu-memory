@@ -310,11 +310,11 @@ node scripts/check-seed-compat.mjs --host-cli $hostCli > $log 2>&1
 
 ### 5.6 0.4 宿主复核要点
 
-`0.4.0-rc.1` 的隔离真机结果见 `docs/host-versions.md` §13.1。可复用的复核顺序是：
+`0.4.1-alpha.2` 的隔离真机结果见 `docs/host-versions.md` §13.1。该构建起 headless 默认改用 `ptc`（模型只直接看到 `run_code`），记忆工具进入 PTC SDK 目录而不是 `request/header.tools`；preset 会话（Web/桌面）仍是 native 工具表。可复用的复核顺序是：
 
 1. 先用宿主要求的 Node 与 pnpm 重建 `pnpm run build:lib`，再重建 `pnpm run build:web`。前者只更新包内 host/client 产物；源码树若留着旧 `apps/web/dist`，新客户端模块与旧壳混用会在共享主页报 Remote 服务未定义，独立插件 WebUI 和 headless 却可能仍然通过。随后确认 `dsh-memu-memory` 已激活而不是停在 `waiting for service: timer`。
-2. 用隔离 `DSH_HOME` / `DSH_AGENTS_HOME` 跑 headless 两轮，核对实际 `request/header` 工具表、guide 唯一消息 id、绑定记忆锚点、证据写入与 `turn/end completed`。
-3. 打开共享主页，分别验证客户端模块无 page error、设置 `MemU 记忆`、右侧栏 guide/正文、新会话选择窗和主壳旧运行时清理提示。旧运行时文件应在页面加载前布置，模拟更新并重启后的真实状态。
+2. 用隔离 `DSH_HOME` / `DSH_AGENTS_HOME` 跑 headless 两轮，核对实际 `request/header` 工具表（ptc 下为 `run_code`，工具目录在 PTC 系统消息中）、guide 唯一消息 id、绑定记忆锚点、证据写入与 `turn/end completed`；再用 Web 会话核对 native 工具表里的 `memu_*`。
+3. 打开共享主页，分别验证客户端模块无 page error、设置 `MemU 记忆`、右侧栏 guide/正文、新会话选择窗和主壳旧运行时清理提示。旧运行时文件应在页面加载前布置，模拟更新并重启后的真实状态。首启的「预览版说明」弹窗会挡住导航点击，需先关闭再进入插件页或设置页。
 4. 核对 RPC 的 401 / owner 200 / 非 owner 403 / 外域 Origin 403；WebServer 已准入 peer 时不再重复调用 `connection.admit()`。
 5. 整理 worker 的退役、硬停和授权变化要在新宿主上观察 `agent.cancel()`，不能只断言 AbortController 已 abort。创建 signal 发布后不再控制 Agent。
 
